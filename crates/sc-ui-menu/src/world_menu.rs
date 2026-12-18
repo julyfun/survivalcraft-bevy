@@ -45,7 +45,7 @@ use std::sync::mpsc;
 pub mod text_dialog;
 #[path = "world_options_ui.rs"]
 mod options;
-pub use options::{BalanceMode, Selector};
+pub use options::Selector;
 #[path = "balance_ui.rs"]
 mod balance_ui;
 #[path = "character_management.rs"]
@@ -720,8 +720,7 @@ pub enum Action {
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
-    ChooseBalance(BalanceMode),
-    CycleBalanceBase,
+    ChooseBalance(Preset),
     OpenBalanceWeapons,
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
@@ -758,7 +757,6 @@ impl Action {
                 | Self::Extension(_)
                 | Self::ChooseJoinAccess(_)
                 | Self::ChooseBalance(_)
-                | Self::CycleBalanceBase
                 | Self::SaveBalanceWeapon
         )
     }
@@ -2940,33 +2938,13 @@ fn activate(
             browser.options_description = Some(option.description);
             browser.dirty = true;
         }
-        Action::ChooseBalance(mode) if browser.selector == Some(Selector::Balance) => {
+        Action::ChooseBalance(preset) if browser.selector == Some(Selector::Balance) => {
             browser.selector = None;
-            if mode != BalanceMode::from(&browser.form.balance) {
-                browser.form.balance = match mode {
-                    BalanceMode::Preset(preset) => Balance::Preset(preset),
-                    BalanceMode::Custom => Balance::Custom {
-                        base: browser.form.balance.preset(),
-                        overrides: default(),
-                    },
-                };
-                browser.options_description = Some("ui-option-balance-description");
-                browser.dirty = true;
-            }
+            browser.form.balance = Balance::Preset(preset);
+            browser.options_description = Some("ui-option-balance-description");
+            browser.dirty = true;
         }
-        Action::CycleBalanceBase if game.page == Page::WorldOptions => {
-            if let Balance::Custom { base, .. } = &mut browser.form.balance {
-                *base = match *base {
-                    Preset::Sc24 => Preset::Sc25,
-                    Preset::Sc25 => Preset::Sc24,
-                };
-                browser.options_description = Some("ui-option-balance-description");
-                browser.dirty = true;
-            }
-        }
-        Action::OpenBalanceWeapons
-            if game.page == Page::WorldOptions && browser.form.balance.is_custom() =>
-        {
+        Action::OpenBalanceWeapons if game.page == Page::WorldOptions => {
             browser.balance_ui = default();
             frontend::navigate_quietly(&mut game, Page::BalanceWeapons);
         }
@@ -3918,7 +3896,6 @@ mod loading_tests {
     }
     fn options_page(read_only: bool) -> App {
         let mut browser = Browser::new(PathBuf::new(), None);
-        browser.form.balance = Balance::Custom { base: Preset::Sc25, overrides: default() };
         let mut game = Session::from_welcome(&Welcome::menu());
         game.page = Page::NewWorld;
         game.sound = false;
@@ -3958,11 +3935,8 @@ mod loading_tests {
         let access = app.world().resource::<Browser>().form.join_access;
         action(&mut app, Action::ChooseJoinAccess(JoinAccess::NotAllowed));
         assert_eq!(app.world().resource::<Browser>().form.join_access, access);
-        action(&mut app, Action::ChooseBalance(BalanceMode::Preset(Preset::Sc24)));
-        action(&mut app, Action::OpenList(Selector::Balance));
-        action(&mut app, Action::ChooseBalance(BalanceMode::Custom));
-        let balance = &app.world().resource::<Browser>().form.balance;
-        assert!(balance.is_custom() && balance.preset() == Preset::Sc24);
+        action(&mut app, Action::ChooseBalance(Preset::Sc24));
+        assert_eq!(app.world().resource::<Browser>().form.balance, Balance::Preset(Preset::Sc24));
 
         action(&mut app, Action::OpenList(Selector::JoinAccess));
         app.update();

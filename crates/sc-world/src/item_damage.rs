@@ -82,6 +82,13 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub fn durability(&self, id: u16) -> i32 {
+        self.durability
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| properties(u32::from(id)).durability)
+    }
+
     pub fn break_probability(&self, id: u16) -> f32 {
         self.break_probability.get(&id).copied().unwrap_or(0.)
     }
@@ -124,12 +131,7 @@ fn active_inner(
             }
         }
     }
-    let durability = profiles
-        .durability
-        .get(&id)
-        .copied()
-        .unwrap_or_else(|| properties(previous.value).durability);
-    let next = damage_with_limit(previous.value, count, durability);
+    let next = damage_with_limit(previous.value, count, profiles.durability(id));
     if next != 0 {
         inventory.remove_slot(slot, previous.count);
         inventory.add_slot(slot, next, previous.count);

@@ -50,14 +50,14 @@ impl BalanceWeaponDraft {
     }
 
     pub fn from_resolved(id: u16, resolved: &sc_world::balance::ResolvedBalance) -> Self {
-        let miner = resolved.miner.all().get(&id);
+        let value = |stat| resolved.item_value(id, stat).to_string();
         Self {
             id,
-            melee: resolved.combat.block_power(id).to_string(),
-            hack: miner.map_or(0., |p| p.power[2]).to_string(),
-            shovel: miner.map_or(0., |p| p.power[0]).to_string(),
-            quarry: miner.map_or(0., |p| p.power[1]).to_string(),
-            break_prob: resolved.item_damage.break_probability(id).to_string(),
+            melee: value(ItemStat::MeleePower),
+            hack: value(ItemStat::HackPower),
+            shovel: value(ItemStat::ShovelPower),
+            quarry: value(ItemStat::QuarryPower),
+            break_prob: value(ItemStat::BreakProbability),
         }
     }
 
@@ -99,19 +99,24 @@ fn item_label(id: u16, locale: &I18n) -> String {
 
 pub(super) fn apply_edit(balance: &mut Balance, draft: &BalanceWeaponDraft) -> Result<(), String> {
     let parsed = draft.parse()?;
-    let Balance::Custom { base, overrides } = balance else {
-        return Err("Not in custom balance mode".into());
+    let base = balance.preset();
+    let resolved = Balance::Preset(base).resolve(None)?;
+    let mut overrides = match balance {
+        Balance::Preset(_) => sc_world::balance::Overrides::default(),
+        Balance::Custom { overrides, .. } => std::mem::take(overrides),
     };
-    let base_resolved = Balance::Preset(*base).resolve(None)?;
-    let base_draft = BalanceWeaponDraft::from_resolved(draft.id, &base_resolved);
-    let base_parsed = base_draft.parse()?;
-    for ((stat, val), (_, base_val)) in parsed.into_iter().zip(base_parsed) {
-        if val == base_val {
+    for (stat, val) in parsed {
+        if val.get() == resolved.item_value(draft.id, stat) {
             overrides.clear_item(draft.id, stat);
         } else {
             overrides.set_item(draft.id, stat, val);
         }
     }
+    *balance = if overrides.is_empty() {
+        Balance::Preset(base)
+    } else {
+        Balance::Custom { base, overrides }
+    };
     Ok(())
 }
 

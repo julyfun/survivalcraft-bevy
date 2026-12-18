@@ -49,28 +49,10 @@ impl Selector {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BalanceMode {
-    Preset(Preset),
-    Custom,
-}
-
-impl From<&Balance> for BalanceMode {
-    fn from(balance: &Balance) -> Self {
-        match *balance {
-            Balance::Preset(preset) => Self::Preset(preset),
-            Balance::Custom { .. } => Self::Custom,
-        }
-    }
-}
-
-impl BalanceMode {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Preset(Preset::Sc24) => "ui-option-balance-sc24",
-            Self::Preset(Preset::Sc25) => "ui-option-balance-sc25",
-            Self::Custom => "ui-option-balance-custom",
-        }
+fn preset_key(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Sc24 => "ui-option-balance-sc24",
+        Preset::Sc25 => "ui-option-balance-sc25",
     }
 }
 
@@ -170,13 +152,12 @@ pub(super) fn selection_dialog(
                     }
                 }
                 Selector::Balance => {
-                    use BalanceMode::{Custom, Preset as Base};
-                    for mode in [Base(Preset::Sc24), Base(Preset::Sc25), Custom] {
-                        let key = mode.key();
+                    for preset in Preset::ALL {
+                        let key = preset_key(preset);
                         row(
                             locale.text(key),
                             locale.text(&format!("{key}-description")),
-                            Action::ChooseBalance(mode),
+                            Action::ChooseBalance(preset),
                         );
                     }
                 }
@@ -321,7 +302,7 @@ impl WorldSlider {
                 option_rows::slider(
                     p,
                     controls,
-                    ImageNode::new(assets.load(SEASON_GRADIENT)),
+                    ImageNode::new(assets.load(SEASON_GRADIENT)).with_mode(NodeImageMode::Stretch),
                     enabled,
                 )
             } else {
@@ -515,28 +496,19 @@ pub(super) fn draw(
         button(
             p,
             "ui-option-balance",
-            BalanceMode::from(&form.balance).key(),
+            match form.balance.matching_preset() {
+                Ok(Some(preset)) => preset_key(preset),
+                Ok(None) => "ui-option-balance-custom",
+                Err(_) => "ui-operation-failed",
+            },
             Action::OpenList(Selector::Balance),
         );
-        if let Balance::Custom { base, .. } = form.balance {
-            button(
-                p,
-                "ui-option-balance-base",
-                BalanceMode::Preset(base).key(),
-                Action::CycleBalanceBase,
-            );
-            let detail_key = if browser.is_read_only() {
-                "ui-option-balance-view"
-            } else {
-                "ui-option-balance-edit"
-            };
-            button(
-                p,
-                "ui-option-balance-weapons",
-                detail_key,
-                Action::OpenBalanceWeapons,
-            );
-        }
+        button(
+            p,
+            "ui-option-balance-weapons",
+            "ui-option-balance-details",
+            Action::OpenBalanceWeapons,
+        );
         button(
             p,
             "ui-option-join-access",

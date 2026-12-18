@@ -11,6 +11,8 @@ pub enum Preset {
 }
 
 impl Preset {
+    pub const ALL: [Self; 2] = [Self::Sc24, Self::Sc25];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Sc24 => "SC 2.4",
@@ -200,8 +202,29 @@ impl Balance {
         }
     }
 
-    pub fn is_custom(&self) -> bool {
-        matches!(self, Self::Custom { .. })
+    pub fn matching_preset(&self) -> Result<Option<Preset>, String> {
+        let Self::Custom { overrides, .. } = self else {
+            return Ok(Some(self.preset()));
+        };
+        let current = self.resolve(None)?;
+        // Only the preset delta and explicit edits can differ from the shared baseline.
+        for preset in Preset::ALL {
+            let candidate = Self::Preset(preset).resolve(None)?;
+            if current.propagation == candidate.propagation
+                && [sc25_overrides(), overrides].into_iter().all(|changes| {
+                    changes.items.iter().all(|(&id, stats)| {
+                        stats.keys().all(|&stat| {
+                            current.item_value(id, stat) == candidate.item_value(id, stat)
+                        })
+                    }) && changes.creatures.keys().all(|name| {
+                        current.creature_values(name) == candidate.creature_values(name)
+                    })
+                })
+            {
+                return Ok(Some(preset));
+            }
+        }
+        Ok(None)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -254,6 +277,26 @@ pub struct ResolvedBalance {
 }
 
 impl ResolvedBalance {
+    pub fn item_value(&self, id: u16, stat: ItemStat) -> f32 {
+        let power = |slot: usize| self.miner.all().get(&id).map_or(0., |p| p.power[slot]);
+        match stat {
+            ItemStat::MeleePower => self.combat.block_power(id),
+            ItemStat::ShovelPower => power(0),
+            ItemStat::QuarryPower => power(1),
+            ItemStat::HackPower => power(2),
+            ItemStat::BreakProbability => self.item_damage.break_probability(id),
+            ItemStat::Durability => self.item_damage.durability(id) as f32,
+        }
+    }
+
+    fn creature_values(&self, name: &str) -> (Option<f32>, f32, Option<f32>) {
+        (
+            self.combat.all_profiles().get(name).map(|p| p.power),
+            self.health.attack(name),
+            self.navigation.all().profiles.get(name).map(|p| p.walk_speed),
+        )
+    }
+
     pub fn apply(&mut self, overrides: &Overrides) {
         for (&id, stats) in &overrides.items {
             for (&stat, &val) in stats {
@@ -371,6 +414,29 @@ mod tests {
 
         assert_eq!(b24.preset, Preset::Sc24);
         assert_eq!(b25.preset, Preset::Sc25);
+    }
+
+    #[test]
+    fn preset_matching_uses_effective_values() {
+        let matched = |base, overrides: &Overrides| {
+            Balance::Custom { base, overrides: overrides.clone() }.matching_preset().unwrap()
+        };
+        let mut edits = Overrides::default();
+        for preset in Preset::ALL {
+            assert_eq!(matched(preset, &edits), Some(preset));
+        }
+        edits.set_item(23, ItemStat::BreakProbability, Number(0.5));
+        assert_eq!(matched(Preset::Sc25, &edits), None);
+        edits.set_item(23, ItemStat::BreakProbability, Number(0.2));
+        assert_eq!(matched(Preset::Sc25, &edits), Some(Preset::Sc25));
+        assert_eq!(matched(Preset::Sc24, &edits), None);
+
+        let mut edits = sc25_overrides().clone();
+        assert_eq!(matched(Preset::Sc24, &edits), Some(Preset::Sc25));
+        edits.creatures.remove("Rhino");
+        assert_eq!(matched(Preset::Sc24, &edits), None);
+        edits.explosion.insert(ExplosionStat::Damping, Number(6.));
+        assert_eq!(matched(Preset::Sc25, &edits), None);
     }
 
     #[test]
