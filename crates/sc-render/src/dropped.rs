@@ -239,7 +239,8 @@ pub fn update(
         let smooth = (15. * time.delta_secs()).min(1.);
         t.translation = t.translation.lerp(target.translation, smooth);
         t.rotation = t.rotation.slerp(target.rotation, smooth);
-        t.scale = target.scale;
+        let age = game.elapsed - item.creation_time;
+        t.scale = target.scale * (4. * age as f32).clamp(0., 1.);
         let delta = Vec3::from_array(item.position) - camera.translation;
         let distance = delta.length();
         let forward = camera.forward().dot(delta);
@@ -259,7 +260,7 @@ pub fn update(
                 &world,
                 position,
                 drop.light,
-                item.stuck.is_none() && game.elapsed - item.creation_time < 0.5,
+                item.stuck.is_none() && age < 0.5,
             );
             let p = Vec3::from_array(item.position).floor().as_ivec3();
             let color = world.tint_at(p, (item.value & 1023) as u16, true);
