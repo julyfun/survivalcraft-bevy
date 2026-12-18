@@ -266,6 +266,8 @@ pub fn update(
                 crate::creature_visual::model(&v.model)
             ))),
             Transform::from_translation(frame.position).with_rotation(rotation(v, frame.yaw)),
+            // Scene meshes can render before the first pose and per-instance materials are bound.
+            Visibility::Hidden,
             Grazer {
                 id: v.id,
                 template: v.model.clone(),
@@ -322,6 +324,9 @@ pub fn update(
                 handle: materials.assets.add(base),
             };
             mesh.0 = owned.handle.clone();
+            if animal.materials.is_empty() {
+                commands.entity(root).insert(Visibility::Inherited);
+            }
             animal.materials.push(owned);
         }
     }
@@ -338,7 +343,7 @@ pub fn update(
                 tint.alpha * opacity,
             );
             let alpha_mode = if opacity < 1. {
-                AlphaMode::Premultiplied
+                AlphaMode::Blend
             } else {
                 owned.alpha
             };
