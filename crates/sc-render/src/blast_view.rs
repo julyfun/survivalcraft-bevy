@@ -12,12 +12,7 @@ use crate::{
     dropped::{self, DropMeshes},
     explosion_particles::Pool,
 };
-use bevy::{
-    asset::RenderAssetUsages,
-    ecs::system::SystemParam,
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Component)]
 pub struct Flight(u64, Handle<crate::weather_splash_view::SplashMaterial>);
@@ -106,29 +101,7 @@ pub struct View<'w> {
     fireworks: ResMut<'w, crate::fireworks_view::Presentation>,
 }
 pub fn quad(slot: usize) -> Mesh {
-    let x = (slot % 3) as f32 / 3.;
-    let y = (slot / 3) as f32 / 3.;
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 4])
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        vec![
-            [x, y + 1. / 3.],
-            [x + 1. / 3., y + 1. / 3.],
-            [x + 1. / 3., y],
-            [x, y],
-        ],
-    )
-    // Match the warmed particle layout. White preserves the texture and fog tint.
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.; 4]; 4])
-    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
+    crate::particle_atlas::quad(3, slot, false, false)
 }
 fn pose(p: &Projectile, camera: &Transform, profiles: &sc_world::projectiles::Profiles) -> Transform {
     let position = Vec3::from_array(p.position);
