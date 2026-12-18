@@ -2360,9 +2360,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     session.playing = true;
     session.intro = Some(crate::IntroCameraMove {
         home: Vec3::from_array(owner.position),
-        start: Vec3::Y * 10.,
         look_at: Vec3::X,
-        started: true,
     });
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)

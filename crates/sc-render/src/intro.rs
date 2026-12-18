@@ -18,7 +18,7 @@ pub use sc_client::IntroCameraMove as CameraMove;
 pub fn setup(
     mut commands: Commands,
     view: Res<InitialView>,
-    mut body: Single<&mut Player>,
+    mut player: Single<(&mut Transform, &mut Player)>,
     mut client: ResMut<Client>,
     world: Res<Terrain>,
     mut game: ResMut<Session>,
@@ -69,10 +69,12 @@ pub fn setup(
         WorldAssetRoot(assets.load("imported/Models/IntroShip.glb#Scene0")),
         Transform::from_translation(ship).with_rotation(Quat::from_rotation_y(heading)),
         Ship { heading },
+        crate::world_ready::EntryScene,
     ));
+    let (camera, body) = &mut *player;
     body.yaw = heading;
     body.pitch = -0.06;
-    client.sync_avatar_look(&body);
+    client.sync_avatar_look(body);
     commands.spawn((
         Message,
         Text::new(""),
@@ -89,12 +91,11 @@ pub fn setup(
         TextLayout::justify(Justify::Center),
         sc_client::bridge::TextOutline,
     ));
-    game.intro = Some(CameraMove {
-        home: view.0,
-        look_at: view.0 + 2.5 * dir,
-        start: ship + 12. * dir + Vec3::new(-5. * dir.z, 8., 5. * dir.x),
-        started: false,
-    });
+    // Specialize the opening view during loading, before animation starts.
+    let look_at = view.0 + 2.5 * dir;
+    camera.translation = ship + 12. * dir + Vec3::new(-5. * dir.z, 8., 5. * dir.x);
+    camera.look_at(look_at, Vec3::Y);
+    game.intro = Some(CameraMove { home: view.0, look_at });
 }
 pub fn update(
     mut commands: Commands,
@@ -125,11 +126,7 @@ pub fn update(
     }
     let dt = time.delta_secs().min(0.08);
     let (camera, body) = &mut *player;
-    if let Some(intro) = game.intro.as_mut() {
-        if !intro.started {
-            camera.translation = intro.start;
-            intro.started = true;
-        }
+    if let Some(intro) = &game.intro {
         let delta = intro.home - camera.translation;
         let speed = 8. * ((t - 6.) / 3.).clamp(0., 1.);
         camera.translation += delta.normalize_or_zero() * (dt * speed).min(delta.length());

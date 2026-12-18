@@ -46,12 +46,6 @@ impl Landscape {
     pub fn has_fire(&self) -> bool {
         !self.fire_meshes.is_empty()
     }
-    pub fn material_id(&self) -> bevy::asset::UntypedAssetId {
-        self.material.id().untyped()
-    }
-    pub fn cutout_material_id(&self) -> bevy::asset::UntypedAssetId {
-        self.cutout_material.id().untyped()
-    }
     pub fn cutout_entity(&self, key: IVec2) -> Option<Entity> {
         self.cutout_meshes.get(&key).copied()
     }

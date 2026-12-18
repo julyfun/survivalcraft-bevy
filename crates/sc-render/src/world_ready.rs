@@ -1,11 +1,11 @@
-//! Client-only main/render-world handshake for the current terrain view.
+//! Client-only main/render-world handshake for the opening world view.
 use sc_client::{
     Page,
     Player,
     Session,
     client::Client,
 };
-use crate::render::Landscape;
+use crate::{air_fog_view::FogMaterial, render::Landscape};
 use sc_world::terrain::Terrain;
 use bevy::{
     asset::{AssetId, UntypedAssetId},
@@ -35,6 +35,10 @@ impl Default for EntryRadius {
         Self(3)
     }
 }
+/// A world model that must be drawable in the opening view.
+#[derive(Component)]
+pub(crate) struct EntryScene;
+
 #[derive(Clone, PartialEq)]
 struct Target {
     entity: Entity,
@@ -72,7 +76,6 @@ pub struct Bridge {
     cpu_ready: bool,
     total_meshes: usize,
     camera: Option<Entity>,
-    material: Option<UntypedAssetId>,
     targets: Vec<Target>,
     feedback: Arc<Mutex<Status>>,
 }
@@ -138,7 +141,7 @@ impl Plugin for ReadyPlugin {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "client view and terrain identities only"
+    reason = "world entry resources and draw targets"
 )]
 fn request(
     mut bridge: ResMut<Bridge>,
@@ -147,7 +150,10 @@ fn request(
     scene: Option<Res<Landscape>>,
     world: Res<Terrain>,
     camera: Option<Single<Entity, With<Player>>>,
-    meshes: Query<&Mesh3d>,
+    meshes: Query<(&Mesh3d, &MeshMaterial3d<FogMaterial>)>,
+    roots: Query<(Entity, &WorldAssetRoot), With<EntryScene>>,
+    children: Query<&Children>,
+    assets: Res<AssetServer>,
     diagnostics: Res<Diagnostics>,
     entry_radius: Res<EntryRadius>,
     options: Res<sc_client::options::Options>,
@@ -191,49 +197,51 @@ fn request(
         && images
             .get(&atlas.image)
             .is_some_and(|image| image.texture_descriptor.size.width >= 32);
-    let opaque_material = scene.material_id();
-    let cutout_material = scene.cutout_material_id();
+    let target = |entity| {
+        let (mesh, material) = meshes.get(entity).ok()?;
+        Some(Target {
+            entity,
+            mesh: mesh.id(),
+            material: material.id().untyped(),
+        })
+    };
     for z in -1..=1 {
         for x in -1..=1 {
             let k = center + IVec2::new(x, z);
-            if let Some(&entity) = scene.meshes.get(&k)
-                && let Ok(mesh) = meshes.get(entity)
-            {
-                targets.push(Target {
-                    entity,
-                    mesh: mesh.0.id(),
-                    material: opaque_material,
-                });
+            if let Some(opaque) = scene.meshes.get(&k).copied().and_then(target) {
+                targets.push(opaque);
             } else {
                 cpu_ready = false;
             }
-            if let Some(entity) = scene.cutout_entity(k)
-                && let Ok(mesh) = meshes.get(entity)
-            {
-                targets.push(Target {
-                    entity,
-                    mesh: mesh.0.id(),
-                    material: cutout_material,
-                });
-            }
+            targets.extend(scene.cutout_entity(k).and_then(target));
             // A GPU-ready mesh built before its first light packet is still
             // black. Keep the loading screen until lit geometry is uploaded.
             cpu_ready &=
                 world.chunks.get(&k).is_some_and(|c| c.light.is_some()) && !world.mesh_pending(k);
         }
     }
-    let material = Some(opaque_material);
+    if loading {
+        for (root, asset) in &roots {
+            // A failed optional model cannot become ready. Let the world open without it.
+            if let Some((scene, direct, recursive)) = assets.get_load_states(asset.id())
+                && (scene.is_failed() || direct.is_failed() || recursive.is_failed())
+            {
+                continue;
+            }
+            let before = targets.len();
+            targets.extend(children.iter_descendants(root).filter_map(target));
+            cpu_ready &= assets.is_loaded_with_dependencies(asset.id()) && targets.len() > before;
+        }
+    }
     let view = Some(*camera);
     if bridge.active != active
         || bridge.camera != view
-        || bridge.material != material
         || bridge.targets != targets
         || bridge.cpu_ready != cpu_ready
     {
         bridge.epoch = bridge.epoch.wrapping_add(1);
         bridge.active = active;
         bridge.camera = view;
-        bridge.material = material;
         bridge.targets = targets;
         bridge.cpu_ready = cpu_ready;
     }
@@ -272,12 +280,9 @@ fn acknowledge(
     // queued renderer work, retaining the normal CPU fallback on other devices.
     pending_pipelines(cache.pipelines(), &mut report);
     report.material_ready = bridge
-        .material
-        .is_some_and(|id| materials.get(id).is_some())
-        && bridge
-            .targets
-            .iter()
-            .all(|target| materials.get(target.material).is_some());
+        .targets
+        .iter()
+        .all(|target| materials.get(target.material).is_some());
     for target in &bridge.targets {
         if meshes.get(target.mesh).is_some_and(|mesh| {
             mesh.vertex_count == 0 || allocator.mesh_slabs(&target.mesh).is_some()

@@ -49,8 +49,6 @@ pub struct MenuSwitch {
 pub struct IntroCameraMove {
     pub home: Vec3,
     pub look_at: Vec3,
-    pub start: Vec3,
-    pub started: bool,
 }
 
 #[derive(Resource)]
