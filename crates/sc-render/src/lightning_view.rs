@@ -67,10 +67,8 @@ pub fn mesh(vertices: &[sc_core::Vertex]) -> Mesh {
         Mesh::ATTRIBUTE_COLOR,
         vertices
             .iter()
-            .map(|v| {
-                let c = Color::srgba_u8(v.color[0], v.color[1], v.color[2], v.color[3]).to_linear();
-                [c.red, c.green, c.blue, c.alpha]
-            })
+            // Preserve the normalized line intensity for additive blending.
+            .map(|v| v.color.map(|c| f32::from(c) / 255.))
             .collect::<Vec<_>>(),
     )
 }

@@ -1917,6 +1917,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Choose only one of --server, --host or --connect".into());
     }
     let isolated_render_probe = capture_lightning
+        || capture_lightning_world
         || capture_air_fog
         || capture_liquid_fog
         || capture_world_fog
