@@ -316,9 +316,7 @@ fn advance(
         }
         let previous = set.position;
         let reached = set.advance(frame.dt);
-        if let Kind::Piston { base, .. } = set.kind {
-            pistons::update_shaft(set, IVec3::from(base));
-        }
+        set.update_shaft();
         environment.index.insert(entity, set.bounds(true));
         let mut stop = environment.index.collides(Some(entity), set.bounds(true));
         let (lo, hi) = set.bounds(false);

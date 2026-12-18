@@ -3,7 +3,7 @@
 use crate::render::{BlockMesher, NORMALS};
 use bevy::{platform::time::Instant, prelude::*};
 use sc_world::{
-    moving_blocks::{Block, Kind, Set},
+    moving_blocks::{Kind, Set},
     terrain::{Terrain, key},
 };
 use std::collections::{BTreeMap, HashMap};
@@ -12,11 +12,11 @@ pub struct Moving(pub u64);
 struct View {
     entity: Entity,
     mesh: Handle<Mesh>,
-    blocks: Vec<Block>,
+    sample: Set,
     previous: Vec3,
     target: Vec3,
     received: Instant,
-    anchor: IVec3,
+    geometry: (IVec3, usize),
     signature: Vec<(IVec2, u64)>,
 }
 #[derive(Default, Resource)]
@@ -161,19 +161,19 @@ pub fn update(
     display.tick = Some(client.moving_tick);
     let mut removed = Vec::new();
     for (&id, item) in &mut display.items {
-        let set = if let Some(set) = client.moving.iter().find(|s| s.id == id) {
+        let mut position = item.previous.lerp(
+            item.target,
+            ((now - item.received).as_secs_f32() / sc_world::protocol::DT).min(1.),
+        );
+        let velocity = if let Some(set) = client.moving.iter().find(|s| s.id == id) {
             if new_tick {
-                item.previous = item.previous.lerp(
-                    item.target,
-                    (item.received.elapsed().as_secs_f32() / sc_world::protocol::DT).min(1.),
-                );
+                item.previous = position;
                 item.target = Vec3::from_array(set.position);
                 item.received = now;
             }
-            set
+            set.velocity
         } else if let Some(set) = client.settled.iter().find(|s| s.id == id) {
-            item.previous = Vec3::from_array(set.position).round();
-            item.target = item.previous;
+            position = Vec3::from_array(set.position).round();
             let superseded = client.moving.iter().any(|s| {
                 matches!(
                     (s.kind, set.kind),
@@ -184,33 +184,35 @@ pub fn update(
                 removed.push(id);
                 continue;
             }
-            set
+            set.velocity
         } else {
             removed.push(id);
             continue;
         };
+        // A set keeps its payload for its lifetime. Only the trailing shaft changes.
+        let set = &mut item.sample;
+        set.position = position.to_array();
+        set.velocity = velocity;
+        set.update_shaft();
         let anchor = set.anchor();
+        let key = (anchor, set.blocks.len());
         let sig = signature(&world, set);
-        if (item.anchor != anchor || item.signature != sig || item.blocks != set.blocks)
+        if (item.geometry != key || item.signature != sig)
             && let Some(geometry) = mesh(&world, set, anchor)
         {
             match meshes.insert(item.mesh.id(), geometry) {
                 Ok(()) => {
-                    item.blocks.clone_from(&set.blocks);
                     commands
                         .entity(item.entity)
                         .remove::<bevy::camera::primitives::Aabb>();
-                    item.anchor = anchor;
+                    item.geometry = key;
                     item.signature = sig;
                 }
                 Err(error) => warn!("Cannot replace moving block mesh: {error}"),
             }
         }
         if let Ok((mut t, mut visibility)) = transforms.get_mut(item.entity) {
-            t.translation = item.previous.lerp(
-                item.target,
-                (item.received.elapsed().as_secs_f32() / sc_world::protocol::DT).min(1.),
-            );
+            t.translation = position;
             *visibility = if game.world_view_visible() {
                 Visibility::Visible
             } else {
@@ -256,11 +258,11 @@ pub fn update(
             View {
                 entity,
                 mesh: handle,
-                blocks: set.blocks.clone(),
+                sample: set.clone(),
                 previous: position,
                 target: position,
                 received: now,
-                anchor,
+                geometry: (anchor, set.blocks.len()),
                 signature: signature(&world, set),
             },
         );
@@ -269,6 +271,7 @@ pub fn update(
 
 #[test]
 fn moving_piston_rebuilds_geometry_at_a_fixed_anchor() {
+    use sc_world::moving_blocks::Block;
     use sc_client::client::{Client, Welcome};
     use sc_core::piston::{PistonMode, head_value};
     let mut terrain = Terrain::new(42, true);
@@ -330,7 +333,7 @@ fn moving_piston_rebuilds_geometry_at_a_fixed_anchor() {
     world.init_resource::<Presentation>();
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<crate::air_fog_view::FogMaterial>>();
-    for rods in [0, 1, 0] {
+    for (rods, visible) in [(0, 0), (1, 0), (0, 1), (0, 0)] {
         let mut client = world.resource_mut::<Client>();
         client.moving_tick += 1;
         let set = &mut client.moving[0];
@@ -349,8 +352,10 @@ fn moving_piston_rebuilds_geometry_at_a_fixed_anchor() {
         let vertices = |v| sc_world::shapes::variant(v).unwrap().vertices.len();
         assert_eq!(
             geometry.count_vertices(),
-            vertices(head) + rods * vertices(shaft)
+            vertices(head) + visible * vertices(shaft)
         );
+        let mut display = world.resource_mut::<Presentation>();
+        display.items.get_mut(&1).unwrap().received -= std::time::Duration::from_secs(1);
     }
 
     let mut client = world.resource_mut::<Client>();

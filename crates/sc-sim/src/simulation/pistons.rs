@@ -124,7 +124,7 @@ fn start_motion(
         velocity: [0.; 3],
         blocks,
     };
-    update_shaft(&mut set, base);
+    set.update_shaft();
     if !env.start(set, commands) {
         return false;
     }
@@ -136,29 +136,6 @@ fn start_motion(
     true
 }
 
-pub(super) fn update_shaft(set: &mut Set, base: IVec3) {
-    // Keep the head and payload stable while resizing the trailing shaft.
-    let head = &set.blocks[0];
-    let face = piston::head_face(head.value);
-    let normal = NORMALS[face as usize];
-    let offset = IVec3::from(head.offset);
-    let count = set.shaft_count(base, normal);
-    let Some(mode) = piston::head_mode(head.value) else {
-        return;
-    };
-    let shaft = piston::head_value(mode, face, true);
-    let first = set.blocks.partition_point(|b| b.value != shaft);
-    let size = first + count;
-    set.blocks.truncate(size);
-    while set.blocks.len() < size {
-        let i = (set.blocks.len() - first + 1) as i32;
-        set.blocks.push(Block {
-            offset: (offset - normal * i).to_array(),
-            value: shaft,
-        });
-    }
-}
-
 pub(super) fn present(terrain: &Terrain, set: &Set, base: IVec3) -> bool {
     let value = terrain.value(base);
     piston::valid(value) && piston::face(value) == piston::head_face(set.blocks[0].value)
@@ -166,7 +143,7 @@ pub(super) fn present(terrain: &Terrain, set: &Set, base: IVec3) -> bool {
 
 pub(super) fn stop_motion(env: &mut Environment, set: &mut Set, base: IVec3) {
     set.snap_stop();
-    update_shaft(set, base);
+    set.update_shaft();
     let origin = Vec3::from(set.position).round().as_ivec3();
     let value = env.terrain.value(base);
     let present = present(&env.terrain, set, base);

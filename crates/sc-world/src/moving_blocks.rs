@@ -135,7 +135,33 @@ impl Set {
                 Kind::Piston { base, smoothness } => self.valid_piston(base, smoothness),
             }
     }
-    pub fn shaft_count(&self, base: IVec3, normal: IVec3) -> usize {
+    pub fn update_shaft(&mut self) {
+        let Kind::Piston { base, .. } = self.kind else {
+            return;
+        };
+        // Keep the head and payload stable while resizing the trailing shaft.
+        let head = &self.blocks[0];
+        let face = piston::head_face(head.value);
+        let normal = crate::block_updates::NORMALS[face as usize];
+        let offset = IVec3::from(head.offset);
+        let count = self.shaft_count(base.into(), normal);
+        let Some(mode) = piston::head_mode(head.value) else {
+            return;
+        };
+        let shaft = piston::head_value(mode, face, true);
+        let first = self.blocks.partition_point(|b| b.value != shaft);
+        let size = first + count;
+        self.blocks.truncate(size);
+        while self.blocks.len() < size {
+            let i = (self.blocks.len() - first + 1) as i32;
+            self.blocks.push(Block {
+                offset: (offset - normal * i).to_array(),
+                value: shaft,
+            });
+        }
+    }
+
+    fn shaft_count(&self, base: IVec3, normal: IVec3) -> usize {
         let travel = (Vec3::from(self.position) - base.as_vec3()).dot(normal.as_vec3());
         let length = IVec3::from(self.blocks[0].offset).dot(normal);
         (travel.ceil() as i32 + length - 1).clamp(0, 7) as usize
