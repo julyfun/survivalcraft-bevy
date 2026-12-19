@@ -592,6 +592,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                     liquid_fog_ui::update,
                     world_fog_view::sync,
                     air_fog_view::update,
+                    air_fog_view::fade_chunks,
                     sky::update,
                     lightning_view::update,
                 )

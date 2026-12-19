@@ -6,7 +6,7 @@ use sc_client::{
 use crate::air_fog::{self, Fog, Input};
 use sc_world::terrain::{Terrain, key};
 use bevy::{
-    mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat},
+    mesh::{MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::{
@@ -66,7 +66,7 @@ pub struct FogExtension {
     /// Native material probes carry fixed source parameters.
     pub fixed: bool,
     pub model: bool,
-    unlit_terrain: bool,
+    terrain: bool,
 }
 impl From<&FogExtension> for Uniform {
     fn from(extension: &FogExtension) -> Self {
@@ -75,7 +75,7 @@ impl From<&FogExtension> for Uniform {
 }
 impl From<&FogExtension> for bool {
     fn from(extension: &FogExtension) -> Self {
-        extension.unlit_terrain
+        extension.terrain
     }
 }
 impl MaterialExtension for FogExtension {
@@ -91,7 +91,14 @@ impl MaterialExtension for FogExtension {
         if key.bind_group_data
             && let Some(fragment) = &mut descriptor.fragment
         {
-            fragment.shader_defs.push("SCB_UNLIT_TERRAIN".into());
+            fragment.shader_defs.push("SCB_TERRAIN".into());
+            #[cfg(all(target_os = "android", feature = "android-profile"))]
+            let unlit = crate::android_profile::unlit_terrain_shader();
+            #[cfg(not(all(target_os = "android", feature = "android-profile")))]
+            let unlit = true;
+            if unlit {
+                fragment.shader_defs.push("SCB_UNLIT_TERRAIN".into());
+            }
         }
         if layout.0.contains(ATTRIBUTE_PACKED_COLOR)
             && !layout.0.contains(Mesh::ATTRIBUTE_COLOR)
@@ -128,10 +135,7 @@ pub fn terrain_material(base: StandardMaterial) -> FogMaterial {
     FogMaterial {
         base,
         extension: FogExtension {
-            #[cfg(all(target_os = "android", feature = "android-profile"))]
-            unlit_terrain: crate::android_profile::unlit_terrain_shader(),
-            #[cfg(not(all(target_os = "android", feature = "android-profile")))]
-            unlit_terrain: true,
+            terrain: true,
             ..default()
         },
     }
@@ -260,4 +264,37 @@ pub fn update(
     liquid.applied_color = [c.red, c.green, c.blue, c.alpha];
     state.input = Some(input);
     state.fog = Some(fog);
+}
+
+/// Hidden chunks start at the nearest corner when their center comes into range.
+/// A visible mesh with a zero tag uses the full scene haze.
+pub fn fade_chunks(
+    air: Res<Presentation>,
+    time: Res<Time<Real>>,
+    mut chunks: Query<(&Transform, &mut MeshTag, &mut Visibility), With<MeshMaterial3d<FogMaterial>>>,
+) {
+    let Some(input) = air.input else { return };
+    let eye = Vec3::from_array(input.eye).xz();
+    let half = Vec2::splat(8.);
+    let range_squared = input.visibility * input.visibility;
+    let step = 32. * time.delta_secs();
+    for (transform, mut tag, mut visibility) in &mut chunks {
+        let delta = eye - (transform.translation.xz() + half);
+        if delta.length_squared() > range_squared {
+            visibility.set_if_neq(Visibility::Hidden);
+            tag.set_if_neq(MeshTag::default());
+            continue;
+        }
+        let end = if *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
+            // The nearest corner lies on the camera's side of each center axis.
+            (delta.abs() - half).length().max(0.001)
+        } else if tag.value != 0 {
+            f32::from_bits(tag.value) + step
+        } else {
+            continue;
+        };
+        let haze_end = if end >= input.visibility { 0. } else { end };
+        tag.set_if_neq(MeshTag::new(haze_end.to_bits()));
+    }
 }

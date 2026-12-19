@@ -6,7 +6,7 @@ use bevy::{
         primitives::{Aabb, MeshAabb},
         visibility::NoAutoAabb,
     },
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
@@ -80,26 +80,20 @@ pub fn setup(
         &mut meshes,
         &mut materials,
     );
-    let material = fog_materials.add(crate::air_fog_view::terrain_material(StandardMaterial {
-        base_color_texture: Some(atlas.image.clone()),
-        perceptual_roughness: 1.,
-        reflectance: 0.,
-        // The server's propagated block light supplies terrain illumination.
-        // Global PBR sunlight otherwise lights sealed caves through their roofs.
-        unlit: true,
-        alpha_mode: AlphaMode::Opaque,
-        ..default()
-    }));
-    let cutout_material =
+    let mut terrain_material = |alpha_mode| {
         fog_materials.add(crate::air_fog_view::terrain_material(StandardMaterial {
             base_color_texture: Some(atlas.image.clone()),
             perceptual_roughness: 1.,
             reflectance: 0.,
+            // Propagated block light already accounts for terrain occlusion.
             unlit: true,
-            alpha_mode: AlphaMode::Mask(0.35),
+            alpha_mode,
             ..default()
-        }));
-    let fire_material = fog_materials.add(crate::air_fog_view::material(StandardMaterial {
+        }))
+    };
+    let material = terrain_material(AlphaMode::Opaque);
+    let cutout_material = terrain_material(AlphaMode::Mask(0.35));
+    let fire_material = fog_materials.add(crate::air_fog_view::terrain_material(StandardMaterial {
         base_color_texture: Some(fire_texture),
         unlit: true,
         cull_mode: None,
@@ -1528,6 +1522,7 @@ pub fn stream(
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
     mut meshes: ResMut<Assets<Mesh>>,
+    fades: Query<(&MeshTag, &Visibility)>,
     #[cfg(all(target_os = "android", feature = "android-profile"))] mut last_radius: Local<
         Option<i32>,
     >,
@@ -1626,39 +1621,6 @@ pub fn stream(
             region.contains(*k) && chunks.get(k).is_some_and(|c| c.light.is_some())
         });
     }
-    let sync_optional_layer = |commands: &mut Commands,
-                               meshes: &mut Assets<Mesh>,
-                               layer: &mut HashMap<IVec2, Entity>,
-                               material: &Handle<crate::air_fog_view::FogMaterial>,
-                               k: IVec2,
-                               mesh: Option<Mesh>| {
-        if let Some(mesh) = mesh {
-            let aabb = mesh.get_aabb();
-            let mesh = Mesh3d(meshes.add(mesh));
-            if let Some(&entity) = layer.get(&k) {
-                let mut cmd = commands.entity(entity);
-                cmd.insert(mesh);
-                if let Some(aabb) = aabb {
-                    cmd.insert(aabb);
-                } else {
-                    cmd.remove::<Aabb>();
-                }
-            } else {
-                let mut cmd = commands.spawn((
-                    mesh,
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
-                    NoAutoAabb,
-                ));
-                if let Some(aabb) = aabb {
-                    cmd.insert(aabb);
-                }
-                layer.insert(k, cmd.id());
-            }
-        } else if let Some(entity) = layer.remove(&k) {
-            commands.entity(entity).despawn();
-        }
-    };
     let mut lamps_updated = false;
     for (
         k,
@@ -1676,43 +1638,42 @@ pub fn stream(
         } else if scene.lamp_sources.remove(&k).is_some() {
             lamps_updated = true;
         }
-        let terrain_aabb = terrain.get_aabb();
-        let mesh = Mesh3d(meshes.add(terrain));
-        sync_optional_layer(
-            &mut commands,
-            &mut meshes,
-            &mut scene.cutout_meshes,
-            &scene.cutout_material,
-            k,
-            cutout,
-        );
-        sync_optional_layer(
-            &mut commands,
-            &mut meshes,
-            &mut scene.fire_meshes,
-            &scene.fire_material,
-            k,
-            fire,
-        );
-        if let Some(&entity) = scene.meshes.get(&k) {
-            let mut cmd = commands.entity(entity);
-            cmd.insert(mesh);
-            if let Some(aabb) = terrain_aabb {
+        // A layer added by a block edit inherits the existing chunk's fade.
+        let fade = scene.meshes.get(&k).and_then(|&entity| fades.get(entity).ok());
+        for (layer, material, mesh) in [
+            (&mut scene.meshes, &scene.material, Some(terrain)),
+            (&mut scene.cutout_meshes, &scene.cutout_material, cutout),
+            (&mut scene.fire_meshes, &scene.fire_material, fire),
+        ] {
+            let Some(mesh) = mesh else {
+                if let Some(entity) = layer.remove(&k) {
+                    commands.entity(entity).despawn();
+                }
+                continue;
+            };
+            let entity = layer.entry(k).or_insert_with(|| {
+                let (tag, visibility) = fade.map_or_else(
+                    || (MeshTag::default(), Visibility::Hidden),
+                    |(tag, &visibility)| (tag.clone(), visibility),
+                );
+                commands
+                    .spawn((
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
+                        NoAutoAabb,
+                        tag,
+                        visibility,
+                    ))
+                    .id()
+            });
+            let aabb = mesh.get_aabb();
+            let mut cmd = commands.entity(*entity);
+            cmd.insert(Mesh3d(meshes.add(mesh)));
+            if let Some(aabb) = aabb {
                 cmd.insert(aabb);
             } else {
                 cmd.remove::<Aabb>();
             }
-        } else {
-            let mut cmd = commands.spawn((
-                mesh,
-                MeshMaterial3d(scene.material.clone()),
-                Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
-                NoAutoAabb,
-            ));
-            if let Some(aabb) = terrain_aabb {
-                cmd.insert(aabb);
-            }
-            scene.meshes.insert(k, cmd.id());
         }
     }
     if lamps_updated {

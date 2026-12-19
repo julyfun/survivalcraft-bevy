@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions::get_tag,
     mesh_view_bindings::view,
     pbr_bindings::{material,base_color_texture,base_color_sampler},
     pbr_fragment::pbr_input_from_standard_material,
@@ -23,7 +24,15 @@ fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutpu
     var out:FragmentOutput;
     var vertex_alpha=1.0;
     @if(VERTEX_COLORS) {vertex_alpha=in.color.a;}
-    let air=world_fog::parameters(material.base_color.a);
+    var air=world_fog::parameters(material.base_color.a);
+    @if(SCB_TERRAIN && VERTEX_OUTPUT_INSTANCE_INDEX) {
+        let haze_end=bitcast<f32>(get_tag(in.instance_index));
+        if haze_end>0.0 && air.haze.y>0.0 {
+            let end=min(haze_end,air.haze.x+1.0/air.haze.y);
+            air.haze.x=min(air.haze.x,end-1.0);
+            air.haze.y=1.0/(end-air.haze.x);
+        }
+    }
     let model=!unlit && air.layer.w>0.5;
     if unlit || model {
         input.world_position=in.world_position;
