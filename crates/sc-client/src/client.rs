@@ -1292,10 +1292,6 @@ pub fn receive(
         client.connection_lost(&mut game, &locale, "ui-server-disconnected".into());
         return;
     }
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    let browser_local = matches!(io, ClientIo::Web(socket) if socket.is_local());
-    #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
-    let browser_local = false;
     let tcp = is_tcp_io(io);
     let started = Instant::now();
     let paused_tcp_read = tcp && deferred_len >= MAX_DEFERRED_TERRAIN;
@@ -1327,7 +1323,7 @@ pub fn receive(
             }
         }
     }
-    if !browser_local && !paused_tcp_read && client.received.elapsed() > SERVER_TIMEOUT {
+    if !io.is_local() && !paused_tcp_read && client.received.elapsed() > SERVER_TIMEOUT {
         client.connection_lost(&mut game, &locale, "ui-server-timeout".into());
         return;
     }

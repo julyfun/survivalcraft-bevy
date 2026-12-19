@@ -12,7 +12,7 @@ use bevy::{
     prelude::*,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -144,12 +144,15 @@ pub fn is_terrain_message(m: &ServerMessage) -> bool {
     )
 }
 
+type LocalOverflow = Arc<Mutex<VecDeque<ServerMessage>>>;
+
 pub enum ServerIo {
     Tcp(Wire),
     Local {
         tx: SyncSender<ServerMessage>,
         rx: Mutex<Receiver<ClientMessage>>,
         echo: EchoSlot,
+        overflow: LocalOverflow,
         terrain_inflight: Arc<AtomicUsize>,
     },
 }
@@ -160,7 +163,10 @@ impl ServerIo {
         }
     }
     fn backlogged(&self) -> bool {
-        matches!(self, Self::Tcp(wire) if wire.backlogged())
+        match self {
+            Self::Tcp(wire) => wire.backlogged(),
+            Self::Local { overflow, .. } => overflow.lock().is_ok_and(|p| !p.is_empty()),
+        }
     }
     fn terrain_backlogged(&self) -> bool {
         match self {
@@ -171,10 +177,7 @@ impl ServerIo {
         }
     }
     fn send_counted(&mut self, m: &ServerMessage) -> Result<usize, String> {
-        match self {
-            Self::Tcp(w) => w.send_frame(m).map_err(|e| e.to_string()),
-            Self::Local { .. } => self.send(m).map(|()| 0),
-        }
+        self.send_message(m, true).map(|bytes| bytes.unwrap_or(0))
     }
     fn supports_local_share(&self) -> bool {
         !cfg!(target_arch = "wasm32") && matches!(self, Self::Local { .. })
@@ -202,54 +205,59 @@ impl ServerIo {
     pub fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
         match self {
             Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
-            Self::Local {
-                tx,
-                echo,
-                terrain_inflight,
-                ..
-            } => {
-                let terrain = is_terrain_message(m);
-                if terrain {
-                    terrain_inflight.fetch_add(1, Ordering::AcqRel);
-                }
-                match tx.try_send(m.clone()) {
-                    Ok(()) => {
-                        Self::record_echo(echo, m);
-                        Ok(())
-                    }
-                    Err(err) => {
-                        if terrain {
-                            terrain_inflight.fetch_sub(1, Ordering::AcqRel);
-                        }
-                        Err(match err {
-                            TrySendError::Full(e) => format!("Local channel full: {e:?}"),
-                            TrySendError::Disconnected(_) => "Disconnected".into(),
-                        })
-                    }
-                }
-            }
+            Self::Local { .. } => self.send_counted(m).map(|_| ()),
         }
     }
-    /// Send a replaceable message (Snapshot/Pong). On a full local channel, drop
-    /// it and return `Ok(false)` rather than disconnecting a paused local client.
+    /// Send a replaceable message (Snapshot/Pong), skipping it under local backpressure.
     pub fn send_replaceable(&mut self, m: &ServerMessage) -> Result<bool, String> {
         self.send_replaceable_counted(m).map(|sent| sent.is_some())
     }
     fn send_replaceable_counted(&mut self, m: &ServerMessage) -> Result<Option<usize>, String> {
-        match self {
-            Self::Tcp(w) => w.send_frame(m).map(Some).map_err(|e| e.to_string()),
-            Self::Local { tx, echo, .. } => match tx.try_send(m.clone()) {
+        self.send_message(m, false)
+    }
+    fn send_message(&mut self, m: &ServerMessage, reliable: bool) -> Result<Option<usize>, String> {
+        let (tx, echo, overflow, terrain_inflight) = match self {
+            Self::Tcp(w) => return w.send_frame(m).map(Some).map_err(|e| e.to_string()),
+            Self::Local {
+                tx,
+                echo,
+                overflow,
+                terrain_inflight,
+                ..
+            } => (tx, echo, overflow, terrain_inflight),
+        };
+        let mut pending = overflow
+            .lock()
+            .map_err(|_| "Local transport overflow is poisoned".to_owned())?;
+        let message = if pending.is_empty() {
+            match tx.try_send(m.clone()) {
                 Ok(()) => {
+                    if is_terrain_message(m) {
+                        terrain_inflight.fetch_add(1, Ordering::AcqRel);
+                    }
                     Self::record_echo(echo, m);
-                    Ok(Some(0))
+                    return Ok(Some(0));
                 }
-                Err(TrySendError::Full(_)) => {
-                    Self::record_echo(echo, m);
-                    Ok(None)
-                }
-                Err(TrySendError::Disconnected(_)) => Err("Disconnected".into()),
-            },
+                Err(TrySendError::Full(message)) => message,
+                Err(TrySendError::Disconnected(_)) => return Err("Disconnected".into()),
+            }
+        } else if Arc::strong_count(overflow) == 1 {
+            return Err("Disconnected".into());
+        } else if reliable {
+            m.clone()
+        } else {
+            Self::record_echo(echo, m);
+            return Ok(None);
+        };
+        Self::record_echo(echo, m);
+        if !reliable {
+            return Ok(None);
         }
+        if is_terrain_message(m) {
+            terrain_inflight.fetch_add(1, Ordering::AcqRel);
+        }
+        pending.push_back(message);
+        Ok(Some(0))
     }
     fn record_echo(echo: &EchoSlot, m: &ServerMessage) {
         if let ServerMessage::Pong { nonce } = *m
@@ -929,22 +937,9 @@ pub struct Runtime {
 pub use sc_core::save::WorldLock;
 impl Runtime {
     pub fn attach_local(&mut self) -> ClientIo {
-        let (c_tx, s_rx) = mpsc::sync_channel(256);
-        let (s_tx, c_rx) = mpsc::sync_channel(256);
-        let echo = EchoSlot::default();
-        let terrain_inflight = Arc::new(AtomicUsize::new(0));
-        self.peers.push(Peer::new(ServerIo::Local {
-            tx: s_tx,
-            rx: Mutex::new(s_rx),
-            echo: echo.clone(),
-            terrain_inflight: terrain_inflight.clone(),
-        }));
-        ClientIo::Local {
-            tx: c_tx,
-            rx: Mutex::new(c_rx),
-            echo,
-            terrain_inflight,
-        }
+        let (server, client) = local_pair();
+        self.peers.push(Peer::new(server));
+        client
     }
     pub fn new(
         core: Core,
@@ -1126,8 +1121,23 @@ impl Runtime {
         }
     }
 
+    fn local_output_blocked(&self) -> bool {
+        // Only the current producer turn may spill. Wait for the local reader
+        // before running more commands or ticking the world.
+        self.peers.iter().any(|peer| {
+            matches!(&peer.io, ServerIo::Local { overflow, .. }
+                if Arc::strong_count(overflow) > 1 && overflow.lock().is_ok_and(|p| !p.is_empty()))
+        })
+    }
+
     /// Poll ordered transport commands without advancing the simulation clock.
     pub fn poll_io(&mut self) {
+        if !self.local_output_blocked() {
+            self.poll_commands();
+        }
+    }
+
+    fn poll_commands(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(lan) = &mut self.lan {
             lan.tick(&self.core);
@@ -1183,18 +1193,15 @@ impl Runtime {
                     dead.push(i);
                     continue;
                 }
-                if (peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
-                    || ((!cfg!(all(target_arch = "wasm32", feature = "web-preview"))
-                        || matches!(peer.io, ServerIo::Tcp(_)))
-                        && peer.last.elapsed()
+                if matches!(peer.io, ServerIo::Tcp(_))
+                    && ((peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
+                        || peer.last.elapsed()
                             > Duration::from_secs(if peer.ready { 30 } else { 60 }))
                 {
-                    if matches!(peer.io, ServerIo::Tcp(_)) {
-                        eprintln!(
-                            "TCP peer disconnected: inactivity timeout ({}s)",
-                            peer.last.elapsed().as_secs()
-                        );
-                    }
+                    eprintln!(
+                        "TCP peer disconnected: inactivity timeout ({}s)",
+                        peer.last.elapsed().as_secs()
+                    );
                     dead.push(i);
                     continue;
                 }
@@ -1403,6 +1410,9 @@ impl Runtime {
         })
     }
     pub fn cycle(&mut self) {
+        if self.local_output_blocked() {
+            return;
+        }
         if self.core.tick().is_multiple_of(FEEDBACK_TICKS) {
             self.egress.adjust(
                 self.peers
@@ -1412,7 +1422,7 @@ impl Runtime {
         }
         let previous_debt = self.egress.tokens.min(0.);
         self.egress.refill(Instant::now());
-        self.poll_io();
+        self.poll_commands();
         #[cfg(not(target_arch = "wasm32"))]
         if self.world_deleted {
             return;
@@ -2133,10 +2143,20 @@ pub enum ClientIo {
         tx: SyncSender<ClientMessage>,
         rx: Mutex<Receiver<ServerMessage>>,
         echo: EchoSlot,
+        overflow: LocalOverflow,
         terrain_inflight: Arc<AtomicUsize>,
     },
 }
 impl ClientIo {
+    pub fn is_local(&self) -> bool {
+        match self {
+            Self::Local { .. } => true,
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(socket) => socket.is_local(),
+            _ => false,
+        }
+    }
+
     pub fn defer_terrain(&self, count: usize) {
         if let Self::Local {
             terrain_inflight, ..
@@ -2237,27 +2257,32 @@ impl ClientIo {
             Self::Web(socket) => socket.receive(),
             Self::Local {
                 rx,
+                overflow,
                 terrain_inflight,
                 ..
             } => {
                 let rx = rx
                     .get_mut()
                     .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
+                let mut pending = overflow
+                    .lock()
+                    .map_err(|_| "Local transport overflow is poisoned".to_owned())?;
                 let mut result = Vec::new();
-                let mut terrain_received = 0usize;
                 for _ in 0..256 {
                     match rx.try_recv() {
-                        Ok(m) => {
-                            if is_terrain_message(&m) {
-                                terrain_received += 1;
-                            }
-                            result.push(m);
-                        }
+                        Ok(m) => result.push(m),
                         Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
-                        Err(TryRecvError::Disconnected) => return Err("Server disconnected".into()),
+                        Err(TryRecvError::Disconnected)
+                            if result.is_empty() && pending.is_empty() =>
+                        {
+                            return Err("Server disconnected".into());
+                        }
+                        Err(TryRecvError::Disconnected) => break,
                     }
                 }
+                let from_overflow = pending.len().min(256 - result.len());
+                result.extend(pending.drain(..from_overflow));
+                let terrain_received = result.iter().filter(|m| is_terrain_message(m)).count();
                 if terrain_received > 0 {
                     let _ = terrain_inflight.fetch_update(
                         Ordering::AcqRel,
@@ -2270,6 +2295,30 @@ impl ClientIo {
         }
     }
 }
+fn local_pair() -> (ServerIo, ClientIo) {
+    let (c_tx, s_rx) = mpsc::sync_channel(256);
+    let (s_tx, c_rx) = mpsc::sync_channel(256);
+    let echo = EchoSlot::default();
+    let overflow = LocalOverflow::default();
+    let terrain_inflight = Arc::new(AtomicUsize::new(0));
+    (
+        ServerIo::Local {
+            tx: s_tx,
+            rx: Mutex::new(s_rx),
+            echo: echo.clone(),
+            overflow: overflow.clone(),
+            terrain_inflight: terrain_inflight.clone(),
+        },
+        ClientIo::Local {
+            tx: c_tx,
+            rx: Mutex::new(c_rx),
+            echo,
+            overflow,
+            terrain_inflight,
+        },
+    )
+}
+
 pub struct LocalHost {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<(), String>>>,
@@ -2490,23 +2539,7 @@ mod transport_tests {
             let (mut sender, mut receiver) = if tcp {
                 tcp_pair()?
             } else {
-                let (s_tx, c_rx) = mpsc::sync_channel(256);
-                let (c_tx, s_rx) = mpsc::sync_channel(256);
-                let terrain_inflight = Arc::new(AtomicUsize::new(0));
-                (
-                    ServerIo::Local {
-                        tx: s_tx,
-                        rx: Mutex::new(s_rx),
-                        echo: EchoSlot::default(),
-                        terrain_inflight: terrain_inflight.clone(),
-                    },
-                    ClientIo::Local {
-                        tx: c_tx,
-                        rx: Mutex::new(c_rx),
-                        echo: EchoSlot::default(),
-                        terrain_inflight,
-                    },
-                )
+                local_pair()
             };
             send_events(&mut sender, source.iter()).unwrap();
             let mut received = Vec::new();
@@ -2610,22 +2643,7 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
 #[cfg(test)]
 #[test]
 fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_disconnect() {
-    let (s_tx, c_rx) = mpsc::sync_channel(256);
-    let (c_tx, s_rx) = mpsc::sync_channel(256);
-    let echo = EchoSlot::default();
-    let terrain_inflight = Arc::new(AtomicUsize::new(0));
-    let mut server = ServerIo::Local {
-        tx: s_tx,
-        rx: Mutex::new(s_rx),
-        echo: echo.clone(),
-        terrain_inflight: terrain_inflight.clone(),
-    };
-    let mut client = ClientIo::Local {
-        tx: c_tx,
-        rx: Mutex::new(c_rx),
-        echo,
-        terrain_inflight,
-    };
+    let (mut server, mut client) = local_pair();
     assert!(!server.terrain_backlogged());
     let chunk_msg = ServerMessage::LocalChunk {
         key: [0, 0],
@@ -2661,6 +2679,103 @@ fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_d
     assert!(server
         .send_replaceable(&ServerMessage::Pong { nonce: 262 })
         .is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn local_peer_survives_inactivity_and_resumes_after_backpressure() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::open(
+        sc_sim::authority::Config {
+            seed: 42,
+            flat: true,
+            survival: false,
+            natural_spawning: false,
+            save: directory.path().join("local.server.json"),
+            source: None,
+        },
+        sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
+    let mut client = runtime.attach_local();
+    assert!(client.is_local());
+    let idle = Instant::now() - Duration::from_secs(61);
+    runtime.peers[0].born = idle;
+    runtime.peers[0].last = idle;
+    runtime.poll_io();
+    assert_eq!(runtime.peers.len(), 1);
+
+    runtime.peers[0]
+        .welcome(
+            &mut runtime.core,
+            "Local".into(),
+            None,
+            false,
+            false,
+            String::new(),
+        )
+        .unwrap();
+    client.receive().unwrap();
+    let peer = &mut runtime.peers[0];
+    peer.ready = true;
+    peer.last = idle;
+    runtime.poll_io();
+    assert_eq!(runtime.peers.len(), 1);
+
+    for nonce in 0..256 {
+        assert!(
+            runtime.peers[0]
+                .io
+                .send_replaceable(&ServerMessage::Pong { nonce })
+                .unwrap()
+        );
+    }
+    let tick = runtime.core.tick();
+    for (sequence, intent) in [
+        (
+            1,
+            Intent::Input(Input {
+                active: true,
+                ..Default::default()
+            }),
+        ),
+        (2, Intent::Save),
+    ] {
+        client
+            .send(&ClientMessage::Command {
+                sequence,
+                tick,
+                intent,
+            })
+            .unwrap();
+    }
+    runtime.cycle();
+    assert_eq!(runtime.peers.len(), 1);
+    let tick = runtime.core.tick();
+    runtime.cycle();
+    assert_eq!(runtime.core.tick(), tick);
+
+    assert_eq!(client.receive().unwrap().len(), 256);
+    let pending = client.receive().unwrap();
+    assert!(matches!(
+        pending.first(),
+        Some(ServerMessage::Result {
+            sequence: 2,
+            accepted: true,
+            ..
+        })
+    ));
+    assert!(matches!(pending.last(), Some(ServerMessage::Saved { .. })));
+    runtime.cycle();
+    assert!(runtime.core.tick() > tick);
+    let tick = runtime.core.tick();
+    assert!(client.receive().unwrap().iter().any(
+        |m| matches!(m, ServerMessage::Snapshot { tick: sent, .. } if *sent == tick)
+    ));
+    drop(client);
+    runtime.poll_io();
+    assert!(runtime.peers.is_empty());
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
