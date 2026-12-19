@@ -15,6 +15,9 @@ use sc_world::{protocol::Intent, world_rules::Mode};
 #[derive(Component)]
 pub struct MoreContents;
 
+#[derive(Component)]
+pub struct ChatIcons([Handle<Image>; 2]);
+
 pub struct MoreActionSpec {
     pub option: &'static sc_world::extensions::WorldOption,
     pub action: &'static ActionSpec,
@@ -157,16 +160,7 @@ pub fn setup(
                     },
                 ))
                 .with_children(|p| {
-                    p.spawn((
-                        ImageNode {
-                            image: match action {
-                                MoreAction::Chat => assets.load("ui/chat_button.png"),
-                                MoreAction::Extension(spec) => images.add((spec.icon)()),
-                                _ => atlas.clone(),
-                            },
-                            rect: action.rect(false),
-                            ..default()
-                        },
+                    let mut icon = p.spawn((
                         Node {
                             width: Val::Percent(100.),
                             height: Val::Percent(100.),
@@ -174,6 +168,21 @@ pub fn setup(
                         },
                         Pickable::IGNORE,
                     ));
+                    let image = match action {
+                        MoreAction::Chat => {
+                            let normal = assets.load("ui/chat_button.png");
+                            let pressed = assets.load("ui/chat_button_pressed.png");
+                            icon.insert(ChatIcons([normal.clone(), pressed]));
+                            normal
+                        }
+                        MoreAction::Extension(spec) => images.add((spec.icon)()),
+                        _ => atlas.clone(),
+                    };
+                    icon.insert(ImageNode {
+                        image,
+                        rect: action.rect(false),
+                        ..default()
+                    });
                     p.spawn(survival_hud::control_label(
                         survival_hud::ControlLabel::Fixed(desktop, touch),
                         Justify::Center,
@@ -266,13 +275,12 @@ pub fn keyboard(
 
 pub fn update(
     game: Res<Session>,
-    assets: Option<Res<AssetServer>>,
     mut more: ResMut<MoreMenu>,
     mut rows: Query<&mut Node, (With<MoreContents>, Without<MoreAction>)>,
     mut buttons: Query<(&MoreAction, &mut Node, Has<bevy::ui::Pressed>, &Children)>,
-    mut icons: Query<&mut ImageNode>,
+    mut icons: Query<(&mut ImageNode, Option<&ChatIcons>)>,
 ) {
-    if !more_visible(&game) {
+    if more.open && !more_visible(&game) {
         more.open = false;
     }
     let row_display = if more.open {
@@ -285,8 +293,11 @@ pub fn update(
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(row_display);
     }
+    if !more.open {
+        return;
+    }
     for (&action, mut node, pressed, children) in &mut buttons {
-        let display = if more.open && action.visible(&game) {
+        let display = if action.visible(&game) {
             Display::Flex
         } else {
             Display::None
@@ -297,20 +308,13 @@ pub fn update(
         let active = pressed || matches!(action, MoreAction::Fog) && game.weather.fog_started;
         let rect = action.rect(active);
         for child in children.iter() {
-            if let Ok(mut image) = icons.get_mut(child) {
-                if matches!(action, MoreAction::Chat) {
-                    if let Some(assets) = assets.as_deref() {
-                        let path = if pressed {
-                            "ui/chat_button_pressed.png"
-                        } else {
-                            "ui/chat_button.png"
-                        };
-                        image.image = assets.load(path);
-                    }
-                    image.rect = None;
-                    continue;
-                }
-                if rect.is_none() {
+            if let Ok((mut image, chat)) = icons.get_mut(child) {
+                if let Some(chat) = chat {
+                    image
+                        .reborrow()
+                        .map_unchanged(|i| &mut i.image)
+                        .clone_from_if_neq(&chat.0[usize::from(pressed)]);
+                } else if rect.is_none() {
                     let tint = if pressed {
                         Color::srgb(0.6, 0.85, 1.)
                     } else {

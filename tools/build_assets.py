@@ -73,7 +73,7 @@ def stage_assets(assets, destination, *, imported):
             if source.read(len(LFS_POINTER)) == LFS_POINTER:
                 raise ValueError(f"{assets / path} is a Git LFS pointer. Run git lfs pull and rebuild.")
     font = subset_font(assets)
-    groups = ("baked", "config", "locales", "shaders", PERICLES.parent)
+    groups = ("baked", "config", "locales", "shaders", "ui", PERICLES.parent)
     if imported:
         if not (assets / "imported/BlocksData.txt").is_file():
             raise FileNotFoundError("Import Survivalcraft assets before staging a native build")
