@@ -736,10 +736,14 @@ type Buttons<'w, 's> = Query<
 >;
 
 fn style_buttons(
+    game: Res<Session>,
     mut buttons: Buttons,
     mut labels: Query<&mut TextColor>,
     mut icons: Query<&mut ImageNode>,
 ) {
+    if fading_out(&game) {
+        return;
+    }
     for (style, hovered, pressed, disabled, mut background, mut border, children) in &mut buttons {
         let (fill, edges) = style.finish(hovered.get(), pressed, disabled);
         background.set_if_neq(BackgroundColor(fill));
@@ -889,10 +893,16 @@ fn request_switch(game: &mut Session, to: Page, click: bool) {
     }
 }
 
+fn active_switch(game: &Session) -> Option<&Switch> {
+    game.menu_navigation.as_ref()?.switch.as_ref()
+}
+
 pub fn transitioning(game: &Session) -> bool {
-    game.menu_navigation
-        .as_ref()
-        .is_some_and(|nav| nav.switch.is_some())
+    active_switch(game).is_some()
+}
+
+pub fn fading_out(game: &Session) -> bool {
+    active_switch(game).is_some_and(|switch| !switch.swapped)
 }
 
 // Screen transitions advance at four times real time and swap at 50 percent.
@@ -942,11 +952,6 @@ fn switch_page(
             }
         }
     }
-    cover.0.set_if_neq(if alpha > 0. {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
     cover
         .1
         .set_if_neq(BackgroundColor(Color::srgba(0., 0., 0., alpha)));
@@ -955,6 +960,12 @@ fn switch_page(
     if let Some((to, click)) = queued {
         request_switch(&mut game, to, click);
     }
+    // Block pointer input even on the first, fully transparent frame.
+    cover.0.set_if_neq(if transitioning(&game) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
 }
 
 const MENU_VOLUME: f32 = 0.36;

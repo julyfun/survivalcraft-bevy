@@ -1883,7 +1883,7 @@ fn active_busy_key(
     browser: &Browser,
     directory: Option<&crate::server_directory::Directory>,
 ) -> Option<&'static str> {
-    if game.page == Page::Loading || !browser.error_dialogs.is_empty() {
+    if frontend::fading_out(game) || game.page == Page::Loading || !browser.error_dialogs.is_empty() {
         return None;
     }
     browser
@@ -1971,7 +1971,9 @@ fn sync_busy_dialog(
 }
 
 fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
-    if !browser.error_dialogs.is_empty() {
+    if frontend::fading_out(game) {
+        None
+    } else if !browser.error_dialogs.is_empty() {
         Some(MenuDialog::Error(browser.error_generation))
     } else if game.page == Page::BalanceWeapons
         && let Some(draft) = &browser.balance_ui.editing
@@ -2276,7 +2278,7 @@ pub fn draw(
     if locale.is_changed() || show_season != season_visible {
         browser.dirty = true;
     }
-    if browser.drawn == Some(game.page) && !browser.dirty {
+    if frontend::fading_out(&game) || (browser.drawn == Some(game.page) && !browser.dirty) {
         return;
     }
     browser
@@ -3416,11 +3418,13 @@ impl FieldEditor<'_, '_> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn edited(
     event: On<bevy::text::TextEditChange>,
+    game: Res<Session>,
     fields: Query<&Field>,
     mut editor: FieldEditor,
 ) {
     let target = event.event_target();
-    if let Ok(&field) = fields.get(target)
+    if !frontend::transitioning(&game)
+        && let Ok(&field) = fields.get(target)
         && let Ok(input) = editor.inputs.get(target)
         && !input.is_composing()
         && input.value() != editor.browser.field_value(field)
@@ -3442,7 +3446,7 @@ pub fn refresh(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
-    focus: Res<InputFocus>,
+    mut focus: ResMut<InputFocus>,
     inputs: Query<(Entity, &Field)>,
     locale: Res<I18n>,
     mut labels: Query<(&mut Text, Has<DialogErrorLabel>), With<ErrorLabel>>,
@@ -3453,6 +3457,43 @@ pub fn refresh(
     setup_sync: PlayerSetupSync,
 ) {
     if !is_world_menu(game.page) {
+        return;
+    }
+    if frontend::transitioning(&game) {
+        keys.clear_just_pressed(KeyCode::Escape);
+    } else if !browser.error_dialogs.is_empty()
+        && keys.any_just_pressed([KeyCode::Escape, KeyCode::Enter, KeyCode::NumpadEnter])
+    {
+        browser.dismiss_error_dialog();
+        keys.clear_just_pressed(KeyCode::Escape);
+        keys.clear_just_pressed(KeyCode::Enter);
+        keys.clear_just_pressed(KeyCode::NumpadEnter);
+        return;
+    } else if keys.just_pressed(KeyCode::Escape) {
+        if directory.as_ref().is_some_and(|d| d.busy())
+            || (browser.busy()
+                && matches!(game.page, Page::CharacterManagement | Page::PlayerSetup)
+                && browser.connecting.is_none())
+        {
+            keys.clear_just_pressed(KeyCode::Escape);
+            return;
+        }
+        if game.page == Page::Loading {
+            if !browser.cancel_entry() && cfg!(target_arch = "wasm32") {
+                // The browser transport handles Escape during its own handshake.
+                return;
+            }
+        } else {
+            back(&mut browser, &mut game);
+        }
+        // Don't let the destination page handle the same Escape.
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
+    // Back can start a switch in this frame. Keep the outgoing page as drawn.
+    if frontend::transitioning(&game) && focus.get().is_some_and(|entity| inputs.contains(entity)) {
+        focus.clear();
+    }
+    if frontend::fading_out(&game) {
         return;
     }
     if game.page == Page::PlayerSetup {
@@ -3539,39 +3580,6 @@ pub fn refresh(
             commands.entity(entity).insert(InteractionDisabled);
         }
     }
-    if !browser.error_dialogs.is_empty()
-        && (keys.just_pressed(KeyCode::Escape)
-            || keys.just_pressed(KeyCode::Enter)
-            || keys.just_pressed(KeyCode::NumpadEnter))
-    {
-        browser.dismiss_error_dialog();
-        keys.clear_just_pressed(KeyCode::Escape);
-        keys.clear_just_pressed(KeyCode::Enter);
-        keys.clear_just_pressed(KeyCode::NumpadEnter);
-        return;
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        if frontend::transitioning(&game)
-            || directory.as_ref().is_some_and(|d| d.busy())
-            || (browser.busy()
-                && matches!(game.page, Page::CharacterManagement | Page::PlayerSetup)
-                && browser.connecting.is_none())
-        {
-            keys.clear_just_pressed(KeyCode::Escape);
-            return;
-        }
-        if game.page == Page::Loading {
-            if !browser.cancel_entry() && cfg!(target_arch = "wasm32") {
-                // The browser transport handles Escape during its own handshake.
-                return;
-            }
-        } else {
-            back(&mut browser, &mut game);
-        }
-        // Returning Worlds -> Home must not also trigger Home's quit handler
-        // later in this same frame. Each page consumes the navigation it owns.
-        keys.clear_just_pressed(KeyCode::Escape);
-    }
     let world_form = browser.has_world_form(game.page);
     if !labels.is_empty() {
         let status = if !browser.error.is_empty() {
@@ -3616,12 +3624,6 @@ pub fn refresh(
                 Visibility::Hidden
             };
         }
-    }
-    // Drop focus before hidden/despawned text fields can keep consuming input.
-    if matches!(game.page, Page::Worlds | Page::Loading)
-        && focus.get().is_some_and(|entity| inputs.get(entity).is_ok())
-    {
-        commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
     }
 }
 
