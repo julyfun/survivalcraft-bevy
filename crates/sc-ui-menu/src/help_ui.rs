@@ -60,6 +60,8 @@ struct HelpDialog(Topic);
 enum Action {
     Back,
     Topic(Topic),
+    Bestiary,
+    Recipaedia,
     Close,
     Dismiss,
 }
@@ -98,10 +100,25 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, locale: Res<I18n>) {
                 height: Val::Percent(100.),
                 padding: UiRect::all(Val::Px(10.)),
                 flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.),
                 ..default()
             })
             .with_children(|p| {
-                p.spawn(frontend::list_panel()).with_children(|p| {
+                p.spawn((
+                    Node {
+                        width: Val::Percent(100.),
+                        flex_grow: 1.,
+                        flex_basis: Val::Px(0.),
+                        flex_direction: FlexDirection::Column,
+                        overflow: Overflow::scroll_y(),
+                        border: UiRect::all(Val::Px(2.)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0., 0., 0., 192. / 255.)),
+                    BorderColor::all(Color::srgb_u8(100, 104, 100)),
+                    ScrollArea,
+                ))
+                .with_children(|p| {
                     for &topic in TOPICS {
                         p.spawn((
                             Button,
@@ -144,6 +161,32 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, locale: Res<I18n>) {
                         .observe(activate);
                     }
                 });
+                p.spawn(Node {
+                    width: Val::Percent(100.),
+                    flex_shrink: 0.,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(20.),
+                    ..default()
+                })
+                .with_children(|p| {
+                    p.spawn((
+                        Button,
+                        Action::Bestiary,
+                        TabIndex(0),
+                        frontend::button(310., 60., ButtonStyle::Brown),
+                    ))
+                    .with_children(|p| frontend::label(p, "ui-help-bestiary", 24.))
+                    .observe(activate);
+                    p.spawn((
+                        Button,
+                        Action::Recipaedia,
+                        TabIndex(0),
+                        frontend::button(310., 60., ButtonStyle::Green),
+                    ))
+                    .with_children(|p| frontend::label(p, "ui-help-recipaedia", 24.))
+                    .observe(activate);
+                });
             });
         });
 }
@@ -184,6 +227,18 @@ fn activate(
                 return;
             }
             state.open = Some(topic);
+        }
+        Action::Bestiary => {
+            if state.open.is_some() {
+                return;
+            }
+            frontend::navigate_quietly(&mut game, Page::Bestiary);
+        }
+        Action::Recipaedia => {
+            if state.open.is_some() {
+                return;
+            }
+            frontend::navigate_quietly(&mut game, Page::Recipaedia);
         }
         Action::Close | Action::Dismiss => {
             if state.open.take().is_none() {

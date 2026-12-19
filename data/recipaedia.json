@@ -1,0 +1,5796 @@
+{
+  "format": "RECIPAEDIA25/1",
+  "categories": [
+    "Terrain",
+    "Minerals",
+    "Plants",
+    "Construction",
+    "Items",
+    "Tools",
+    "Weapons",
+    "Clothes",
+    "Electrics",
+    "Food"
+  ],
+  "entries": [
+    {
+      "value": 2,
+      "category": "Terrain",
+      "name": "Dirt",
+      "description_key": "enc-b-2",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 168,
+      "category": "Terrain",
+      "name": "Soil",
+      "description_key": "enc-b-168",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 16552,
+      "category": "Terrain",
+      "name": "Moist soil",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 114856,
+      "category": "Terrain",
+      "name": "Moist Compost",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 66,
+      "category": "Terrain",
+      "name": "Limestone",
+      "description_key": "enc-b-66",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 3,
+      "category": "Terrain",
+      "name": "Granite",
+      "description_key": "enc-b-3",
+      "recipe_indices": [
+        554
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 75.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 67,
+      "category": "Terrain",
+      "name": "Basalt",
+      "description_key": "enc-b-67",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 4,
+      "category": "Terrain",
+      "name": "Sandstone",
+      "description_key": "enc-b-4",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 6,
+      "category": "Terrain",
+      "name": "Gravel",
+      "description_key": "enc-b-6",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 72,
+      "category": "Terrain",
+      "name": "Clay",
+      "description_key": "enc-b-72",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 7,
+      "category": "Terrain",
+      "name": "Sand",
+      "description_key": "enc-b-7",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 8,
+      "category": "Terrain",
+      "name": "Grass",
+      "description_key": "enc-b-8",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 2.0,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 61,
+      "category": "Terrain",
+      "name": "Snow",
+      "description_key": "enc-b-61",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 62,
+      "category": "Terrain",
+      "name": "Ice",
+      "description_key": "enc-b-62",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 79,
+      "category": "Terrain",
+      "name": "Rock",
+      "description_key": "enc-b-79",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 16,
+      "category": "Minerals",
+      "name": "Coal Ore",
+      "description_key": "enc-b-16",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 41,
+      "category": "Minerals",
+      "name": "Copper Ore",
+      "description_key": "enc-b-41",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 39,
+      "category": "Minerals",
+      "name": "Iron Ore",
+      "description_key": "enc-b-39",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 101,
+      "category": "Minerals",
+      "name": "Sulphur Ore",
+      "description_key": "enc-b-101",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 112,
+      "category": "Minerals",
+      "name": "Diamond Ore",
+      "description_key": "enc-b-112",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 148,
+      "category": "Minerals",
+      "name": "Germanium Ore",
+      "description_key": "enc-b-148",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 100,
+      "category": "Minerals",
+      "name": "Saltpeter Ore",
+      "description_key": "enc-b-100",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 50.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 150,
+      "category": "Minerals",
+      "name": "Solid Coal Block",
+      "description_key": "enc-b-150",
+      "recipe_indices": [
+        90
+      ],
+      "props": {
+        "stack": 4.0,
+        "dig_resilience": 8.0,
+        "explosion_resilience": 50.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 600.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 22,
+      "category": "Minerals",
+      "name": "Coal Chunk",
+      "description_key": "enc-b-22",
+      "recipe_indices": [
+        533,
+        567
+      ],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 43,
+      "category": "Minerals",
+      "name": "Malachite Chunk",
+      "description_key": "enc-b-43",
+      "recipe_indices": [
+        552
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 249,
+      "category": "Minerals",
+      "name": "Iron Ore Chunk",
+      "description_key": "enc-b-249",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 102,
+      "category": "Minerals",
+      "name": "Saltpeter Chunk",
+      "description_key": "enc-b-102",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 103,
+      "category": "Minerals",
+      "name": "Sulphur Chunk",
+      "description_key": "enc-b-103",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 250,
+      "category": "Minerals",
+      "name": "Germanium Ore Chunk",
+      "description_key": "enc-b-250",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 149,
+      "category": "Minerals",
+      "name": "Germanium Crystal",
+      "description_key": "enc-b-149",
+      "recipe_indices": [
+        564
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 111,
+      "category": "Minerals",
+      "name": "Diamond",
+      "description_key": "enc-b-111",
+      "recipe_indices": [
+        551
+      ],
+      "props": {
+        "stack": 40.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 9,
+      "category": "Plants",
+      "name": "Oak Wood",
+      "description_key": "enc-b-9",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 10,
+      "category": "Plants",
+      "name": "Birch Wood",
+      "description_key": "enc-b-10",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 11,
+      "category": "Plants",
+      "name": "Spruce Wood",
+      "description_key": "enc-b-11",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 255,
+      "category": "Plants",
+      "name": "Mimosa Wood",
+      "description_key": "enc-b-255",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 262,
+      "category": "Plants",
+      "name": "Poplar Wood",
+      "description_key": "enc-b-262",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 261,
+      "category": "Plants",
+      "name": "Fallen Leaves",
+      "description_key": "enc-b-261",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 393228,
+      "category": "Plants",
+      "name": "Spring Oak Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 12,
+      "category": "Plants",
+      "name": "Summer Oak Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 245772,
+      "category": "Plants",
+      "name": "Autumn Oak Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 262156,
+      "category": "Plants",
+      "name": "Winter Oak Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 393229,
+      "category": "Plants",
+      "name": "Spring Birch Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 13,
+      "category": "Plants",
+      "name": "Summer Birch Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 245773,
+      "category": "Plants",
+      "name": "Autumn Birch Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 262157,
+      "category": "Plants",
+      "name": "Winter Birch Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 14,
+      "category": "Plants",
+      "name": "Spruce Leaves",
+      "description_key": "enc-b-14",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 225,
+      "category": "Plants",
+      "name": "Tall Spruce Leaves",
+      "description_key": "enc-b-225",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 393472,
+      "category": "Plants",
+      "name": "Spring Mimosa Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 256,
+      "category": "Plants",
+      "name": "Summer Mimosa Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 246016,
+      "category": "Plants",
+      "name": "Autumn Mimosa Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 262400,
+      "category": "Plants",
+      "name": "Winter Mimosa Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 393479,
+      "category": "Plants",
+      "name": "Spring Poplar Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 263,
+      "category": "Plants",
+      "name": "Summer Poplar Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 246023,
+      "category": "Plants",
+      "name": "Autumn Poplar Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 262407,
+      "category": "Plants",
+      "name": "Winter Poplar Leaves",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 19,
+      "category": "Plants",
+      "name": "Tall Grass",
+      "description_key": "enc-b-19",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 245934,
+      "category": "Plants",
+      "name": "Wild Rye",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 16558,
+      "category": "Plants",
+      "name": "Rye",
+      "description_key": "enc-b-16558",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 49326,
+      "category": "Plants",
+      "name": "Rye",
+      "description_key": "enc-b-49326",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 82094,
+      "category": "Plants",
+      "name": "Rye",
+      "description_key": "enc-b-82094",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 114862,
+      "category": "Plants",
+      "name": "Rye",
+      "description_key": "enc-b-114862",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 20,
+      "category": "Plants",
+      "name": "Red Flower",
+      "description_key": "enc-b-20",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 24,
+      "category": "Plants",
+      "name": "Purple Flower",
+      "description_key": "enc-b-24",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 25,
+      "category": "Plants",
+      "name": "White Flower",
+      "description_key": "enc-b-25",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 0.5,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 28,
+      "category": "Plants",
+      "name": "Dry Bush",
+      "description_key": "enc-b-28",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 99,
+      "category": "Plants",
+      "name": "Large Dry Bush",
+      "description_key": "enc-b-99",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 119,
+      "category": "Plants",
+      "name": "Oak Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        583
+      ],
+      "props": {}
+    },
+    {
+      "value": 16503,
+      "category": "Plants",
+      "name": "Birch Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        582
+      ],
+      "props": {}
+    },
+    {
+      "value": 32887,
+      "category": "Plants",
+      "name": "Spruce Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        592
+      ],
+      "props": {}
+    },
+    {
+      "value": 49271,
+      "category": "Plants",
+      "name": "Tall Spruce Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        581
+      ],
+      "props": {}
+    },
+    {
+      "value": 65655,
+      "category": "Plants",
+      "name": "Mimosa Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        593
+      ],
+      "props": {}
+    },
+    {
+      "value": 82039,
+      "category": "Plants",
+      "name": "Poplar Sapling",
+      "description_key": "",
+      "recipe_indices": [
+        579
+      ],
+      "props": {}
+    },
+    {
+      "value": 127,
+      "category": "Plants",
+      "name": "Cactus",
+      "description_key": "enc-b-127",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 197,
+      "category": "Plants",
+      "name": "Ivy",
+      "description_key": "enc-b-197",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 229507,
+      "category": "Plants",
+      "name": "Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 196739,
+      "category": "Plants",
+      "name": "Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 163971,
+      "category": "Plants",
+      "name": "Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 131203,
+      "category": "Plants",
+      "name": "Pumpkin",
+      "description_key": "enc-b-131203",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.15,
+        "rot_period": 80.0
+      }
+    },
+    {
+      "value": 229620,
+      "category": "Plants",
+      "name": "Rotten Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 196852,
+      "category": "Plants",
+      "name": "Rotten Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 164084,
+      "category": "Plants",
+      "name": "Rotten Unripe Pumpkin",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 131316,
+      "category": "Plants",
+      "name": "Rotten Pumpkin",
+      "description_key": "enc-b-131316",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.1
+      }
+    },
+    {
+      "value": 173,
+      "category": "Plants",
+      "name": "Tall Grass Seeds",
+      "description_key": "",
+      "recipe_indices": [
+        578
+      ],
+      "props": {}
+    },
+    {
+      "value": 16557,
+      "category": "Plants",
+      "name": "Red Flower Seeds",
+      "description_key": "",
+      "recipe_indices": [
+        577
+      ],
+      "props": {}
+    },
+    {
+      "value": 32941,
+      "category": "Plants",
+      "name": "Purple Flower Seeds",
+      "description_key": "",
+      "recipe_indices": [
+        576
+      ],
+      "props": {}
+    },
+    {
+      "value": 49325,
+      "category": "Plants",
+      "name": "White Flower Seeds",
+      "description_key": "",
+      "recipe_indices": [
+        575
+      ],
+      "props": {}
+    },
+    {
+      "value": 65709,
+      "category": "Plants",
+      "name": "Wild Rye Seeds",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 82093,
+      "category": "Plants",
+      "name": "Rye Seeds",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 98477,
+      "category": "Plants",
+      "name": "Cotton Seeds",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 114861,
+      "category": "Plants",
+      "name": "Pumpkin Seeds",
+      "description_key": "",
+      "recipe_indices": [
+        573,
+        574
+      ],
+      "props": {}
+    },
+    {
+      "value": 164044,
+      "category": "Plants",
+      "name": "Wild Cotton",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 16588,
+      "category": "Plants",
+      "name": "Cotton",
+      "description_key": "enc-b-16588",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 32972,
+      "category": "Plants",
+      "name": "Cotton",
+      "description_key": "enc-b-32972",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 205,
+      "category": "Plants",
+      "name": "Cotton Wad",
+      "description_key": "enc-b-205",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 226,
+      "category": "Plants",
+      "name": "Sea Urchin",
+      "description_key": "enc-b-226",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.05
+      }
+    },
+    {
+      "value": 229,
+      "category": "Plants",
+      "name": "Starfish",
+      "description_key": "enc-b-229",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 232,
+      "category": "Plants",
+      "name": "Kelp",
+      "description_key": "enc-b-232",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 233,
+      "category": "Plants",
+      "name": "Seagrass",
+      "description_key": "enc-b-233",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "explosion_resilience": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 21,
+      "category": "Construction",
+      "name": "Planks",
+      "description_key": "enc-b-21",
+      "recipe_indices": [
+        556,
+        580
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 5,
+      "category": "Construction",
+      "name": "Cobblestone",
+      "description_key": "enc-b-5",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 140.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 26,
+      "category": "Construction",
+      "name": "Stone Bricks",
+      "description_key": "enc-b-26",
+      "recipe_indices": [
+        408
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 18.0,
+        "explosion_resilience": 160.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 73,
+      "category": "Construction",
+      "name": "Brick Wall",
+      "description_key": "enc-b-73",
+      "recipe_indices": [
+        415
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 75.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 68,
+      "category": "Construction",
+      "name": "Marble",
+      "description_key": "enc-b-68",
+      "recipe_indices": [
+        496
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 71,
+      "category": "Construction",
+      "name": "Malachite Block",
+      "description_key": "enc-b-71",
+      "recipe_indices": [
+        92
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 126,
+      "category": "Construction",
+      "name": "Solid Diamond Block",
+      "description_key": "enc-b-126",
+      "recipe_indices": [
+        91
+      ],
+      "props": {
+        "stack": 4.0,
+        "dig_resilience": 40.0,
+        "explosion_resilience": 8000.0,
+        "fuel_duration": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 46,
+      "category": "Construction",
+      "name": "Solid Iron Block",
+      "description_key": "enc-b-46",
+      "recipe_indices": [
+        96
+      ],
+      "props": {
+        "stack": 4.0,
+        "dig_resilience": 24.0,
+        "explosion_resilience": 2000.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 47,
+      "category": "Construction",
+      "name": "Solid Copper Block",
+      "description_key": "enc-b-47",
+      "recipe_indices": [
+        95
+      ],
+      "props": {
+        "stack": 4.0,
+        "dig_resilience": 24.0,
+        "explosion_resilience": 4000.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 231,
+      "category": "Construction",
+      "name": "Semiconductor Block",
+      "description_key": "enc-b-231",
+      "recipe_indices": [
+        94
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 15,
+      "category": "Construction",
+      "name": "Glass",
+      "description_key": "enc-b-15",
+      "recipe_indices": [
+        562
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 44,
+      "category": "Construction",
+      "name": "Framed Glass",
+      "description_key": "enc-b-44",
+      "recipe_indices": [
+        439
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 60,
+      "category": "Construction",
+      "name": "Window",
+      "description_key": "enc-b-60",
+      "recipe_indices": [
+        389
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 260,
+      "category": "Construction",
+      "name": "Dirt Stairs",
+      "description_key": "enc-b-260",
+      "recipe_indices": [
+        314
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 49,
+      "category": "Construction",
+      "name": "Wooden Stairs",
+      "description_key": "enc-b-49",
+      "recipe_indices": [
+        286
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 5.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 217,
+      "category": "Construction",
+      "name": "Stone Stairs",
+      "description_key": "enc-b-217",
+      "recipe_indices": [
+        293
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 48,
+      "category": "Construction",
+      "name": "Cobblestone Stairs",
+      "description_key": "enc-b-48",
+      "recipe_indices": [
+        292
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 50,
+      "category": "Construction",
+      "name": "Stone Brick Stairs",
+      "description_key": "enc-b-50",
+      "recipe_indices": [
+        291
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 18.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 76,
+      "category": "Construction",
+      "name": "Brick Stairs",
+      "description_key": "enc-b-76",
+      "recipe_indices": [
+        287
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 51,
+      "category": "Construction",
+      "name": "Sandstone Stairs",
+      "description_key": "enc-b-51",
+      "recipe_indices": [
+        296
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 69,
+      "category": "Construction",
+      "name": "Marble Stairs",
+      "description_key": "enc-b-69",
+      "recipe_indices": [
+        289
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 96,
+      "category": "Construction",
+      "name": "Basalt Stairs",
+      "description_key": "enc-b-96",
+      "recipe_indices": [
+        290
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 259,
+      "category": "Construction",
+      "name": "Dirt Slab",
+      "description_key": "enc-b-259",
+      "recipe_indices": [
+        453
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 25.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 55,
+      "category": "Construction",
+      "name": "Wooden Slab",
+      "description_key": "enc-b-55",
+      "recipe_indices": [
+        461
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 5.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 136,
+      "category": "Construction",
+      "name": "Stone Slab",
+      "description_key": "enc-b-136",
+      "recipe_indices": [
+        454
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 53,
+      "category": "Construction",
+      "name": "Cobblestone Slab",
+      "description_key": "enc-b-53",
+      "recipe_indices": [
+        455
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 54,
+      "category": "Construction",
+      "name": "Stone Brick Slab",
+      "description_key": "enc-b-54",
+      "recipe_indices": [
+        459
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 18.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 75,
+      "category": "Construction",
+      "name": "Brick Slab",
+      "description_key": "enc-b-75",
+      "recipe_indices": [
+        469
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 52,
+      "category": "Construction",
+      "name": "Sandstone Slab",
+      "description_key": "enc-b-52",
+      "recipe_indices": [
+        460
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 70,
+      "category": "Construction",
+      "name": "Marble Slab",
+      "description_key": "enc-b-70",
+      "recipe_indices": [
+        465
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 95,
+      "category": "Construction",
+      "name": "Basalt Slab",
+      "description_key": "enc-b-95",
+      "recipe_indices": [
+        466
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 22.0,
+        "explosion_resilience": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 74,
+      "category": "Items",
+      "name": "Brick",
+      "description_key": "enc-b-74",
+      "recipe_indices": [
+        566,
+        569,
+        590,
+        591
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 2.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 85,
+      "category": "Items",
+      "name": "Snowball",
+      "description_key": "enc-b-85",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 0.1
+      }
+    },
+    {
+      "value": 56,
+      "category": "Items",
+      "name": "Wooden Door",
+      "description_key": "enc-b-56",
+      "recipe_indices": [
+        338
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 3.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 57,
+      "category": "Items",
+      "name": "Iron Door",
+      "description_key": "enc-b-57",
+      "recipe_indices": [
+        319
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 60.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 58,
+      "category": "Items",
+      "name": "Cell Door",
+      "description_key": "enc-b-58",
+      "recipe_indices": [
+        341
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 12.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 83,
+      "category": "Items",
+      "name": "Wooden Trapdoor",
+      "description_key": "enc-b-83",
+      "recipe_indices": [
+        342
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 84,
+      "category": "Items",
+      "name": "Cell Trapdoor",
+      "description_key": "enc-b-84",
+      "recipe_indices": [
+        343
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 59,
+      "category": "Items",
+      "name": "Wooden Ladder",
+      "description_key": "enc-b-59",
+      "recipe_indices": [
+        253
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 213,
+      "category": "Items",
+      "name": "Iron Ladder",
+      "description_key": "enc-b-213",
+      "recipe_indices": [
+        252
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 17,
+      "category": "Items",
+      "name": "Wicker Lamp",
+      "description_key": "enc-b-17",
+      "recipe_indices": [
+        381
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 31,
+      "category": "Items",
+      "name": "Torch",
+      "description_key": "enc-b-31",
+      "recipe_indices": [
+        494
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 23,
+      "category": "Items",
+      "name": "Stick",
+      "description_key": "enc-b-23",
+      "recipe_indices": [
+        501
+      ],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 40,
+      "category": "Items",
+      "name": "Iron Ingot",
+      "description_key": "enc-b-40",
+      "recipe_indices": [
+        555,
+        561
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 42,
+      "category": "Items",
+      "name": "Copper Ingot",
+      "description_key": "enc-b-42",
+      "recipe_indices": [
+        553,
+        563
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 2.0
+      }
+    },
+    {
+      "value": 195,
+      "category": "Items",
+      "name": "Rod",
+      "description_key": "enc-b-195",
+      "recipe_indices": [
+        497
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 2.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 27,
+      "category": "Items",
+      "name": "Workbench",
+      "description_key": "enc-b-27",
+      "recipe_indices": [
+        434
+      ],
+      "props": {
+        "stack": 1.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 5.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 64,
+      "category": "Items",
+      "name": "Furnace",
+      "description_key": "enc-b-64",
+      "recipe_indices": [
+        104
+      ],
+      "props": {
+        "stack": 1.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 45,
+      "category": "Items",
+      "name": "Chest",
+      "description_key": "enc-b-45",
+      "recipe_indices": [
+        102
+      ],
+      "props": {
+        "stack": 1.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 5.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 216,
+      "category": "Items",
+      "name": "Dispenser",
+      "description_key": "enc-b-216",
+      "recipe_indices": [
+        85
+      ],
+      "props": {
+        "stack": 1.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 5.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 86,
+      "category": "Items",
+      "name": "Spiked Plank",
+      "description_key": "enc-b-86",
+      "recipe_indices": [
+        344
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 3.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 87,
+      "category": "Items",
+      "name": "Grass Trap",
+      "description_key": "enc-b-87",
+      "recipe_indices": [
+        345
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 94,
+      "category": "Items",
+      "name": "Wooden Fence",
+      "description_key": "enc-b-94",
+      "recipe_indices": [
+        346
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 3.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 166,
+      "category": "Items",
+      "name": "Wooden Fence Gate",
+      "description_key": "enc-b-166",
+      "recipe_indices": [
+        347
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 3.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 193,
+      "category": "Items",
+      "name": "Iron Fence",
+      "description_key": "enc-b-193",
+      "recipe_indices": [
+        348
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 194,
+      "category": "Items",
+      "name": "Iron Fence Gate",
+      "description_key": "enc-b-194",
+      "recipe_indices": [
+        349
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 202,
+      "category": "Items",
+      "name": "Stone Fence",
+      "description_key": "enc-b-202",
+      "recipe_indices": [
+        350
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 164,
+      "category": "Items",
+      "name": "Brick Fence",
+      "description_key": "enc-b-164",
+      "recipe_indices": [
+        318
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 163,
+      "category": "Items",
+      "name": "Basalt Fence",
+      "description_key": "enc-b-163",
+      "recipe_indices": [
+        352
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 97,
+      "category": "Items",
+      "name": "Wooden Sign",
+      "description_key": "enc-b-97",
+      "recipe_indices": [
+        426
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 3.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 210,
+      "category": "Items",
+      "name": "Iron Sign",
+      "description_key": "enc-b-210",
+      "recipe_indices": [
+        425
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 20.0,
+        "fuel_heat": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 105,
+      "category": "Items",
+      "name": "Small Gunpowder Keg",
+      "description_key": "enc-b-105",
+      "recipe_indices": [
+        448
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 106,
+      "category": "Items",
+      "name": "Medium Gunpowder Keg",
+      "description_key": "enc-b-106",
+      "recipe_indices": [
+        294
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 107,
+      "category": "Items",
+      "name": "Large Gunpowder Keg",
+      "description_key": "enc-b-107",
+      "recipe_indices": [
+        55
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 234,
+      "category": "Items",
+      "name": "Small Incendiary Keg",
+      "description_key": "enc-b-234",
+      "recipe_indices": [
+        510
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 235,
+      "category": "Items",
+      "name": "Medium Incendiary Keg",
+      "description_key": "enc-b-235",
+      "recipe_indices": [
+        513
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 236,
+      "category": "Items",
+      "name": "Large Incendiary Keg",
+      "description_key": "enc-b-236",
+      "recipe_indices": [
+        511
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 189,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-189",
+      "recipe_indices": [
+        246
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 16573,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-16573",
+      "recipe_indices": [
+        244
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 32957,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-32957",
+      "recipe_indices": [
+        243
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 49341,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-49341",
+      "recipe_indices": [
+        235
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 65725,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-65725",
+      "recipe_indices": [
+        241
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 82109,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-82109",
+      "recipe_indices": [
+        240
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 98493,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-98493",
+      "recipe_indices": [
+        239
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 114877,
+      "category": "Items",
+      "name": "Gravestone",
+      "description_key": "enc-b-114877",
+      "recipe_indices": [
+        238
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 10.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 178,
+      "category": "Items",
+      "name": "Boat",
+      "description_key": "enc-b-178",
+      "recipe_indices": [
+        370
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 196,
+      "category": "Items",
+      "name": "Feather",
+      "description_key": "enc-b-196",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 0.1
+      }
+    },
+    {
+      "value": 198,
+      "category": "Items",
+      "name": "String",
+      "description_key": "enc-b-198",
+      "recipe_indices": [
+        437,
+        438
+      ],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 0.1
+      }
+    },
+    {
+      "value": 206,
+      "category": "Items",
+      "name": "Canvas",
+      "description_key": "enc-b-206",
+      "recipe_indices": [
+        54
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 0.1
+      }
+    },
+    {
+      "value": 208,
+      "category": "Items",
+      "name": "White Carpet",
+      "description_key": "",
+      "recipe_indices": [
+        53
+      ],
+      "props": {}
+    },
+    {
+      "value": 16592,
+      "category": "Items",
+      "name": "Pale Cyan Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 32976,
+      "category": "Items",
+      "name": "Pink Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 49360,
+      "category": "Items",
+      "name": "Pale Blue Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 65744,
+      "category": "Items",
+      "name": "Yellow Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 82128,
+      "category": "Items",
+      "name": "Pale Green Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 98512,
+      "category": "Items",
+      "name": "Salmon Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 114896,
+      "category": "Items",
+      "name": "Light Gray Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 131280,
+      "category": "Items",
+      "name": "Gray Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 147664,
+      "category": "Items",
+      "name": "Cyan Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 164048,
+      "category": "Items",
+      "name": "Purple Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 180432,
+      "category": "Items",
+      "name": "Blue Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 196816,
+      "category": "Items",
+      "name": "Brown Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 213200,
+      "category": "Items",
+      "name": "Green Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 229584,
+      "category": "Items",
+      "name": "Red Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 245968,
+      "category": "Items",
+      "name": "Black Carpet",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 209,
+      "category": "Items",
+      "name": "Campfire",
+      "description_key": "enc-b-209",
+      "recipe_indices": [
+        423
+      ],
+      "props": {
+        "stack": 1.0,
+        "dig_resilience": 2.0,
+        "explosion_resilience": 1.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 109,
+      "category": "Items",
+      "name": "Gunpowder",
+      "description_key": "enc-b-109",
+      "recipe_indices": [
+        449
+      ],
+      "props": {
+        "stack": 40.0,
+        "fuel_heat": 2.0,
+        "fuel_duration": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 130,
+      "category": "Items",
+      "name": "White Pigment",
+      "description_key": "enc-b-130",
+      "recipe_indices": [
+        565
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 132,
+      "category": "Items",
+      "name": "Jack O'Lantern",
+      "description_key": "enc-b-132",
+      "recipe_indices": [
+        492
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.5,
+        "explosion_resilience": 2.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 167,
+      "category": "Items",
+      "name": "Magnet",
+      "description_key": "enc-b-167",
+      "recipe_indices": [
+        266
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 207,
+      "category": "Items",
+      "name": "Fur",
+      "description_key": "enc-b-207",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 159,
+      "category": "Items",
+      "name": "Leather",
+      "description_key": "enc-b-159",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 158,
+      "category": "Items",
+      "name": "Saddle",
+      "description_key": "enc-b-158",
+      "recipe_indices": [
+        261
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 63,
+      "category": "Items",
+      "name": "Christmas Tree",
+      "description_key": "enc-b-63",
+      "recipe_indices": [
+        40
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 2.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 248,
+      "category": "Items",
+      "name": "Experience Orb",
+      "description_key": "enc-b-248",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0
+      }
+    },
+    {
+      "value": 258,
+      "category": "Items",
+      "name": "Cairn",
+      "description_key": "enc-b-258",
+      "recipe_indices": [],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 2.0,
+        "explosion_resilience": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 524491,
+      "category": "Clothes",
+      "name": "Old Hat",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 606411,
+      "category": "Clothes",
+      "name": "Old Tank Top",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 16587,
+      "category": "Clothes",
+      "name": "Old Shirt",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 203,
+      "category": "Clothes",
+      "name": "Old Pants",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 491723,
+      "category": "Clothes",
+      "name": "Fedora",
+      "description_key": "",
+      "recipe_indices": [
+        419
+      ],
+      "props": {}
+    },
+    {
+      "value": 213195,
+      "category": "Clothes",
+      "name": "Shirt",
+      "description_key": "",
+      "recipe_indices": [
+        330
+      ],
+      "props": {}
+    },
+    {
+      "value": 229579,
+      "category": "Clothes",
+      "name": "T-shirt",
+      "description_key": "",
+      "recipe_indices": [
+        418
+      ],
+      "props": {}
+    },
+    {
+      "value": 245963,
+      "category": "Clothes",
+      "name": "Tank Top",
+      "description_key": "",
+      "recipe_indices": [
+        447
+      ],
+      "props": {}
+    },
+    {
+      "value": 262347,
+      "category": "Clothes",
+      "name": "Pants",
+      "description_key": "",
+      "recipe_indices": [
+        336
+      ],
+      "props": {}
+    },
+    {
+      "value": 278731,
+      "category": "Clothes",
+      "name": "Shorts",
+      "description_key": "",
+      "recipe_indices": [
+        428
+      ],
+      "props": {}
+    },
+    {
+      "value": 393419,
+      "category": "Clothes",
+      "name": "Sweater",
+      "description_key": "",
+      "recipe_indices": [
+        331
+      ],
+      "props": {}
+    },
+    {
+      "value": 409803,
+      "category": "Clothes",
+      "name": "Long Johns",
+      "description_key": "",
+      "recipe_indices": [
+        334
+      ],
+      "props": {}
+    },
+    {
+      "value": 426187,
+      "category": "Clothes",
+      "name": "Socks",
+      "description_key": "",
+      "recipe_indices": [
+        479
+      ],
+      "props": {}
+    },
+    {
+      "value": 508107,
+      "category": "Clothes",
+      "name": "Cowboy Hat",
+      "description_key": "",
+      "recipe_indices": [
+        424
+      ],
+      "props": {}
+    },
+    {
+      "value": 180427,
+      "category": "Clothes",
+      "name": "Leather Hat",
+      "description_key": "",
+      "recipe_indices": [
+        442
+      ],
+      "props": {}
+    },
+    {
+      "value": 82123,
+      "category": "Clothes",
+      "name": "Leather Jerkin",
+      "description_key": "",
+      "recipe_indices": [
+        443
+      ],
+      "props": {}
+    },
+    {
+      "value": 196811,
+      "category": "Clothes",
+      "name": "Leather Pants",
+      "description_key": "",
+      "recipe_indices": [
+        351
+      ],
+      "props": {}
+    },
+    {
+      "value": 475339,
+      "category": "Clothes",
+      "name": "Leather Sandals",
+      "description_key": "",
+      "recipe_indices": [
+        444
+      ],
+      "props": {}
+    },
+    {
+      "value": 131275,
+      "category": "Clothes",
+      "name": "Leather Boots",
+      "description_key": "",
+      "recipe_indices": [
+        427
+      ],
+      "props": {}
+    },
+    {
+      "value": 442571,
+      "category": "Clothes",
+      "name": "Cavalry Boots",
+      "description_key": "",
+      "recipe_indices": [
+        359
+      ],
+      "props": {}
+    },
+    {
+      "value": 295115,
+      "category": "Clothes",
+      "name": "Fur Hat",
+      "description_key": "",
+      "recipe_indices": [
+        470
+      ],
+      "props": {}
+    },
+    {
+      "value": 98507,
+      "category": "Clothes",
+      "name": "Fur Coat",
+      "description_key": "",
+      "recipe_indices": [
+        335
+      ],
+      "props": {}
+    },
+    {
+      "value": 114891,
+      "category": "Clothes",
+      "name": "Fur Leggings",
+      "description_key": "",
+      "recipe_indices": [
+        429
+      ],
+      "props": {}
+    },
+    {
+      "value": 377035,
+      "category": "Clothes",
+      "name": "Wooden Chest Plate",
+      "description_key": "",
+      "recipe_indices": [
+        333
+      ],
+      "props": {}
+    },
+    {
+      "value": 458955,
+      "category": "Clothes",
+      "name": "Wooden Leggings",
+      "description_key": "",
+      "recipe_indices": [
+        332
+      ],
+      "props": {}
+    },
+    {
+      "value": 540875,
+      "category": "Clothes",
+      "name": "Copper Helmet",
+      "description_key": "",
+      "recipe_indices": [
+        436
+      ],
+      "props": {}
+    },
+    {
+      "value": 557259,
+      "category": "Clothes",
+      "name": "Copper Chest Plate",
+      "description_key": "",
+      "recipe_indices": [
+        398
+      ],
+      "props": {}
+    },
+    {
+      "value": 573643,
+      "category": "Clothes",
+      "name": "Copper Leggings",
+      "description_key": "",
+      "recipe_indices": [
+        397
+      ],
+      "props": {}
+    },
+    {
+      "value": 590027,
+      "category": "Clothes",
+      "name": "Copper Boots",
+      "description_key": "",
+      "recipe_indices": [
+        431
+      ],
+      "props": {}
+    },
+    {
+      "value": 32971,
+      "category": "Clothes",
+      "name": "Chain Mail",
+      "description_key": "",
+      "recipe_indices": [
+        399
+      ],
+      "props": {}
+    },
+    {
+      "value": 164043,
+      "category": "Clothes",
+      "name": "Iron Helmet",
+      "description_key": "",
+      "recipe_indices": [
+        432
+      ],
+      "props": {}
+    },
+    {
+      "value": 49355,
+      "category": "Clothes",
+      "name": "Iron Chest Plate",
+      "description_key": "",
+      "recipe_indices": [
+        391
+      ],
+      "props": {}
+    },
+    {
+      "value": 65739,
+      "category": "Clothes",
+      "name": "Iron Leggings",
+      "description_key": "",
+      "recipe_indices": [
+        385
+      ],
+      "props": {}
+    },
+    {
+      "value": 147659,
+      "category": "Clothes",
+      "name": "Iron Boots",
+      "description_key": "",
+      "recipe_indices": [
+        430
+      ],
+      "props": {}
+    },
+    {
+      "value": 344267,
+      "category": "Clothes",
+      "name": "Diamond Helmet",
+      "description_key": "",
+      "recipe_indices": [
+        435
+      ],
+      "props": {}
+    },
+    {
+      "value": 311499,
+      "category": "Clothes",
+      "name": "Diamond Chest Plate",
+      "description_key": "",
+      "recipe_indices": [
+        387
+      ],
+      "props": {}
+    },
+    {
+      "value": 327883,
+      "category": "Clothes",
+      "name": "Diamond Leggings",
+      "description_key": "",
+      "recipe_indices": [
+        386
+      ],
+      "props": {}
+    },
+    {
+      "value": 360651,
+      "category": "Clothes",
+      "name": "Diamond Boots",
+      "description_key": "",
+      "recipe_indices": [
+        433
+      ],
+      "props": {}
+    },
+    {
+      "value": 29,
+      "category": "Tools",
+      "name": "Stone Axe",
+      "description_key": "enc-b-29",
+      "recipe_indices": [
+        383,
+        390,
+        400,
+        401,
+        440,
+        445
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 2.5,
+        "projectile_power": 1.0,
+        "durability": 40.0
+      }
+    },
+    {
+      "value": 165,
+      "category": "Tools",
+      "name": "Copper Axe",
+      "description_key": "enc-b-165",
+      "recipe_indices": [
+        362
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 4.0,
+        "projectile_power": 1.0,
+        "durability": 75.0
+      }
+    },
+    {
+      "value": 37,
+      "category": "Tools",
+      "name": "Iron Axe",
+      "description_key": "enc-b-37",
+      "recipe_indices": [
+        365
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 5.0,
+        "projectile_power": 1.0,
+        "durability": 150.0
+      }
+    },
+    {
+      "value": 114,
+      "category": "Tools",
+      "name": "Diamond Edge Axe",
+      "description_key": "enc-b-114",
+      "recipe_indices": [
+        410
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 6.0,
+        "projectile_power": 1.0,
+        "durability": 450.0
+      }
+    },
+    {
+      "value": 222,
+      "category": "Tools",
+      "name": "Copper Shovel",
+      "description_key": "enc-b-222",
+      "recipe_indices": [
+        446
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 120.0
+      }
+    },
+    {
+      "value": 36,
+      "category": "Tools",
+      "name": "Iron Shovel",
+      "description_key": "enc-b-36",
+      "recipe_indices": [
+        457
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 240.0
+      }
+    },
+    {
+      "value": 113,
+      "category": "Tools",
+      "name": "Diamond Edge Shovel",
+      "description_key": "enc-b-113",
+      "recipe_indices": [
+        412
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 720.0
+      }
+    },
+    {
+      "value": 218,
+      "category": "Tools",
+      "name": "Copper Pickaxe",
+      "description_key": "enc-b-218",
+      "recipe_indices": [
+        371
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 75.0
+      }
+    },
+    {
+      "value": 38,
+      "category": "Tools",
+      "name": "Iron Pickaxe",
+      "description_key": "enc-b-38",
+      "recipe_indices": [
+        364
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 150.0
+      }
+    },
+    {
+      "value": 115,
+      "category": "Tools",
+      "name": "Diamond Tip Pickaxe",
+      "description_key": "enc-b-115",
+      "recipe_indices": [
+        411
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 450.0
+      }
+    },
+    {
+      "value": 169,
+      "category": "Tools",
+      "name": "Wooden Rake",
+      "description_key": "enc-b-169",
+      "recipe_indices": [
+        414
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 25.0
+      }
+    },
+    {
+      "value": 219,
+      "category": "Tools",
+      "name": "Copper Rake",
+      "description_key": "enc-b-219",
+      "recipe_indices": [
+        416
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 120.0
+      }
+    },
+    {
+      "value": 171,
+      "category": "Tools",
+      "name": "Iron Rake",
+      "description_key": "enc-b-171",
+      "recipe_indices": [
+        413
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 240.0
+      }
+    },
+    {
+      "value": 172,
+      "category": "Tools",
+      "name": "Diamond Spikes Rake",
+      "description_key": "enc-b-172",
+      "recipe_indices": [
+        409
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 720.0
+      }
+    },
+    {
+      "value": 90,
+      "category": "Tools",
+      "name": "Bucket",
+      "description_key": "enc-b-90",
+      "recipe_indices": [
+        467,
+        568,
+        584,
+        585,
+        586,
+        587,
+        588,
+        589
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 91,
+      "category": "Tools",
+      "name": "Water Bucket",
+      "description_key": "enc-b-91",
+      "recipe_indices": [],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 93,
+      "category": "Tools",
+      "name": "Magma Bucket",
+      "description_key": "enc-b-93",
+      "recipe_indices": [],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 128,
+      "category": "Tools",
+      "name": "Paint Stripper Bucket",
+      "description_key": "enc-b-128",
+      "recipe_indices": [
+        499
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "durability": 60.0
+      }
+    },
+    {
+      "value": 129,
+      "category": "Tools",
+      "name": "White Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        498
+      ],
+      "props": {}
+    },
+    {
+      "value": 16513,
+      "category": "Tools",
+      "name": "Pale Cyan Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        524
+      ],
+      "props": {}
+    },
+    {
+      "value": 32897,
+      "category": "Tools",
+      "name": "Pink Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        514
+      ],
+      "props": {}
+    },
+    {
+      "value": 49281,
+      "category": "Tools",
+      "name": "Pale Blue Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        536,
+        540
+      ],
+      "props": {}
+    },
+    {
+      "value": 65665,
+      "category": "Tools",
+      "name": "Yellow Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        547
+      ],
+      "props": {}
+    },
+    {
+      "value": 82049,
+      "category": "Tools",
+      "name": "Pale Green Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        538,
+        544
+      ],
+      "props": {}
+    },
+    {
+      "value": 98433,
+      "category": "Tools",
+      "name": "Salmon Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        539,
+        550
+      ],
+      "props": {}
+    },
+    {
+      "value": 114817,
+      "category": "Tools",
+      "name": "Light Gray Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        534,
+        542,
+        549
+      ],
+      "props": {}
+    },
+    {
+      "value": 131201,
+      "category": "Tools",
+      "name": "Gray Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        543
+      ],
+      "props": {}
+    },
+    {
+      "value": 147585,
+      "category": "Tools",
+      "name": "Cyan Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        522,
+        537
+      ],
+      "props": {}
+    },
+    {
+      "value": 163969,
+      "category": "Tools",
+      "name": "Purple Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        515,
+        541
+      ],
+      "props": {}
+    },
+    {
+      "value": 180353,
+      "category": "Tools",
+      "name": "Blue Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        475,
+        518,
+        546
+      ],
+      "props": {}
+    },
+    {
+      "value": 196737,
+      "category": "Tools",
+      "name": "Brown Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        516,
+        548
+      ],
+      "props": {}
+    },
+    {
+      "value": 213121,
+      "category": "Tools",
+      "name": "Green Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        519,
+        526,
+        545
+      ],
+      "props": {}
+    },
+    {
+      "value": 229505,
+      "category": "Tools",
+      "name": "Red Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        521,
+        527,
+        535
+      ],
+      "props": {}
+    },
+    {
+      "value": 245889,
+      "category": "Tools",
+      "name": "Black Paint Bucket",
+      "description_key": "",
+      "recipe_indices": [
+        476,
+        495,
+        517,
+        520,
+        523,
+        525,
+        528,
+        529,
+        530,
+        531,
+        532
+      ],
+      "props": {}
+    },
+    {
+      "value": 108,
+      "category": "Tools",
+      "name": "Match",
+      "description_key": "enc-b-108",
+      "recipe_indices": [
+        509
+      ],
+      "props": {
+        "stack": 40.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 117,
+      "category": "Tools",
+      "name": "Compass",
+      "description_key": "enc-b-117",
+      "recipe_indices": [
+        372
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 120,
+      "category": "Tools",
+      "name": "Thermometer",
+      "description_key": "enc-b-120",
+      "recipe_indices": [
+        382
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 121,
+      "category": "Tools",
+      "name": "Hygrometer",
+      "description_key": "enc-b-121",
+      "recipe_indices": [
+        373
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 3.0,
+        "explosion_resilience": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 230,
+      "category": "Tools",
+      "name": "Iron Hammer",
+      "description_key": "enc-b-230",
+      "recipe_indices": [
+        265
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.5,
+        "projectile_power": 1.0,
+        "durability": 240.0
+      }
+    },
+    {
+      "value": 160,
+      "category": "Tools",
+      "name": "Whistle",
+      "description_key": "enc-b-160",
+      "recipe_indices": [
+        468
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "durability": 250.0
+      }
+    },
+    {
+      "value": 122,
+      "category": "Weapons",
+      "name": "Wooden Club",
+      "description_key": "enc-b-122",
+      "recipe_indices": [
+        464
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 2.5,
+        "projectile_power": 1.0,
+        "durability": 30.0
+      }
+    },
+    {
+      "value": 123,
+      "category": "Weapons",
+      "name": "Stone Club",
+      "description_key": "enc-b-123",
+      "recipe_indices": [
+        462,
+        463
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 3.5,
+        "projectile_power": 1.0,
+        "durability": 30.0
+      }
+    },
+    {
+      "value": 80,
+      "category": "Weapons",
+      "name": "Wooden Spear",
+      "description_key": "enc-b-80",
+      "recipe_indices": [
+        374
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 2.0,
+        "projectile_power": 2.5,
+        "durability": 20.0
+      }
+    },
+    {
+      "value": 81,
+      "category": "Weapons",
+      "name": "Stone Spear",
+      "description_key": "enc-b-81",
+      "recipe_indices": [
+        375,
+        376
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 2.5,
+        "projectile_power": 3.5,
+        "durability": 40.0
+      }
+    },
+    {
+      "value": 220,
+      "category": "Weapons",
+      "name": "Copper Spear",
+      "description_key": "enc-b-220",
+      "recipe_indices": [
+        377
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 4.0,
+        "projectile_power": 5.0,
+        "durability": 60.0
+      }
+    },
+    {
+      "value": 82,
+      "category": "Weapons",
+      "name": "Iron Spear",
+      "description_key": "enc-b-82",
+      "recipe_indices": [
+        378
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 5.0,
+        "projectile_power": 6.0,
+        "durability": 120.0
+      }
+    },
+    {
+      "value": 116,
+      "category": "Weapons",
+      "name": "Diamond Tip Spear",
+      "description_key": "enc-b-116",
+      "recipe_indices": [
+        405
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 6.0,
+        "projectile_power": 7.0,
+        "durability": 360.0
+      }
+    },
+    {
+      "value": 221,
+      "category": "Weapons",
+      "name": "Copper Machete",
+      "description_key": "enc-b-221",
+      "recipe_indices": [
+        458
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 5.0,
+        "projectile_power": 1.0,
+        "durability": 60.0
+      }
+    },
+    {
+      "value": 124,
+      "category": "Weapons",
+      "name": "Iron Machete",
+      "description_key": "enc-b-124",
+      "recipe_indices": [
+        456
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 6.0,
+        "projectile_power": 1.0,
+        "durability": 120.0
+      }
+    },
+    {
+      "value": 125,
+      "category": "Weapons",
+      "name": "Diamond Edge Machete",
+      "description_key": "enc-b-125",
+      "recipe_indices": [
+        404
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 7.0,
+        "projectile_power": 1.0,
+        "durability": 360.0
+      }
+    },
+    {
+      "value": 191,
+      "category": "Weapons",
+      "name": "Bow",
+      "description_key": "enc-b-191",
+      "recipe_indices": [
+        295
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "durability": 80.0
+      }
+    },
+    {
+      "value": 200,
+      "category": "Weapons",
+      "name": "Crossbow",
+      "description_key": "enc-b-200",
+      "recipe_indices": [
+        379
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "durability": 90.0
+      }
+    },
+    {
+      "value": 212,
+      "category": "Weapons",
+      "name": "Musket",
+      "description_key": "enc-b-212",
+      "recipe_indices": [
+        380
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "durability": 100.0
+      }
+    },
+    {
+      "value": 192,
+      "category": "Weapons",
+      "name": "Wooden Tip Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        502
+      ],
+      "props": {}
+    },
+    {
+      "value": 16576,
+      "category": "Weapons",
+      "name": "Stone Tip Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        452
+      ],
+      "props": {}
+    },
+    {
+      "value": 131264,
+      "category": "Weapons",
+      "name": "Copper Tip Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        450
+      ],
+      "props": {}
+    },
+    {
+      "value": 32960,
+      "category": "Weapons",
+      "name": "Iron Tip Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        451
+      ],
+      "props": {}
+    },
+    {
+      "value": 49344,
+      "category": "Weapons",
+      "name": "Diamond Tip Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        503
+      ],
+      "props": {}
+    },
+    {
+      "value": 65728,
+      "category": "Weapons",
+      "name": "Fire Arrow",
+      "description_key": "",
+      "recipe_indices": [
+        504
+      ],
+      "props": {}
+    },
+    {
+      "value": 82112,
+      "category": "Weapons",
+      "name": "Iron Bolt",
+      "description_key": "",
+      "recipe_indices": [
+        505
+      ],
+      "props": {}
+    },
+    {
+      "value": 98496,
+      "category": "Weapons",
+      "name": "Diamond Tip Iron Bolt",
+      "description_key": "",
+      "recipe_indices": [
+        506
+      ],
+      "props": {}
+    },
+    {
+      "value": 114880,
+      "category": "Weapons",
+      "name": "Explosive Bolt",
+      "description_key": "",
+      "recipe_indices": [
+        507
+      ],
+      "props": {}
+    },
+    {
+      "value": 214,
+      "category": "Weapons",
+      "name": "Musket Ball",
+      "description_key": "",
+      "recipe_indices": [
+        572
+      ],
+      "props": {}
+    },
+    {
+      "value": 16598,
+      "category": "Weapons",
+      "name": "Buckshot",
+      "description_key": "",
+      "recipe_indices": [
+        406,
+        417
+      ],
+      "props": {}
+    },
+    {
+      "value": 32982,
+      "category": "Weapons",
+      "name": "Buckshot Ball",
+      "description_key": "",
+      "recipe_indices": [
+        571
+      ],
+      "props": {}
+    },
+    {
+      "value": 201,
+      "category": "Weapons",
+      "name": "Bomb",
+      "description_key": "enc-b-201",
+      "recipe_indices": [
+        384
+      ],
+      "props": {
+        "stack": 24.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 228,
+      "category": "Weapons",
+      "name": "Incendiary Bomb",
+      "description_key": "enc-b-228",
+      "recipe_indices": [
+        508
+      ],
+      "props": {
+        "stack": 24.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 175,
+      "category": "Food",
+      "name": "Flour",
+      "description_key": "enc-b-175",
+      "recipe_indices": [
+        75
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0
+      }
+    },
+    {
+      "value": 176,
+      "category": "Food",
+      "name": "Dough",
+      "description_key": "enc-b-176",
+      "recipe_indices": [
+        500
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "rot_period": 30.0
+      }
+    },
+    {
+      "value": 247,
+      "category": "Food",
+      "name": "Moldy Dough",
+      "description_key": "enc-b-247",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "rot_period": 120.0
+      }
+    },
+    {
+      "value": 177,
+      "category": "Food",
+      "name": "Bread",
+      "description_key": "enc-b-177",
+      "recipe_indices": [
+        560
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.5,
+        "rot_period": 200.0
+      }
+    },
+    {
+      "value": 242,
+      "category": "Food",
+      "name": "Moldy Bread",
+      "description_key": "enc-b-242",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.2,
+        "rot_period": 120.0
+      }
+    },
+    {
+      "value": 77,
+      "category": "Food",
+      "name": "Raw Bird",
+      "description_key": "enc-b-77",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.2,
+        "rot_period": 30.0
+      }
+    },
+    {
+      "value": 78,
+      "category": "Food",
+      "name": "Cooked Bird",
+      "description_key": "enc-b-78",
+      "recipe_indices": [
+        559
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.5,
+        "rot_period": 150.0
+      }
+    },
+    {
+      "value": 239,
+      "category": "Food",
+      "name": "Rotten Bird",
+      "description_key": "enc-b-239",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.2,
+        "rot_period": 120.0
+      }
+    },
+    {
+      "value": 88,
+      "category": "Food",
+      "name": "Raw Meat",
+      "description_key": "enc-b-88",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.3,
+        "rot_period": 30.0
+      }
+    },
+    {
+      "value": 89,
+      "category": "Food",
+      "name": "Cooked Meat",
+      "description_key": "enc-b-89",
+      "recipe_indices": [
+        558
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.8,
+        "rot_period": 150.0
+      }
+    },
+    {
+      "value": 240,
+      "category": "Food",
+      "name": "Rotten Meat",
+      "description_key": "enc-b-240",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.2,
+        "rot_period": 120.0
+      }
+    },
+    {
+      "value": 161,
+      "category": "Food",
+      "name": "Raw Fish",
+      "description_key": "enc-b-161",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.25,
+        "rot_period": 20.0
+      }
+    },
+    {
+      "value": 162,
+      "category": "Food",
+      "name": "Cooked Fish",
+      "description_key": "enc-b-162",
+      "recipe_indices": [
+        557
+      ],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.7,
+        "rot_period": 150.0
+      }
+    },
+    {
+      "value": 241,
+      "category": "Food",
+      "name": "Rotten Fish",
+      "description_key": "enc-b-241",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "melee_power": 1.0,
+        "nutrition": 0.2,
+        "rot_period": 120.0
+      }
+    },
+    {
+      "value": 110,
+      "category": "Food",
+      "name": "Milk",
+      "description_key": "enc-b-110",
+      "recipe_indices": [],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.15,
+        "rot_period": 80.0
+      }
+    },
+    {
+      "value": 245,
+      "category": "Food",
+      "name": "Spoiled Milk",
+      "description_key": "enc-b-245",
+      "recipe_indices": [],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.05
+      }
+    },
+    {
+      "value": 246,
+      "category": "Food",
+      "name": "Rotten Egg",
+      "description_key": "enc-b-246",
+      "recipe_indices": [],
+      "props": {
+        "stack": 12.0,
+        "nutrition": 0.1
+      }
+    },
+    {
+      "value": 251,
+      "category": "Food",
+      "name": "Pumpkin Soup",
+      "description_key": "enc-b-251",
+      "recipe_indices": [
+        471,
+        472,
+        473,
+        474
+      ],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.25,
+        "rot_period": 80.0
+      }
+    },
+    {
+      "value": 252,
+      "category": "Food",
+      "name": "Rotten Pumpkin Soup",
+      "description_key": "enc-b-252",
+      "recipe_indices": [],
+      "props": {
+        "stack": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0,
+        "nutrition": 0.1
+      }
+    },
+    {
+      "value": 133,
+      "category": "Electrics",
+      "name": "Electric Wire",
+      "description_key": "enc-b-133",
+      "recipe_indices": [
+        570
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 30.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 1048709,
+      "category": "Electrics",
+      "name": "White Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 17825925,
+      "category": "Electrics",
+      "name": "Gray Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 32505989,
+      "category": "Electrics",
+      "name": "Black Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 24117381,
+      "category": "Electrics",
+      "name": "Blue Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 26214533,
+      "category": "Electrics",
+      "name": "Brown Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 28311685,
+      "category": "Electrics",
+      "name": "Green Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 30408837,
+      "category": "Electrics",
+      "name": "Red Electric Wire",
+      "description_key": "",
+      "recipe_indices": [],
+      "props": {}
+    },
+    {
+      "value": 140,
+      "category": "Electrics",
+      "name": "Logic NOT Gate",
+      "description_key": "enc-b-140",
+      "recipe_indices": [
+        248
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 137,
+      "category": "Electrics",
+      "name": "Logic AND Gate",
+      "description_key": "enc-b-137",
+      "recipe_indices": [
+        262
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 143,
+      "category": "Electrics",
+      "name": "Logic OR Gate",
+      "description_key": "enc-b-143",
+      "recipe_indices": [
+        271
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 156,
+      "category": "Electrics",
+      "name": "Logic XOR Gate",
+      "description_key": "enc-b-156",
+      "recipe_indices": [
+        264
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 134,
+      "category": "Electrics",
+      "name": "Logic NAND Gate",
+      "description_key": "enc-b-134",
+      "recipe_indices": [
+        270
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 135,
+      "category": "Electrics",
+      "name": "Logic NOR Gate",
+      "description_key": "enc-b-135",
+      "recipe_indices": [
+        269
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 145,
+      "category": "Electrics",
+      "name": "Delay Gate",
+      "description_key": "enc-b-145",
+      "recipe_indices": [
+        275
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 224,
+      "category": "Electrics",
+      "name": "Adjustable Delay Gate",
+      "description_key": "enc-b-224",
+      "recipe_indices": [
+        277
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 146,
+      "category": "Electrics",
+      "name": "SR Latch",
+      "description_key": "enc-b-146",
+      "recipe_indices": [
+        274
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 184,
+      "category": "Electrics",
+      "name": "4-Bit Counter",
+      "description_key": "enc-b-184",
+      "recipe_indices": [
+        279
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 186,
+      "category": "Electrics",
+      "name": "Memory Bank",
+      "description_key": "enc-b-186",
+      "recipe_indices": [
+        280
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 188,
+      "category": "Electrics",
+      "name": "Truth Table Circuit",
+      "description_key": "enc-b-188",
+      "recipe_indices": [
+        281
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 187,
+      "category": "Electrics",
+      "name": "Real Time Clock",
+      "description_key": "enc-b-187",
+      "recipe_indices": [
+        282
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 157,
+      "category": "Electrics",
+      "name": "Random Generator",
+      "description_key": "enc-b-157",
+      "recipe_indices": [
+        276
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 180,
+      "category": "Electrics",
+      "name": "Digital To Analog Converter",
+      "description_key": "enc-b-180",
+      "recipe_indices": [
+        278
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 181,
+      "category": "Electrics",
+      "name": "Analog To Digital Converter",
+      "description_key": "enc-b-181",
+      "recipe_indices": [
+        272
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 183,
+      "category": "Electrics",
+      "name": "Sound Generator",
+      "description_key": "enc-b-183",
+      "recipe_indices": [
+        273
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 138,
+      "category": "Electrics",
+      "name": "Battery",
+      "description_key": "enc-b-138",
+      "recipe_indices": [
+        327
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 10.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 139,
+      "category": "Electrics",
+      "name": "Lightbulb",
+      "description_key": "enc-b-139",
+      "recipe_indices": [
+        369
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 141,
+      "category": "Electrics",
+      "name": "Switch",
+      "description_key": "enc-b-141",
+      "recipe_indices": [
+        422
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 142,
+      "category": "Electrics",
+      "name": "Button",
+      "description_key": "enc-b-142",
+      "recipe_indices": [
+        421
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 144,
+      "category": "Electrics",
+      "name": "Wooden Pressure Plate",
+      "description_key": "",
+      "recipe_indices": [
+        328
+      ],
+      "props": {}
+    },
+    {
+      "value": 16528,
+      "category": "Electrics",
+      "name": "Stone Pressure Plate",
+      "description_key": "",
+      "recipe_indices": [
+        329
+      ],
+      "props": {}
+    },
+    {
+      "value": 179,
+      "category": "Electrics",
+      "name": "Motion Detector",
+      "description_key": "enc-b-179",
+      "recipe_indices": [
+        367
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 7340269,
+      "category": "Electrics",
+      "name": "Piston",
+      "description_key": "enc-b-7340269",
+      "recipe_indices": [
+        82
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 4.0,
+        "explosion_resilience": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 7373037,
+      "category": "Electrics",
+      "name": "Pulling Piston",
+      "description_key": "",
+      "recipe_indices": [
+        477
+      ],
+      "props": {}
+    },
+    {
+      "value": 7405805,
+      "category": "Electrics",
+      "name": "Strict Pulling Piston",
+      "description_key": "",
+      "recipe_indices": [
+        478
+      ],
+      "props": {}
+    },
+    {
+      "value": 153,
+      "category": "Electrics",
+      "name": "Wire Through Planks",
+      "description_key": "enc-b-153",
+      "recipe_indices": [
+        83
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 10.0,
+        "fuel_heat": 1.0,
+        "fuel_duration": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 154,
+      "category": "Electrics",
+      "name": "Wire Through Stone",
+      "description_key": "enc-b-154",
+      "recipe_indices": [
+        88
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 223,
+      "category": "Electrics",
+      "name": "Wire Through Bricks",
+      "description_key": "enc-b-223",
+      "recipe_indices": [
+        87
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 155,
+      "category": "Electrics",
+      "name": "Wire Through Semiconductor",
+      "description_key": "enc-b-155",
+      "recipe_indices": [
+        79
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 5.0,
+        "explosion_resilience": 20.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 243,
+      "category": "Electrics",
+      "name": "Wire Through Cobblestone",
+      "description_key": "enc-b-243",
+      "recipe_indices": [
+        80
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 14.0,
+        "explosion_resilience": 80.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 152,
+      "category": "Electrics",
+      "name": "White LED",
+      "description_key": "",
+      "recipe_indices": [
+        403
+      ],
+      "props": {}
+    },
+    {
+      "value": 131224,
+      "category": "Electrics",
+      "name": "Cyan LED",
+      "description_key": "",
+      "recipe_indices": [
+        393
+      ],
+      "props": {}
+    },
+    {
+      "value": 262296,
+      "category": "Electrics",
+      "name": "Red LED",
+      "description_key": "",
+      "recipe_indices": [
+        388
+      ],
+      "props": {}
+    },
+    {
+      "value": 393368,
+      "category": "Electrics",
+      "name": "Blue LED",
+      "description_key": "",
+      "recipe_indices": [
+        394
+      ],
+      "props": {}
+    },
+    {
+      "value": 524440,
+      "category": "Electrics",
+      "name": "Yellow LED",
+      "description_key": "",
+      "recipe_indices": [
+        402
+      ],
+      "props": {}
+    },
+    {
+      "value": 655512,
+      "category": "Electrics",
+      "name": "Green LED",
+      "description_key": "",
+      "recipe_indices": [
+        395
+      ],
+      "props": {}
+    },
+    {
+      "value": 786584,
+      "category": "Electrics",
+      "name": "Orange LED",
+      "description_key": "",
+      "recipe_indices": [
+        361
+      ],
+      "props": {}
+    },
+    {
+      "value": 917656,
+      "category": "Electrics",
+      "name": "Purple LED",
+      "description_key": "",
+      "recipe_indices": [
+        363
+      ],
+      "props": {}
+    },
+    {
+      "value": 182,
+      "category": "Electrics",
+      "name": "White 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        205
+      ],
+      "props": {}
+    },
+    {
+      "value": 131254,
+      "category": "Electrics",
+      "name": "Cyan 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        197
+      ],
+      "props": {}
+    },
+    {
+      "value": 262326,
+      "category": "Electrics",
+      "name": "Red 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        198
+      ],
+      "props": {}
+    },
+    {
+      "value": 393398,
+      "category": "Electrics",
+      "name": "Blue 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        199
+      ],
+      "props": {}
+    },
+    {
+      "value": 524470,
+      "category": "Electrics",
+      "name": "Yellow 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        200
+      ],
+      "props": {}
+    },
+    {
+      "value": 655542,
+      "category": "Electrics",
+      "name": "Green 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        201
+      ],
+      "props": {}
+    },
+    {
+      "value": 786614,
+      "category": "Electrics",
+      "name": "Orange 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        202
+      ],
+      "props": {}
+    },
+    {
+      "value": 917686,
+      "category": "Electrics",
+      "name": "Purple 4-LED",
+      "description_key": "",
+      "recipe_indices": [
+        203
+      ],
+      "props": {}
+    },
+    {
+      "value": 185,
+      "category": "Electrics",
+      "name": "White 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        285
+      ],
+      "props": {}
+    },
+    {
+      "value": 131257,
+      "category": "Electrics",
+      "name": "Cyan 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        284
+      ],
+      "props": {}
+    },
+    {
+      "value": 262329,
+      "category": "Electrics",
+      "name": "Red 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        283
+      ],
+      "props": {}
+    },
+    {
+      "value": 393401,
+      "category": "Electrics",
+      "name": "Blue 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        288
+      ],
+      "props": {}
+    },
+    {
+      "value": 524473,
+      "category": "Electrics",
+      "name": "Yellow 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        297
+      ],
+      "props": {}
+    },
+    {
+      "value": 655545,
+      "category": "Electrics",
+      "name": "Green 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        307
+      ],
+      "props": {}
+    },
+    {
+      "value": 786617,
+      "category": "Electrics",
+      "name": "Orange 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        299
+      ],
+      "props": {}
+    },
+    {
+      "value": 917689,
+      "category": "Electrics",
+      "name": "Purple 7-Segment Display",
+      "description_key": "",
+      "recipe_indices": [
+        315
+      ],
+      "props": {}
+    },
+    {
+      "value": 254,
+      "category": "Electrics",
+      "name": "Multicolored LED",
+      "description_key": "enc-b-254",
+      "recipe_indices": [
+        360
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 253,
+      "category": "Electrics",
+      "name": "1-LED",
+      "description_key": "enc-b-253",
+      "recipe_indices": [
+        227
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 151,
+      "category": "Electrics",
+      "name": "Photodiode",
+      "description_key": "enc-b-151",
+      "recipe_indices": [
+        420
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 199,
+      "category": "Electrics",
+      "name": "Target",
+      "description_key": "enc-b-199",
+      "recipe_indices": [
+        366
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "explosion_resilience": 5.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    },
+    {
+      "value": 147,
+      "category": "Electrics",
+      "name": "Electric Detonator",
+      "description_key": "enc-b-147",
+      "recipe_indices": [
+        368
+      ],
+      "props": {
+        "stack": 40.0,
+        "dig_resilience": 1.0,
+        "melee_power": 1.0,
+        "projectile_power": 1.0
+      }
+    }
+  ],
+  "recipe_descriptions": [
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make a Christmas Tree from spruce cuttings",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make carpet from canvas",
+    "Make sheets of canvas from cotton",
+    "Put gunpowder in a sealed keg to make it explode",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Crush rye grains to make flour",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Drill a hole in semiconductor block and put an electric wire through it",
+    "Drill a hole in cobblestone block and put an electric wire through it",
+    "Make fireworks",
+    "Use planks, semiconductor and copper to make a piston",
+    "Drill a hole in the planks block and put an electric wire through it",
+    "Make fireworks",
+    "Make a dispenser from planks, bow and germanium",
+    "Make fireworks",
+    "Drill a hole in the bricks block and put an electric wire through it",
+    "Drill a hole in the stone block and put an electric wire through it",
+    "Make fireworks",
+    "Combine many coal chunks into a large block",
+    "Combine many diamonds into a large block",
+    "Combine many malachite chunks into a large block",
+    "Make fireworks",
+    "Combine many germanium crystals into a semiconductor block",
+    "Combine many copper ingots into a large block",
+    "Combine many iron ingots into a large block",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make a storage chest from planks",
+    "Make fireworks",
+    "Make a furnace from stone",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make fireworks",
+    "Make colored 4-LEDs from copper, glass and paint",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make colored 1-LEDs from copper, glass and paint",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Craft gravestone from granite",
+    "Make fireworks",
+    "Make fireworks",
+    "Craft gravestone from granite",
+    "Craft gravestone from granite",
+    "Craft gravestone from granite",
+    "Craft gravestone from granite",
+    "Make fireworks",
+    "Craft gravestone from granite",
+    "Craft gravestone from granite",
+    "Make fireworks",
+    "Craft gravestone from granite",
+    "Make fireworks",
+    "Craft Logic NOT gates from copper and germanium",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make iron ladders to be able to climb vertical surfaces",
+    "Make wooden ladders to be able to climb vertical surfaces",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Craft saddle from leather to be able to ride on other animals",
+    "Craft Logic AND gates from copper and germanium",
+    "Make fireworks",
+    "Craft Logic XOR gates from copper and germanium",
+    "Make an iron tool",
+    "Make a magnet to set attraction point for the compass",
+    "Make fireworks",
+    "Make fireworks",
+    "Craft Logic NOR gates from copper and germanium",
+    "Craft Logic NAND gates from copper and germanium",
+    "Craft Logic OR gates from copper and germanium",
+    "Craft Analog To Digital Converters from copper and germanium",
+    "Craft Sound Generators from copper, germanium and iron",
+    "Craft Logic SR Latches from copper and germanium",
+    "Craft Logic Delay gates from copper and germanium",
+    "Craft Random Generators from copper and germanium",
+    "Craft Logic Adjustable Delay gates from copper, germanium and iron",
+    "Craft Digital To Analog Converters from copper and germanium",
+    "Craft 4-bit Counters from copper and germanium",
+    "Craft Memory Bank from copper and germanium",
+    "Craft Truth Table Circuit from copper and germanium",
+    "Craft Real Time Clocks from copper, germanium and glass",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make stairs to be able to climb heights quicker",
+    "Make stairs to be able to climb heights quicker",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make stairs to be able to climb heights quicker",
+    "Make stairs to be able to climb heights quicker",
+    "Make stairs to be able to climb heights quicker",
+    "Make stairs to be able to climb heights quicker",
+    "Make stairs to be able to climb heights quicker",
+    "Put gunpowder in a sealed keg to make it explode",
+    "Make a bow from sticks and a string",
+    "Make stairs to be able to climb heights quicker",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make fireworks",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make stairs to be able to climb heights quicker",
+    "Make 7-segment displays from copper, glass and paint",
+    "Make fireworks",
+    "Make fireworks",
+    "Make a fence from bricks to enclose areas",
+    "Make strong doors from iron",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Craft batteries from copper and coal",
+    "Craft electric pressure plates from copper and planks",
+    "Craft electric pressure plates from copper and stone",
+    "Tailor a cotton shirt from canvas",
+    "Tailor a sweater from canvas",
+    "Tie sticks together to make wooden legs armor",
+    "Tie sticks together to make wooden chest armor",
+    "Tailor long johns from canvas",
+    "Tailor a coat from fur",
+    "Tailor cotton pants from canvas and string",
+    "Make fireworks",
+    "Make doors from wood",
+    "Make fireworks",
+    "Make fireworks",
+    "Make cell doors from rods",
+    "Make trapdoors from wood",
+    "Make strong trapdoors from iron",
+    "Make sharp spiked planks from wood and sticks",
+    "Make grass trap from oak leaves to conceal deep pits",
+    "Make a fence from wooden sticks to enclose areas",
+    "Make a fence gate from wooden sticks and planks",
+    "Make a fence from rods to enclose areas",
+    "Make a fence gate from rods and ingots",
+    "Make a fence from stone to enclose areas",
+    "Tailor pants from leather",
+    "Make a fence from basalt to enclose areas",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make fireworks",
+    "Make cavalry boots from leather and planks",
+    "Make multicolored LEDs from copper, glass and wire",
+    "Make colored LEDs from copper, glass and paint",
+    "Make a copper tool",
+    "Make colored LEDs from copper, glass and paint",
+    "Make an iron tool",
+    "Make an iron tool",
+    "Put together white and black planks to make a shooting target.",
+    "Craft motion detectors from copper, glass and marble",
+    "Craft electric detonators from copper and gunpowder",
+    "Craft lightbulbs from copper and glass",
+    "Craft boat from planks",
+    "Make a copper tool",
+    "Make a compass to always know the way home",
+    "Make a hydrometer to measure ambient humidity",
+    "Make a wooden weapon",
+    "Make a stone weapon",
+    "Make a stone weapon",
+    "Make a copper weapon",
+    "Make an iron weapon",
+    "Make a crossbow from rods, string and planks",
+    "Make a musket from iron and planks",
+    "Put a torch inside of a shade to make a lamp",
+    "Make a thermometer to measure ambient temperature",
+    "Make a stone tool",
+    "Make throwable bomb by encasing gunpowder in an iron sphere",
+    "Make armored leggings from iron and fur leggings",
+    "Make diamond leggings from iron leggings and diamonds",
+    "Make diamond chest plate from iron chest plate and diamonds",
+    "Make colored LEDs from copper, glass and paint",
+    "Frame glass with wood",
+    "Make a stone tool",
+    "Make armored chest plate from iron and leather jerkin",
+    "Make a wooden tool",
+    "Make colored LEDs from copper, glass and paint",
+    "Make colored LEDs from copper, glass and paint",
+    "Make colored LEDs from copper, glass and paint",
+    "Make a wooden tool",
+    "Make armored leggings from copper and fur leggings",
+    "Make armored chest plate from copper and leather jerkin",
+    "Make chain mail from iron",
+    "Make a stone tool",
+    "Make a stone tool",
+    "Make colored LEDs from copper, glass and paint",
+    "Make colored LEDs from copper, glass and paint",
+    "Add diamonds to the cutting edge of the weapon",
+    "Add diamonds to the cutting edge of the weapon",
+    "Make buckshot from musket balls",
+    "Make a stone tool",
+    "Make stone bricks out of stones",
+    "Add diamonds to the working edge of the tool",
+    "Add diamonds to the working edge of the tool",
+    "Add diamonds to the working edge of the tool",
+    "Add diamonds to the working edge of the tool",
+    "Make an iron tool",
+    "Make a wooden tool",
+    "Make brick wall out of bricks",
+    "Make a copper tool",
+    "Make buckshot from buckshot balls",
+    "Tailor a cotton t-shirt from canvas",
+    "Tailor a cotton fedora from canvas",
+    "Craft photodiodes from copper and glass",
+    "Craft electric buttons from copper and planks",
+    "Craft electric switches from copper and sticks",
+    "Craft campfire from sticks",
+    "Tailor a cowboy hat from leather",
+    "Make printable metal signs from iron",
+    "Make printable wooden signs from wood",
+    "Make leather boots from leather and planks",
+    "Tailor cotton shorts from canvas and string",
+    "Tailor leggings from fur",
+    "Make armored boots from iron and leather boots",
+    "Make armored boots from copper and leather boots",
+    "Make armored helmet from iron and leather cap",
+    "Make diamond boots from iron boots and diamonds",
+    "Make a crafting table from planks",
+    "Make diamond helmet from iron helmet and diamonds",
+    "Make armored helmet from copper and leather cap",
+    "Make a string from ivy",
+    "Make strings from cotton",
+    "Frame glass with wood",
+    "Make a stone tool",
+    "Make a wooden tool",
+    "Tailor a hat from leather",
+    "Tailor a jerkin from leather",
+    "Make leather sandals from leather and planks",
+    "Make a stone tool",
+    "Make a copper tool",
+    "Tailor a cotton tank top from canvas",
+    "Put gunpowder in a sealed keg to make it explode",
+    "Combine coal, sulphur and saltpeter to make gunpowder",
+    "Make copper-tipped arrow from stick, feathers and copper",
+    "Make iron-tipped arrow from stick, feathers and iron",
+    "Make stone-tipped arrow from stick, feathers and stone",
+    "Make slabs for decoration purposes",
+    "Make slabs for decoration purposes",
+    "Make slabs for decoration purposes",
+    "Make an iron weapon",
+    "Make an iron tool",
+    "Make a copper weapon",
+    "Make slabs for decoration purposes",
+    "Make slabs for decoration purposes",
+    "Make slabs for decoration purposes",
+    "Make a stone weapon",
+    "Make a stone weapon",
+    "Make a wooden weapon",
+    "Make slabs for decoration purposes",
+    "Make slabs for decoration purposes",
+    "Make a copper tool",
+    "Craft whistle from iron",
+    "Make slabs for decoration purposes",
+    "Tailor a hat from fur",
+    "Cook pumpkin soup",
+    "Cook pumpkin soup",
+    "Cook pumpkin soup",
+    "Cook pumpkin soup",
+    "Make Blue Paint",
+    "Make Black Paint",
+    "Add iron hooks to piston to make a pulling piston",
+    "Add copper hooks to piston to make a strict pulling piston",
+    "Tailor socks from canvas",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "Cook an egg to increase its nutritional value",
+    "When Halloween comes, carve Jack O'Lanterns from pumpkins and torches",
+    "Cook an egg to increase its nutritional value",
+    "Affix a burning coal to a stick to make a torch",
+    "Make Black Paint",
+    "Melt sand with limestone to obtain marble",
+    "Forge an iron ingot into rods",
+    "Dissolve white pigment in water to make white paint",
+    "Dissolve saltpeter in water to make paint stripper",
+    "Mix flour and water to make bread dough",
+    "Cut a wooden plank into sticks",
+    "Make wooden-tipped arrow from stick and feathers",
+    "Make diamond-tipped arrow from iron arrow and a diamond",
+    "Make fire arrow from wooden arrow and sulphur",
+    "Make iron bolt from rod and feather",
+    "Make diamond-tipped bolt from iron bolt and a diamond",
+    "Make explosive bolt from iron bolt and gunpowder",
+    "Make throwable incendiary bomb by adding sulphur to a bomb",
+    "Make a match to be able to start fires",
+    "Add sulphur to a gunpowder keg to make it incendiary",
+    "Add sulphur to a gunpowder keg to make it incendiary",
+    "Cook an egg to increase its nutritional value",
+    "Add sulphur to a gunpowder keg to make it incendiary",
+    "Make Pink Paint",
+    "Make Purple Paint",
+    "Make Brown Paint",
+    "Make Black Paint",
+    "Make Blue Paint",
+    "Make Green Paint",
+    "Make Black Paint",
+    "Make Red Paint",
+    "Make Cyan Paint",
+    "Make Black Paint",
+    "Make Pale Cyan Paint",
+    "Make Black Paint",
+    "Make Green Paint",
+    "Make Red Paint",
+    "Make Black Paint",
+    "Make Black Paint",
+    "Make Black Paint",
+    "Make Black Paint",
+    "Make Black Paint",
+    "Make charcoal by burning wood in oxygenless atmosphere",
+    "Make Light Gray Paint",
+    "Make Red Paint",
+    "Make Pale Blue Paint",
+    "Make Cyan Paint",
+    "Make Pale Green Paint",
+    "Make Salmon Paint",
+    "Make Pale Blue Paint",
+    "Make Purple Paint",
+    "Make Light Gray Paint",
+    "Make Gray Paint",
+    "Make Pale Green Paint",
+    "Make Green Paint",
+    "Make Blue Paint",
+    "Make Yellow Paint",
+    "Make Brown Paint",
+    "Make Light Gray Paint",
+    "Make Salmon Paint",
+    "Dismantle diamond block into diamonds",
+    "Dismantle malachite block into chunks",
+    "Dismantle copper block into ingots",
+    "Turn cobblestone into granite by smelting",
+    "Dismantle iron block into ingots",
+    "Cut a block of wood into planks",
+    "Cook raw fish to increase its nutritional value and make it preserve better",
+    "Cook raw meat to increase its nutritional value and make it preserve better",
+    "Cook raw bird to increase its nutritional value and make it preserve better",
+    "Bake dough to make bread",
+    "Smelt iron ore to obtain iron",
+    "Melt sand to obtain glass",
+    "Smelt copper ore to obtain copper",
+    "Smelt germanium ore to obtain germanium crystals",
+    "Fire limestone to make white pigment",
+    "Fire clay to make bricks",
+    "Dismantle coal block into chunks",
+    "Empty the bucket",
+    "Recycle bricks from a brick wall",
+    "Work copper ingots into a length of electric wire",
+    "Extract buckshot balls from buckshot",
+    "Make musket balls from iron rods",
+    "Extract seeds from a fully grown pumpkin",
+    "Extract seeds from a fully grown pumpkin",
+    "Extract seeds from white flower",
+    "Extract seeds from purple flower",
+    "Extract seeds from red flower",
+    "Extract seeds from tall grass",
+    "Cut saplings from poplar leaves",
+    "Dismantle wicker lamp",
+    "Cut saplings from tall spruce leaves",
+    "Cut saplings from birch leaves",
+    "Cut saplings from oak leaves",
+    "Empty the bucket",
+    "Empty the bucket",
+    "Empty the bucket",
+    "Empty the bucket",
+    "Empty the bucket",
+    "Empty the bucket",
+    "Recycle bricks from a brick slab",
+    "Recycle bricks from brick stairs",
+    "Cut saplings from spruce leaves",
+    "Cut saplings from mimosa leaves"
+  ]
+}

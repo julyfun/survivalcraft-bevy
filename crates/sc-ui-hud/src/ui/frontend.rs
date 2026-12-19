@@ -96,7 +96,9 @@ fn scroll_panorama(
     mut panorama: Single<(&Backdrop, &mut Visibility)>,
 ) {
     let visible =
-        matches!(game.page, Page::Settings | Page::Help) || (!game.started && game.page != Page::Loading);
+        matches!(game.page, Page::Settings | Page::Help)
+            || game.page.encyclopedia_open()
+            || (!game.started && game.page != Page::Loading);
     panorama.1.set_if_neq(if visible {
         Visibility::Inherited
     } else {
@@ -114,6 +116,7 @@ pub enum ButtonStyle {
     Neutral,
     Warm,
     Green,
+    Brown,
 }
 
 fn bevel_colors(base: [u8; 3], hovered: bool, pressed: bool) -> (Color, BorderColor) {
@@ -152,6 +155,7 @@ impl ButtonStyle {
             Self::Neutral => [181, 172, 154],
             Self::Warm => [218, 178, 96],
             Self::Green => [50, 150, 35],
+            Self::Brown => [120, 65, 30],
         };
         bevel_colors(base, hovered && !disabled, pressed && !disabled)
     }
@@ -683,6 +687,10 @@ pub const ARROW_DOWN: Rect = Rect::new(463., 657., 495., 689.);
 pub const HELP_TOPIC_ICON: Rect = Rect::new(331., 595., 395., 659.);
 
 pub fn arrow(assets: &AssetServer, rect: Rect) -> impl Bundle {
+    arrow_sized(assets, rect, 30.)
+}
+
+pub fn arrow_sized(assets: &AssetServer, rect: Rect, size: f32) -> impl Bundle {
     (
         ImageNode {
             image: assets.load("imported/Atlases/AtlasTexture.png"),
@@ -690,8 +698,8 @@ pub fn arrow(assets: &AssetServer, rect: Rect) -> impl Bundle {
             ..default()
         },
         Node {
-            width: Val::Px(30.),
-            height: Val::Px(30.),
+            width: Val::Px(size),
+            height: Val::Px(size),
             ..default()
         },
         Pickable::IGNORE,

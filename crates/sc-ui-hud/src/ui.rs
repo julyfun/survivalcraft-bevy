@@ -291,7 +291,9 @@ pub fn refresh(
     for (mut visibility, motion, pause) in &mut menus {
         if let Some(mut motion) = motion {
             if game.started {
-                if matches!(game.page, Page::Settings | Page::Help) {
+                if matches!(game.page, Page::Settings | Page::Help)
+                    || game.page.encyclopedia_open()
+                {
                     motion.hide();
                 } else if game.page == Page::Pause && frontend::transitioning(&game) {
                     motion.show();
@@ -351,6 +353,9 @@ pub fn navigation(
                 Page::Home
             };
             frontend::navigate_quietly(&mut game, to);
+        }
+        page if let Some(parent) = page.encyclopedia_parent() => {
+            frontend::navigate_quietly(&mut game, parent);
         }
         Page::Pause if client.connected => {
             game.resume_pause();

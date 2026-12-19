@@ -317,6 +317,8 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
         .add_plugins(bevy::diagnostic::FrameTimeDiagnosticsPlugin::default())
         .add_plugins(client_options::install)
         .add_plugins(sc_ui_menu::help_ui::install)
+        .add_plugins(sc_ui_menu::recipaedia_ui::install)
+        .add_plugins(sc_ui_menu::bestiary_ui::install)
         .add_systems(Startup, performance_ui::setup)
         .add_plugins(server_directory::ServerDirectory)
         .add_systems(First, performance_ui::begin)

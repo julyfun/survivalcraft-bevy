@@ -16,6 +16,11 @@ pub enum Page {
     ManageServers,
     Settings,
     Help,
+    Recipaedia,
+    RecipaediaDescription,
+    RecipaediaRecipes,
+    Bestiary,
+    BestiaryDescription,
     Worlds,
     NewWorld,
     Properties,
@@ -29,6 +34,19 @@ pub enum Page {
 impl Page {
     pub fn inventory_open(self) -> bool {
         matches!(self, Self::Craft | Self::Stats)
+    }
+
+    pub fn encyclopedia_open(self) -> bool {
+        self.encyclopedia_parent().is_some()
+    }
+
+    pub fn encyclopedia_parent(self) -> Option<Self> {
+        match self {
+            Self::Recipaedia | Self::Bestiary => Some(Self::Help),
+            Self::RecipaediaDescription | Self::RecipaediaRecipes => Some(Self::Recipaedia),
+            Self::BestiaryDescription => Some(Self::Bestiary),
+            _ => None,
+        }
     }
 }
 
