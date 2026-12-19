@@ -100,6 +100,8 @@ pub struct Pickable {
     pub stuck: Option<[f32; 16]>,
     #[serde(default = "yes")]
     pub splash: bool,
+    #[serde(default = "yes")]
+    pub animate_spawn: bool,
     #[serde(default)]
     pub removed: bool,
 }
@@ -234,6 +236,7 @@ impl Pickables {
             fly_to: None,
             stuck,
             splash: true,
+            animate_spawn: true,
             removed: false,
         };
         self.events.push(Event::Added {

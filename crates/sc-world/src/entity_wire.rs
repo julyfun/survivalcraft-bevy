@@ -39,6 +39,7 @@ const SEC_PROJ_MASK: u8 = SEC_PROJ_REM | SEC_PROJ_ADD | SEC_PROJ_UPD;
 
 const PICK_ADD_STUCK: u8 = 1 << 0;
 const PICK_ADD_COUNT: u8 = 1 << 1;
+const PICK_ADD_NO_SPAWN_SCALE: u8 = 1 << 2;
 
 const UPD_X: u8 = 1 << 0;
 const UPD_Y: u8 = 1 << 1;
@@ -251,6 +252,7 @@ struct PackedPickable {
     qpos: [i64; 3],
     creation_time: f64,
     stuck: Option<[f32; 16]>,
+    animate_spawn: bool,
     last_tick: u64,
 }
 
@@ -324,6 +326,9 @@ impl Sender {
             if p.count != 1 {
                 flags |= PICK_ADD_COUNT;
             }
+            if !p.animate_spawn {
+                flags |= PICK_ADD_NO_SPAWN_SCALE;
+            }
             let mut tmp = Vec::with_capacity(32);
             write_varint(&mut tmp, id - prev_id);
             tmp.push(flags);
@@ -351,6 +356,7 @@ impl Sender {
                     qpos,
                     creation_time: creation_ticks as f64 / 30.,
                     stuck: p.stuck,
+                    animate_spawn: p.animate_spawn,
                     last_tick: tick.saturating_sub(id % 6),
                 },
             ));
@@ -451,6 +457,7 @@ impl Sender {
                     qpos,
                     creation_time: old.creation_time,
                     stuck: p.stuck,
+                    animate_spawn: old.animate_spawn,
                     last_tick: tick,
                 },
             ));
@@ -657,7 +664,7 @@ impl Receiver {
                     let delta: u64 = read_varint(&mut bytes)?;
                     let id = prev_id.checked_add(delta).ok_or("Pickable id overflow")?;
                     let flags = read_u8(&mut bytes)?;
-                    if flags & !(PICK_ADD_STUCK | PICK_ADD_COUNT) != 0 {
+                    if flags & !(PICK_ADD_STUCK | PICK_ADD_COUNT | PICK_ADD_NO_SPAWN_SCALE) != 0 {
                         return Err("Invalid pickable spawn flags".into());
                     }
                     let value: u32 = read_varint(&mut bytes)?;
@@ -685,6 +692,7 @@ impl Receiver {
                             qpos,
                             creation_time: creation_ticks as f64 / 30.,
                             stuck,
+                            animate_spawn: flags & PICK_ADD_NO_SPAWN_SCALE == 0,
                             last_tick: 0,
                         },
                     );
@@ -794,6 +802,7 @@ impl Receiver {
                 fly_to: None,
                 stuck: p.stuck,
                 splash: false,
+                animate_spawn: p.animate_spawn,
                 removed: false,
             }));
         }
@@ -842,6 +851,7 @@ mod tests {
             fly_to: None,
             stuck: None,
             splash: false,
+            animate_spawn: true,
             removed: false,
         }
     }
@@ -952,6 +962,35 @@ mod tests {
         }
         assert_eq!(out_pick.len(), 20);
         assert_eq!(out_pick[0].id, 21);
+    }
+
+    #[test]
+    fn pickable_animate_spawn_false_persists_across_spawn_and_update() {
+        let mut sender = Sender::default();
+        let mut receiver = Receiver::default();
+        let mut out_pick = Vec::new();
+        let mut out_proj = Vec::new();
+        let mut p = pickable(1, 2, [0., 65., 0.]);
+        p.animate_spawn = false;
+        let mut send = |item: &Pickable, tick, out: &mut Vec<Pickable>| {
+            let mut packet = None;
+            sender
+                .send(&[(1.0, item)], &[], tick, MAX_PACKET_BYTES, |s| {
+                    let len = s.len();
+                    packet = Some(s);
+                    Ok(len)
+                })
+                .unwrap();
+            if let Some(pkt) = packet {
+                receiver.apply(out, &mut out_proj, &pkt).unwrap();
+            }
+        };
+        send(&p, 1, &mut out_pick);
+        assert!(!out_pick[0].animate_spawn);
+        p.position[1] += 2.0;
+        send(&p, 2, &mut out_pick);
+        assert!(!out_pick[0].animate_spawn);
+        assert!((out_pick[0].position[1] - 67.0).abs() < 0.02);
     }
 
     #[test]

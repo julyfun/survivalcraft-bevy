@@ -111,6 +111,7 @@ pub(super) fn reconcile(
                         count: slot.count,
                         position: (cell.as_vec3() + Vec3::splat(0.5)).to_array(),
                         velocity,
+                        animate_spawn: true,
                     });
                 }
                 commands.entity(entity).despawn();

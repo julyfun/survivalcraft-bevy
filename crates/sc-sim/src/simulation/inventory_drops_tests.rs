@@ -82,6 +82,7 @@ fn ecs_active_drop_uses_controller_selection_crouched_body_and_consumes_observat
     );
     assert_eq!(items[0].position, position.to_array());
     assert_eq!(items[0].velocity, velocity.to_array());
+    assert!(!items[0].animate_spawn);
     assert_eq!(
         app.world()
             .get::<Equipment>(entity)
@@ -367,6 +368,7 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
     pool.add(3, 1, [10., 70., 10.], Some([0.; 3]), None, 0.);
     let mut oracle = pool.clone();
     oracle.add(9, 4, eye, Some([0., 0., -12.]), None, 10.);
+    oracle.items[1].animate_spawn = false;
     pool.items.reserve(4);
     let mut world = AuthorityWorld::new().unwrap();
     world.set_catalog(catalog);

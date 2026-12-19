@@ -168,6 +168,39 @@ pub fn material(texture: Handle<Image>) -> crate::weather_splash_view::SplashMat
     m
 }
 
+fn lift(item: &Pickable, age: f32) -> f32 {
+    if item.stuck.is_none() {
+        0.25 * (3. * age).clamp(0., 1.)
+    } else {
+        0.
+    }
+}
+
+fn visibility(game: &Session, camera: &Transform, position: Vec3) -> (Visibility, f32) {
+    let delta = position - camera.translation;
+    let distance = delta.length();
+    let forward = camera.forward().dot(delta);
+    let visible = if (game.playing || game.page == sc_client::Page::Craft)
+        && distance <= 48.
+        && forward >= -0.5
+    {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    (visible, distance)
+}
+
+fn base_color(value: u32, tint: [f32; 4], distance: f32) -> Color {
+    let color = if crate::draw_models::model(value).is_some() || crate::leaves::supported(value) {
+        [1.; 4]
+    } else {
+        tint
+    };
+    let fade = (0.25 * (48. - distance)).clamp(0., 1.);
+    Color::linear_rgba(color[0] * fade, color[1] * fade, color[2] * fade, fade)
+}
+
 fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
     let size = if crate::draw_models::model(item.value).is_some() {
         1.
@@ -176,15 +209,20 @@ fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
     } else {
         0.3
     };
+    let age = (time - item.creation_time) as f32;
+    let scale = if item.animate_spawn {
+        size * (4. * age).clamp(0., 1.)
+    } else {
+        size
+    };
     if let Some(matrix) = item.stuck {
         return Transform::from_matrix(
-            Mat4::from_cols_array(&matrix) * Mat4::from_scale(Vec3::splat(size)),
+            Mat4::from_cols_array(&matrix) * Mat4::from_scale(Vec3::splat(scale)),
         );
     }
     let mut pos = Vec3::from_array(item.position);
     let direction = pos - camera;
-    let age = (time - item.creation_time) as f32;
-    pos.y += 0.25 * (3. * age).clamp(0., 1.);
+    pos.y += lift(item, age);
     pos.y += 0.03 * ((3. * age).sin() + 1.);
     let period = f64::from(std::f32::consts::TAU);
     let spin = (time - (time / period).floor() * period) as f32;
@@ -204,7 +242,7 @@ fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
     };
     Transform::from_translation(pos)
         .with_rotation(rotation)
-        .with_scale(Vec3::splat(size))
+        .with_scale(Vec3::splat(scale))
 }
 pub fn update(
     mut commands: Commands,
@@ -225,7 +263,7 @@ pub fn update(
     } = view;
     let mut existing = BTreeSet::new();
     let by_id: HashMap<_, _> = client.pickables.iter().map(|p| (p.id, p)).collect();
-    for (entity, mut drop, mut t, mut visibility, mut shape) in &mut entities {
+    for (entity, mut drop, mut t, mut visibility_comp, mut shape) in &mut entities {
         let Some(item) = by_id
             .get(&drop.id)
             .copied()
@@ -240,20 +278,9 @@ pub fn update(
         t.translation = t.translation.lerp(target.translation, smooth);
         t.rotation = t.rotation.slerp(target.rotation, smooth);
         let age = game.elapsed - item.creation_time;
-        t.scale = target.scale * (4. * age as f32).clamp(0., 1.);
-        let delta = Vec3::from_array(item.position) - camera.translation;
-        let distance = delta.length();
-        let forward = camera.forward().dot(delta);
-        visibility.set_if_neq(
-            if (game.playing || game.page == sc_client::Page::Craft)
-                && distance <= 48.
-                && (-0.5..=48.).contains(&forward)
-            {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            },
-        );
+        t.scale = target.scale;
+        let (vis, distance) = visibility(&game, &camera, Vec3::from_array(item.position));
+        visibility_comp.set_if_neq(vis);
         if let Some(current) = materials.get(&drop.material) {
             let position = sample_position(item, game.elapsed);
             drop.light = crate::item_lighting::fresh(
@@ -272,20 +299,7 @@ pub fn update(
                 color,
                 drop.light,
             )));
-            let color = if crate::draw_models::model(item.value).is_some()
-                || crate::leaves::supported(item.value)
-            {
-                [1.; 4]
-            } else {
-                color
-            };
-            let fade = (0.25 * (48. - distance)).clamp(0., 1.);
-            let color = Color::linear_rgba(
-                color[0] * fade,
-                color[1] * fade,
-                color[2] * fade,
-                fade,
-            );
+            let color = base_color(item.value, color, distance);
             if current.base.base_color != color
                 && let Some(mut material) = materials.get_mut(&drop.material)
             {
@@ -316,7 +330,10 @@ pub fn update(
             },
             |m| m.texture(crate::draw_models::Mode::World),
         );
-        let material = materials.add(material(assets.load(format!("imported/{texture}"))));
+        let (vis, distance) = visibility(&game, &camera, Vec3::from_array(item.position));
+        let mut mat = material(assets.load(format!("imported/{texture}")));
+        mat.base.base_color = base_color(item.value, tint, distance);
+        let material = materials.add(mat);
         commands.spawn((
             Dropped {
                 id: item.id,
@@ -334,15 +351,13 @@ pub fn update(
             )),
             MeshMaterial3d(material),
             transform(item, game.elapsed, camera.translation),
-            Visibility::Hidden,
+            vis,
         ));
     }
 }
 fn sample_position(item: &Pickable, time: f64) -> Vec3 {
     let mut p = Vec3::from_array(item.position);
-    if item.stuck.is_none() {
-        p.y += 0.25 * (3. * (time - item.creation_time) as f32).clamp(0., 1.);
-    }
+    p.y += lift(item, (time - item.creation_time) as f32);
     p
 }
 

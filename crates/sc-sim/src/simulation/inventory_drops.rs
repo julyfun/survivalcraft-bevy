@@ -42,6 +42,7 @@ pub(super) struct Emission {
     pub(super) count: u32,
     pub(super) position: [f32; 3],
     pub(super) velocity: [f32; 3],
+    pub(super) animate_spawn: bool,
 }
 #[derive(Resource, Default)]
 pub(super) struct Pending(pub Vec<Emission>);
@@ -110,6 +111,7 @@ pub(super) fn active(
         count,
         position: position.to_array(),
         velocity: velocity.to_array(),
+        animate_spawn: false,
     })
 }
 pub(super) fn hotbar(
@@ -136,6 +138,7 @@ pub(super) fn hotbar(
         count: slot.count,
         position,
         velocity,
+        animate_spawn: true,
     }));
     Ok(before != count)
 }
@@ -215,6 +218,7 @@ pub(super) fn world(
         count: removed,
         position: player.body.eye_with_yaw(player.values.yaw).to_array(),
         velocity: sc_core::world_drop::velocity(request.direction),
+        animate_spawn: false,
     })
 }
 
@@ -232,7 +236,7 @@ pub(super) fn materialize(
         .max()
         .map_or(pool.0.items.len(), |i| i + 1);
     for (order, drop) in (start_order..).zip(std::mem::take(&mut pending.0)) {
-        let state = pool.0.create(
+        let mut state = pool.0.create(
             drop.value,
             drop.count,
             drop.position,
@@ -240,6 +244,7 @@ pub(super) fn materialize(
             None,
             frame.age,
         );
+        state.animate_spawn = drop.animate_spawn;
         registry.0.insert(
             order,
             commands.spawn(items::DroppedItem { state, order }).id(),

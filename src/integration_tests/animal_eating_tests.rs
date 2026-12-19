@@ -30,6 +30,7 @@ fn item(id: u64, value: u32, count: u32, position: Vec3) -> Pickable {
         fly_to: None,
         stuck: None,
         splash: true,
+        animate_spawn: true,
         removed: false,
     }
 }
