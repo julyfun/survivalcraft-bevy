@@ -19,7 +19,10 @@ use bevy::{
     shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 #[cfg(test)]
 #[path = "pumpkin_terrain_acceptance.rs"]
 mod pumpkin_terrain_acceptance;
@@ -114,9 +117,9 @@ pub struct Landscape {
     material: Handle<TerrainMaterial>,
     cutout_material: Handle<TerrainMaterial>,
     fire_material: Handle<TerrainMaterial>,
-    cutout_meshes: HashMap<IVec2, Entity>,
-    fire_meshes: HashMap<IVec2, Entity>,
-    pub meshes: HashMap<IVec2, Entity>,
+    cutout_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
+    fire_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
+    pub meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
     jobs: MeshJobs,
     last_stream: Option<StreamState>,
 }
@@ -124,19 +127,23 @@ impl Landscape {
     pub fn has_fire(&self) -> bool {
         !self.fire_meshes.is_empty()
     }
-    pub fn cutout_entity(&self, key: IVec2) -> Option<Entity> {
-        self.cutout_meshes.get(&key).copied()
+    pub fn entities(&self, key: IVec2) -> impl Iterator<Item = Entity> + '_ {
+        [&self.meshes, &self.cutout_meshes]
+            .into_iter()
+            .filter_map(move |layer| layer.get(&key))
+            .flat_map(|m| m.values().copied())
     }
     pub fn reset(&mut self, commands: &mut Commands) {
         self.lamp_sources.clear();
         self.has_lamps = false;
         self.jobs.0.clear();
         self.last_stream = None;
-        for (_, entity) in self
+        for entity in self
             .meshes
             .drain()
             .chain(self.cutout_meshes.drain())
             .chain(self.fire_meshes.drain())
+            .flat_map(|(_, m)| m.into_values())
         {
             commands.entity(entity).despawn();
         }
@@ -554,13 +561,14 @@ pub const CORNERS: [[[i32; 3]; 4]; 6] = [
     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
 ];
 pub fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
-    let (mesh, _, lamps) = chunk_mesh_with_layout(world, k, false, false);
+    let (mesh, _, lamps) = chunk_mesh_with_layout(world, k, None, false, false);
     (mesh, lamps)
 }
 
 fn chunk_mesh_with_layout(
     world: &Terrain,
     k: IVec2,
+    section: Option<i32>,
     compact: bool,
     split: bool,
 ) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
@@ -568,7 +576,7 @@ fn chunk_mesh_with_layout(
     let cache_light = crate::android_profile::cache_corner_light();
     #[cfg(not(all(target_os = "android", feature = "android-profile")))]
     let cache_light = !cfg!(target_arch = "wasm32");
-    terrain_mesh(world, k, None, cache_light, compact, split)
+    terrain_mesh(world, k, None, section, cache_light, compact, split)
 }
 
 pub fn block_mesh(world: &Terrain, cell: IVec3) -> Mesh {
@@ -580,7 +588,16 @@ pub fn block_mesh(world: &Terrain, cell: IVec3) -> Mesh {
     } else {
         cell
     };
-    terrain_mesh(world, key(cell), Some(cell), false, false, false).0
+    terrain_mesh(
+        world,
+        key(cell),
+        Some(cell),
+        Some(cell.y >> 4),
+        false,
+        false,
+        false,
+    )
+    .0
 }
 
 fn door_transform(data: u32) -> (Vec3, Quat, Vec3) {
@@ -671,6 +688,7 @@ fn terrain_mesh(
     world: &Terrain,
     k: IVec2,
     cell: Option<IVec3>,
+    section: Option<i32>,
     cache_light: bool,
     compact: bool,
     split: bool,
@@ -680,7 +698,7 @@ fn terrain_mesh(
     let shaft = |coordinate: Option<i32>| coordinate.map_or(0..16, |n| (n & 15)..(n & 15) + 1);
     let sections = world.chunks[&k]
         .matching_sections(visible)
-        .filter(|&sy| cell.is_none_or(|p| p.y >> 4 == sy));
+        .filter(|&sy| section.is_none_or(|s| s == sy));
     let common_opaque_cube = |id| matches!(id, 1..=4 | 6..=8);
     // Adjacent faces share corner samples. Every face touches only its two Z planes.
     const LIGHT_PLANE: usize = 17 * 17 * 6;
@@ -1365,11 +1383,7 @@ pub fn rye_tile(value: u32) -> u32 {
         88 + (d & 7)
     }
 }
-fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
-    let points = world.chunks[&k].positions_of(104);
-    if points.is_empty() {
-        return None;
-    }
+fn fire_mesh(world: &Terrain, k: IVec2, points: impl Iterator<Item = IVec3>) -> Option<Mesh> {
     let origin = IVec3::new(k.x * 16, 0, k.y * 16);
     let mut pos = Vec::new();
     let mut normals = Vec::new();
@@ -1395,6 +1409,9 @@ fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
             indices.extend(face.indices.into_iter().map(|i| i + offset));
         }
     }
+    if indices.is_empty() {
+        return None;
+    }
     let indices = compact_indices(indices, pos.len());
     Some(
         Mesh::new(
@@ -1418,27 +1435,48 @@ struct ChunkMesh {
 }
 
 impl ChunkMesh {
-    fn build(world: &Terrain, key: IVec2) -> Self {
+    fn build(world: &Terrain, key: IVec2, sy: i32, fires: &[IVec3]) -> Self {
         #[cfg(all(target_os = "android", feature = "android-profile"))]
         let _profile = bevy::render::android_profile::Section::enter(c"SCB build chunk mesh");
-        let (terrain, cutout, lamps) = chunk_mesh_with_layout(world, key, true, true);
+        let (terrain, cutout, lamps) = chunk_mesh_with_layout(world, key, Some(sy), true, true);
         Self {
             terrain,
             cutout,
             lamps,
-            fire: fire_mesh(world, key),
+            fire: fire_mesh(world, key, fires.iter().copied().filter(|p| p.y >> 4 == sy)),
         }
     }
 }
 
+struct MeshBatch {
+    sections: Vec<i32>,
+    parts: BTreeMap<i32, ChunkMesh>,
+}
+impl MeshBatch {
+    fn build(world: &Terrain, k: IVec2, sections: &[i32]) -> Self {
+        let full = sections.is_empty();
+        let mut parts = BTreeMap::new();
+        let fires = world.chunks[&k].positions_of(104);
+        for sy in world.chunks[&k]
+            .matching_sections(|_| true)
+            .filter(|sy| full || sections.contains(sy))
+        {
+            parts.insert(sy, ChunkMesh::build(world, k, sy, &fires));
+        }
+        Self {
+            sections: sections.to_vec(),
+            parts,
+        }
+    }
+}
 enum MeshJob {
-    Local(Task<ChunkMesh>),
+    Local(Task<MeshBatch>),
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Worker(web_mesh::Job),
 }
 
 impl MeshJob {
-    fn poll(&mut self) -> Option<Result<ChunkMesh, ()>> {
+    fn poll(&mut self) -> Option<Result<MeshBatch, ()>> {
         match self {
             Self::Local(task) => check_ready(task).map(Ok),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -1478,7 +1516,7 @@ fn split_chunk_mesh_routes_opaque_cubes_and_cutout_blocks_separately() {
     world.edit(IVec3::new(10, 90, 10), 19); // tall grass (crossed plant)
     world.collidable[23] = false;
     world.edit(IVec3::new(12, 90, 12), 23); // non-collidable stick block -> cutout
-    let (opaque, cutout, _) = chunk_mesh_with_layout(&world, IVec2::ZERO, true, true);
+    let (opaque, cutout, _) = chunk_mesh_with_layout(&world, IVec2::ZERO, None, true, true);
     let cutout = cutout.expect("cutout mesh should be generated for leaves and plants");
     assert_eq!(opaque.count_vertices(), 24, "opaque cube has 6 faces * 4 verts");
     assert!(
@@ -1513,7 +1551,7 @@ fn radial_terrain_keeps_chunks_touching_the_view_distance() {
 }
 
 impl MeshJobs {
-    fn collect(&mut self, world: &mut Terrain, region: MeshRange) -> Vec<(IVec2, ChunkMesh)> {
+    fn collect(&mut self, world: &mut Terrain, region: MeshRange) -> Vec<(IVec2, MeshBatch)> {
         let mut ready = Vec::new();
         self.0.retain(|&k, task| {
             if !region.contains(k) || !world.chunks.contains_key(&k) {
@@ -1528,6 +1566,7 @@ impl MeshJobs {
             match result {
                 Ok(mesh) => ready.push((k, mesh)),
                 Err(()) => {
+                    world.partial.remove(&k);
                     world.dirty.insert(k);
                 }
             }
@@ -1570,6 +1609,7 @@ impl MeshJobs {
             };
             world.dirty.remove(&k);
             world.meshing.insert(k);
+            world.partial.remove(&k);
             self.0.insert(k, MeshJob::Worker(job));
             false
         });
@@ -1581,11 +1621,12 @@ impl MeshJobs {
             world.dirty.remove(&k);
             world.meshing.insert(k);
             let snapshot = snapshot.clone();
+            let sections: Vec<_> = world.partial.remove(&k).into_iter().flatten().collect();
             self.0.insert(
                 k,
                 MeshJob::Local(
                     AsyncComputeTaskPool::get()
-                        .spawn(async move { ChunkMesh::build(&snapshot, k) }),
+                        .spawn(async move { MeshBatch::build(&snapshot, k, &sections) }),
                 ),
             );
         }
@@ -1635,6 +1676,7 @@ pub fn stream(
     if brightness_changed {
         scene.jobs.0.clear();
         world.meshing.clear();
+        world.partial.clear();
         let Terrain { chunks, dirty, .. } = &mut *world;
         for (&k, chunk) in chunks.iter() {
             if region.contains(k) && chunk.light.is_some() {
@@ -1652,15 +1694,21 @@ pub fn stream(
     let window_changed = scene.last_stream.is_none_or(|prev| {
         prev.center != center || prev.radius != radius || prev.stream_radius != stream_radius
     });
-    let chunks_changed = scene
-        .last_stream
-        .is_none_or(|prev| prev.terrain_revision != client.terrain_revision || prev.chunks != world.chunks.len());
+    let chunks_changed = scene.last_stream.is_none_or(|prev| {
+        prev.terrain_revision != client.terrain_revision || prev.chunks != world.chunks.len()
+    });
     if window_changed {
-        for geometry in [&mut scene.meshes, &mut scene.cutout_meshes, &mut scene.fire_meshes] {
-            geometry.retain(|&key, &mut entity| {
+        for geometry in [
+            &mut scene.meshes,
+            &mut scene.cutout_meshes,
+            &mut scene.fire_meshes,
+        ] {
+            geometry.retain(|&key, entities| {
                 let visible = region.contains(key);
                 if !visible {
-                    commands.entity(entity).despawn();
+                    for &entity in entities.values() {
+                        commands.entity(entity).despawn();
+                    }
                 }
                 visible
             });
@@ -1679,6 +1727,9 @@ pub fn stream(
             }
         };
         world.chunks.retain(|k, _| in_range(k));
+        world
+            .partial
+            .retain(|&k, _| region.contains(k) && scene.meshes.contains_key(&k));
         world.lights.retain(|k, _| in_range(k));
         client.retain_revisions(in_range);
         let Terrain { chunks, dirty, .. } = &mut *world;
@@ -1699,57 +1750,90 @@ pub fn stream(
         });
     }
     let mut lamps_updated = false;
-    for (
-        k,
-        ChunkMesh {
-            terrain,
-            cutout,
-            lamps,
-            fire,
-        },
-    ) in scene.jobs.collect(&mut world, region)
-    {
-        if !lamps.is_empty() {
-            scene.lamp_sources.insert(k, lamps);
-            scene.has_lamps = true;
-        } else if scene.lamp_sources.remove(&k).is_some() {
+    for (k, batch) in scene.jobs.collect(&mut world, region) {
+        let fade = scene
+            .meshes
+            .get(&k)
+            .and_then(|m| m.values().find_map(|&e| fades.get(e).ok()));
+        scene.meshes.entry(k).or_default();
+        let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
+        for layer in [
+            &mut scene.meshes,
+            &mut scene.cutout_meshes,
+            &mut scene.fire_meshes,
+        ] {
+            if let Some(m) = layer.get_mut(&k) {
+                m.retain(|sy, e| {
+                    if replace(sy) && !batch.parts.contains_key(sy) {
+                        commands.entity(*e).despawn();
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+        if let Some(lamps) = scene.lamp_sources.get_mut(&k) {
+            lamps.retain(|(p, _, _)| !replace(&(p.y >> 4)));
             lamps_updated = true;
         }
-        // A layer added by a block edit inherits the existing chunk's fade.
-        let fade = scene.meshes.get(&k).and_then(|&entity| fades.get(entity).ok());
-        for (layer, material, mesh) in [
-            (&mut scene.meshes, &scene.material, Some(terrain)),
-            (&mut scene.cutout_meshes, &scene.cutout_material, cutout),
-            (&mut scene.fire_meshes, &scene.fire_material, fire),
-        ] {
-            let Some(mesh) = mesh else {
-                if let Some(entity) = layer.remove(&k) {
-                    commands.entity(entity).despawn();
+        for (
+            sy,
+            ChunkMesh {
+                terrain,
+                cutout,
+                lamps,
+                fire,
+            },
+        ) in batch.parts
+        {
+            if !lamps.is_empty() {
+                scene.lamp_sources.entry(k).or_default().extend(lamps);
+                scene.has_lamps = true;
+            }
+            for (layer, material, mesh) in [
+                (
+                    &mut scene.meshes,
+                    &scene.material,
+                    (terrain.count_vertices() > 0).then_some(terrain),
+                ),
+                (&mut scene.cutout_meshes, &scene.cutout_material, cutout),
+                (&mut scene.fire_meshes, &scene.fire_material, fire),
+            ] {
+                let Some(mesh) = mesh else {
+                    if let Some(entity) = layer.get_mut(&k).and_then(|m| m.remove(&sy)) {
+                        commands.entity(entity).despawn();
+                    }
+                    continue;
+                };
+                let entity = layer.entry(k).or_default().entry(sy).or_insert_with(|| {
+                    let (tag, visibility) = fade.map_or_else(
+                        || (MeshTag::default(), Visibility::Hidden),
+                        |(tag, &visibility)| (tag.clone(), visibility),
+                    );
+                    commands
+                        .spawn((
+                            MeshMaterial3d(material.clone()),
+                            Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
+                            NoAutoAabb,
+                            tag,
+                            visibility,
+                        ))
+                        .id()
+                });
+                let aabb = mesh.get_aabb();
+                let mut cmd = commands.entity(*entity);
+                cmd.insert(Mesh3d(meshes.add(mesh)));
+                if let Some(aabb) = aabb {
+                    cmd.insert(aabb);
+                } else {
+                    cmd.remove::<Aabb>();
                 }
-                continue;
-            };
-            let entity = layer.entry(k).or_insert_with(|| {
-                let (tag, visibility) = fade.map_or_else(
-                    || (MeshTag::default(), Visibility::Hidden),
-                    |(tag, &visibility)| (tag.clone(), visibility),
-                );
-                commands
-                    .spawn((
-                        MeshMaterial3d(material.clone()),
-                        Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
-                        NoAutoAabb,
-                        tag,
-                        visibility,
-                    ))
-                    .id()
-            });
-            let aabb = mesh.get_aabb();
-            let mut cmd = commands.entity(*entity);
-            cmd.insert(Mesh3d(meshes.add(mesh)));
-            if let Some(aabb) = aabb {
-                cmd.insert(aabb);
-            } else {
-                cmd.remove::<Aabb>();
+            }
+        }
+        for layer in [&mut scene.cutout_meshes, &mut scene.fire_meshes] {
+            if layer.get(&k).is_some_and(BTreeMap::is_empty) {
+                layer.remove(&k);
             }
         }
     }

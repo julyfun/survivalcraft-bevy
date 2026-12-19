@@ -1,120 +1,272 @@
-//! Compact zero-dependency VarInt RLE + Base64 wire codecs for terrain and lighting.
+//! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
+use super::*;
 use crate::{
-    sections::{CHUNK_CELLS, COLUMN_AREA, LightSections},
+    lighting_wire::Packet,
+    protocol::{ChunkData, ServerMessage},
     terrain::Chunk,
-    wire_codec::*,
 };
+use std::io;
 
-pub fn encode_chunk(runs: &[(u32, u32)], climate: &[(u8, u8)]) -> String {
-    debug_assert_eq!(climate.len(), COLUMN_AREA);
-    let mut buf = Vec::with_capacity(COLUMN_AREA + runs.len() * 3);
-    for &(t, h) in climate {
-        debug_assert!(t < 16 && h < 16);
-        buf.push(((t & 15) << 4) | (h & 15));
-    }
-    for &(len, value) in runs {
-        debug_assert!(len > 0 && value & 0x3c00 == 0);
-        write_varint(&mut buf, len - 1);
-        write_varint(&mut buf, value);
-    }
-    encode_base64(&buf)
+fn take<const N: usize>(src: &mut &[u8]) -> Result<[u8; N], String> {
+    let (v, rest) = src.split_first_chunk().ok_or("Truncated terrain frame")?;
+    *src = rest;
+    Ok(*v)
 }
-
-pub fn decode_chunk(data: &str) -> Result<Chunk, String> {
-    let bytes = decode_base64(data)?;
-    if bytes.len() < COLUMN_AREA {
-        return Err("Invalid chunk climate".into());
-    }
-    let mut climate = [(0u8, 0u8); COLUMN_AREA];
-    for (dst, &byte) in climate.iter_mut().zip(&bytes[..COLUMN_AREA]) {
-        *dst = (byte >> 4, byte & 15);
-    }
-    let mut data = &bytes[COLUMN_AREA..];
-    let mut runs = Vec::new();
-    let mut total = 0usize;
-    while !data.is_empty() {
-        let len = read_varint::<u32>(&mut data)?
-            .checked_add(1)
-            .ok_or("Invalid chunk run")?;
-        let value = read_varint::<u32>(&mut data)?;
-        if value & 0x3c00 != 0 {
-            return Err("Invalid chunk run".into());
-        }
-        total = total
-            .checked_add(len as usize)
-            .ok_or("Invalid chunk size")?;
-        if total > CHUNK_CELLS {
-            return Err("Invalid chunk size".into());
-        }
-        runs.push((len, value));
-    }
-    if total != CHUNK_CELLS {
-        return Err("Invalid chunk size".into());
-    }
-    let mut chunk = Chunk::from_runs(runs);
-    chunk.climate = climate;
-    Ok(chunk)
+fn word(src: &mut &[u8]) -> Result<u16, String> {
+    Ok(u16::from_le_bytes(take(src)?))
 }
-
-pub fn encode_light(runs: &[(u32, u8)]) -> String {
-    let mut buf = Vec::with_capacity(runs.len() * 2);
-    for &(len, light) in runs {
-        debug_assert!(len > 0 && light < 16);
-        let packed = ((len - 1) << 4) | u32::from(light & 15);
-        write_varint(&mut buf, packed);
-    }
-    encode_base64(&buf)
+fn ids(src: &mut &[u8], n: usize) -> Result<Vec<u16>, String> {
+    (0..n)
+        .map(|_| {
+            word(src).and_then(|v| {
+                if v < 1024 {
+                    Ok(v)
+                } else {
+                    Err("Invalid block id".into())
+                }
+            })
+        })
+        .collect()
 }
-
-pub fn decode_light(data: &str) -> Result<LightSections, String> {
-    let bytes = decode_base64(data)?;
-    let mut data = &bytes[0..];
-    let mut runs = Vec::new();
-    let mut total = 0usize;
-    while !data.is_empty() {
-        let packed = read_varint::<u32>(&mut data)?;
-        let light = (packed & 15) as u8;
-        let len = (packed >> 4)
-            .checked_add(1)
-            .ok_or("Invalid authoritative chunk lighting")?;
-        total = total
-            .checked_add(len as usize)
-            .ok_or("Invalid authoritative chunk lighting")?;
-        if total > CHUNK_CELLS {
-            return Err("Invalid authoritative chunk lighting".into());
+pub fn encode_chunk(c: &Chunk) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in [c.band.start, c.band.end, c.hidden.len() as u16]
+        .into_iter()
+        .chain(c.hidden.iter().copied())
+    {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend(c.climate.iter().map(|&(t, h)| (t << 4) | h));
+    for (&sy, s) in &c.cells.0 {
+        out.extend(sy.to_le_bytes());
+        let (n, ids, data): (u16, &[u16], &[u8]) = match &s.blocks {
+            BlockSection::Uniform(id) => (1, std::slice::from_ref(id), &[]),
+            BlockSection::Palette4 { palette, data } => {
+                (palette.len() as u16, palette, data.as_slice())
+            }
+            BlockSection::Palette8 { palette, data } => {
+                (palette.len() as u16, palette, data.as_slice())
+            }
+            BlockSection::Dense(cells) => (0, cells.as_slice(), &[]),
+        };
+        out.extend(n.to_le_bytes());
+        out.extend(ids.iter().flat_map(|id| id.to_le_bytes()));
+        out.extend_from_slice(data);
+        out.extend((s.variants.len() as u16).to_le_bytes());
+        for (&i, &v) in &s.variants {
+            out.extend(i.to_le_bytes());
+            out.extend(v.to_le_bytes());
         }
-        runs.push((len, light));
     }
-    if total != CHUNK_CELLS {
-        return Err("Invalid authoritative chunk lighting".into());
+    out
+}
+pub fn decode_chunk(mut src: &[u8]) -> Result<Chunk, String> {
+    let mut c = Chunk::empty();
+    c.band = word(&mut src)?..word(&mut src)?;
+    if c.band.is_empty() || c.band.end as usize > MAX_SECTIONS {
+        return Err("Invalid section range".into());
     }
-    Ok(LightSections::from_runs(&runs))
+    for _ in 0..word(&mut src)? {
+        let sy = word(&mut src)?;
+        if !c.known(i32::from(sy) * 16) {
+            return Err("Invalid hidden section".into());
+        }
+        c.hidden.push(sy);
+    }
+    c.climate = take(&mut src)?.map(|b| (b >> 4, b & 15));
+    while !src.is_empty() {
+        let sy = word(&mut src)?;
+        if !c.known(i32::from(sy) * 16) || c.cells.0.contains_key(&sy) {
+            return Err("Invalid section".into());
+        }
+        let n = word(&mut src)? as usize;
+        let blocks = match n {
+            0 => BlockSection::Dense(
+                ids(&mut src, SECTION_CELLS)?
+                    .into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| "Invalid dense section")?,
+            ),
+            1 => BlockSection::Uniform(ids(&mut src, 1)?[0]),
+            2..=16 => {
+                let palette = ids(&mut src, n)?;
+                let data = Box::new(take(&mut src)?);
+                if data.iter().any(|&b| usize::from((b & 15).max(b >> 4)) >= n) {
+                    return Err("Invalid palette index".into());
+                }
+                BlockSection::Palette4 { palette, data }
+            }
+            17..=256 => {
+                let palette = ids(&mut src, n)?;
+                let data = Box::new(take(&mut src)?);
+                if data.iter().any(|&b| usize::from(b) >= n) {
+                    return Err("Invalid palette index".into());
+                }
+                BlockSection::Palette8 { palette, data }
+            }
+            _ => return Err("Invalid palette".into()),
+        };
+        let mut occupied = match blocks {
+            BlockSection::Uniform(0) => 0,
+            BlockSection::Uniform(_) => SECTION_CELLS as u16,
+            _ => (0..SECTION_CELLS).filter(|&i| blocks.get(i) != 0).count() as u16,
+        };
+        let mut variants = HashMap::new();
+        for _ in 0..word(&mut src)? {
+            let i = word(&mut src)?;
+            let v = u32::from_le_bytes(take(&mut src)?);
+            if i as usize >= SECTION_CELLS
+                || !(1..1 << 18).contains(&v)
+                || variants.insert(i, v).is_some()
+            {
+                return Err("Invalid variant".into());
+            }
+            occupied += u16::from(blocks.get(i as usize) == 0);
+        }
+        if occupied == 0 {
+            return Err("Empty section".into());
+        }
+        c.cells.0.insert(
+            sy,
+            Arc::new(Section {
+                blocks,
+                variants,
+                occupied,
+            }),
+        );
+    }
+    Ok(c)
+}
+pub fn encode_light(l: &LightSections) -> Vec<u8> {
+    let mut out = vec![l.sky];
+    for (&sy, s) in &l.sections {
+        out.extend(sy.to_le_bytes());
+        match **s {
+            LightSection::Uniform(v) => out.push(v),
+            LightSection::Nibbles(ref data) => {
+                out.push(16);
+                out.extend_from_slice(data.as_slice());
+            }
+        }
+    }
+    out
+}
+pub fn decode_light(mut src: &[u8]) -> Result<LightSections, String> {
+    let [sky] = take(&mut src)?;
+    if sky > 15 {
+        return Err("Invalid sky".into());
+    }
+    let mut l = LightSections::uniform(sky);
+    while !src.is_empty() {
+        let sy = word(&mut src)?;
+        if sy as usize >= MAX_SECTIONS || l.sections.contains_key(&sy) {
+            return Err("Invalid light section".into());
+        }
+        let s = match take(&mut src)? {
+            [v @ 0..=15] => LightSection::Uniform(v),
+            [16] => LightSection::Nibbles(Box::new(take(&mut src)?)),
+            _ => return Err("Invalid light".into()),
+        };
+        l.sections.insert(sy, Arc::new(s));
+    }
+    Ok(l)
+}
+pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
+    let (tag, key, revision) = match m {
+        ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
+        ServerMessage::ChunkLight(l) => (0xfe, l.key, l.revision),
+        ServerMessage::ChunkDelta { key, revision, .. } => (0xfd, *key, *revision),
+        _ => return Ok(serde_json::to_writer(out, m)?),
+    };
+    out.push(tag);
+    out.extend(key.into_iter().flat_map(i32::to_le_bytes));
+    out.extend(revision.to_le_bytes());
+    match m {
+        ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
+        ServerMessage::ChunkLight(l) => {
+            out.extend(l.terrain_revision.to_le_bytes());
+            out.extend_from_slice(&l.data);
+        }
+        ServerMessage::ChunkDelta {
+            base_revision,
+            edits,
+            ..
+        } => {
+            out.extend(base_revision.to_le_bytes());
+            for (i, v) in edits {
+                out.extend(i.to_le_bytes());
+                out.extend(v.to_le_bytes());
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
+    let Some((&tag @ 0xfd..=0xff, rest)) = src.split_first() else {
+        return Ok(serde_json::from_slice(src)?);
+    };
+    src = rest;
+    let read = |s: &mut &[u8]| take(s).map_err(io::Error::other);
+    let key = [
+        i32::from_le_bytes(read(&mut src)?),
+        i32::from_le_bytes(read(&mut src)?),
+    ];
+    let revision = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
+    if tag == 0xff {
+        return Ok(ServerMessage::Chunk(ChunkData {
+            key,
+            revision,
+            data: src.to_vec(),
+        }));
+    }
+    let base_revision = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
+    if tag == 0xfe {
+        return Ok(ServerMessage::ChunkLight(Packet {
+            key,
+            revision,
+            terrain_revision: base_revision,
+            data: src.to_vec(),
+        }));
+    }
+    let mut edits = Vec::new();
+    while !src.is_empty() {
+        edits.push((
+            u32::from_le_bytes(read(&mut src)?),
+            u32::from_le_bytes(read(&mut src)?),
+        ));
+    }
+    Ok(ServerMessage::ChunkDelta {
+        key,
+        revision,
+        base_revision,
+        edits,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn chunk_and_light_wire_roundtrip_and_reject_corrupt_payloads() {
-        let mut chunk = Chunk::empty();
-        chunk.set_value(0, 0, 0, 2);
-        chunk.set_value(15, sc_core::WORLD_HEIGHT - 1, 15, 8 | (3 << 14));
-        chunk.climate[0] = (12, 7);
-        chunk.climate[255] = (3, 15);
-        let encoded = encode_chunk(&chunk.network_runs(), &chunk.climate);
-        let decoded = decode_chunk(&encoded).unwrap();
-        assert_eq!(decoded.network_runs(), chunk.network_runs());
-        assert_eq!(decoded.climate, chunk.climate);
-        assert!(decode_chunk("!!!").is_err());
-        assert!(decode_chunk("").is_err());
-
-        let light_runs = vec![(65, 0), (1, 14), (1, 13), (CHUNK_CELLS as u32 - 67, 15)];
-        let encoded_light = encode_light(&light_runs);
-        let decoded_light = decode_light(&encoded_light).unwrap();
-        assert_eq!(decoded_light.to_runs(), light_runs);
-        assert!(decode_light("").is_err());
-        assert!(decode_base64("AA==").is_err());
-        assert!(decode_base64("AB").is_err());
+    fn sparse_binary_roundtrip() {
+        let mut c = Chunk::empty();
+        c.hidden.push(10);
+        for (sy, count) in [(0, 4096), (500, 2), (501, 32), (1023, 300)] {
+            for i in 0..count {
+                let id = if sy == 0 { 3 } else { i + 1 };
+                c.cells
+                    .set_value(sy * SECTION_CELLS + i, id as u32 | ((i == 1) as u32) << 14);
+            }
+        }
+        c.compact();
+        let bytes = encode_chunk(&c);
+        let copy = decode_chunk(&bytes).unwrap();
+        assert!(!c.mesh_changes(&copy).columns.contains(&true));
+        assert!(!copy.known(160));
+        assert!(copy.known(176));
+        assert!(decode_chunk(&bytes[..bytes.len() - 1]).is_err());
+        let mut l = LightSections::uniform(15);
+        l.set_index(CHUNK_CELLS - 1, 4);
+        assert_eq!(decode_light(&encode_light(&l)).unwrap(), l);
     }
 }

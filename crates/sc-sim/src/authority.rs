@@ -1447,20 +1447,6 @@ impl Core {
             .flush_terrain_changes(rules, loose_enabled, &mut self.simulation_error)
     }
 
-    pub fn chunk(&mut self, k: IVec2) -> ChunkData {
-        self.simulation.terrain_mut().ensure(k);
-        let c = &self.simulation.terrain().chunks[&k];
-        ChunkData {
-            key: k.to_array(),
-            revision: self
-                .simulation
-                .chunk_revisions()
-                .get(&k)
-                .copied()
-                .unwrap_or(0),
-            data: sc_world::terrain_wire::encode_chunk(&c.network_runs(), &c.climate),
-        }
-    }
     pub fn chunk_delta(
         &self,
         k: IVec2,

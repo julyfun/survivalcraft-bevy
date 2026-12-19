@@ -12,7 +12,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = window)]
     fn gameSocketState(id: u32) -> u8;
     #[wasm_bindgen(js_namespace = window)]
-    fn gameSocketNext(id: u32) -> Option<String>;
+    fn gameSocketNext(id: u32) -> Option<Vec<u8>>;
     #[wasm_bindgen(js_namespace = window)]
     fn gameSocketSend(id: u32, message: &str) -> bool;
     #[wasm_bindgen(js_namespace = window)]
@@ -98,7 +98,8 @@ impl Socket {
         let started = Instant::now();
         let mut messages = Vec::new();
         for packet in (0..64).map_while(|_| gameSocketNext(self.0)) {
-            let message = serde_json::from_str(&packet).map_err(|error| error.to_string())?;
+            let message =
+                sc_world::terrain_wire::read_message(&packet).map_err(|error| error.to_string())?;
             messages.push(message);
             if started.elapsed() >= RECEIVE_BUDGET {
                 break;

@@ -440,7 +440,7 @@ pub(super) fn discard_distant_chunks(world: &mut World, loose_enabled: bool) -> 
     let mut terrain = world.resource_mut::<Terrain>();
     terrain.chunks.retain(|key, _| keep(key));
     terrain.dirty.retain(keep);
-    terrain.light_dirty.retain(keep);
+    terrain.light_dirty.retain(|k, _| keep(k));
     world
         .resource_mut::<ChunkRevisions>()
         .0

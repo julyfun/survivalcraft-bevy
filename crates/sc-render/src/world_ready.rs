@@ -188,9 +188,11 @@ fn request(
     let (Some(scene), Some(camera), Some(atlas)) = (scene, camera, atlas) else {
         return;
     };
-    let Some(center) = client.terrain_center() else {
+    let Some(avatar) = client.avatar else {
         return;
     };
+    let center = sc_world::terrain::key(avatar.eye.floor().as_ivec3());
+    let y = (avatar.eye.y as i32).clamp(0, sc_core::WORLD_HEIGHT - 1);
     let mut targets = Vec::new();
     let entry_radius = entry_radius.0.min(options.mesh_radius(&client));
     let required = ((entry_radius * 2 + 1) * (entry_radius * 2 + 1)) as usize;
@@ -218,16 +220,21 @@ fn request(
     for z in -1..=1 {
         for x in -1..=1 {
             let k = center + IVec2::new(x, z);
-            if let Some(opaque) = scene.meshes.get(&k).copied().and_then(chunk) {
-                targets.push(opaque);
-            } else {
-                cpu_ready = false;
+            cpu_ready &= scene.meshes.contains_key(&k);
+            for entity in scene.entities(k) {
+                if let Some(mesh) = chunk(entity) {
+                    targets.push(mesh);
+                } else {
+                    cpu_ready = false;
+                }
             }
-            targets.extend(scene.cutout_entity(k).and_then(chunk));
             // A GPU-ready mesh built before its first light packet is still
             // black. Keep the loading screen until lit geometry is uploaded.
-            cpu_ready &=
-                world.chunks.get(&k).is_some_and(|c| c.light.is_some()) && !world.mesh_pending(k);
+            cpu_ready &= world
+                .chunks
+                .get(&k)
+                .is_some_and(|c| c.known(y) && c.light.is_some())
+                && !world.mesh_pending(k);
         }
     }
     if loading {
@@ -362,7 +369,6 @@ fn acknowledge(
         }
     }
     report.ready = report.cpu_ready
-        && report.required_meshes >= 9
         && report.gpu_meshes == report.required_meshes
         && report.material_ready
         && report.view_found

@@ -122,7 +122,11 @@ fn segment_filtered(
         } / delta[i].abs();
     }
     for _ in 0..6144 {
-        let value = world.value(cell);
+        let value = if world.replica && sc_core::is_valid_y(cell.y) {
+            world.loaded_value(cell)?
+        } else {
+            world.value(cell)
+        };
         if (value & 1023 != 0 || !skip_air) && accepts(value) {
             let p = start - cell.as_vec3();
             let mut best = None;
@@ -252,7 +256,11 @@ pub fn cast_from_eye(
         }
     }
     for _ in 0..64 {
-        let value = world.value(cell);
+        let value = if world.replica && sc_core::is_valid_y(cell.y) {
+            world.loaded_value(cell)?
+        } else {
+            world.value(cell)
+        };
         let id = (value & 1023) as u16;
         if id != 0
             && (world.ray_flags[id as usize] & mode.bit() != 0

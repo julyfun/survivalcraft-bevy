@@ -20,7 +20,7 @@ impl crate::authority::Core {
         }
         for dx in -1..=1 {
             for dz in -1..=1 {
-                if dirty.contains(&bevy::math::IVec2::new(k[0] + dx, k[1] + dz)) {
+                if dirty.contains_key(&bevy::math::IVec2::new(k[0] + dx, k[1] + dz)) {
                     return false;
                 }
             }

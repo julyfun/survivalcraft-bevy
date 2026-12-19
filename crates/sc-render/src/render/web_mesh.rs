@@ -1,5 +1,5 @@
 //! Browser scheduling and mesh transport. Both clients build with ChunkMesh::build.
-use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, Terrain};
+use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, MeshBatch, Terrain};
 use sc_world::terrain::mesh_transfer;
 use bevy::{
     asset::RenderAssetUsages,
@@ -30,17 +30,41 @@ impl Job {
             return None;
         }
         let request = mesh_transfer::encode(world, key);
+        let sections: Vec<_> = world
+            .partial
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        request.push(&Int32Array::from(sections.as_slice()));
         request.push(&JsValue::from_f64(f64::from(super::dark_area_brightness())));
         postTerrainMesh(id, request);
         Some(Self(id))
     }
 
-    pub(super) fn poll(&self) -> Option<Result<ChunkMesh, ()>> {
+    pub(super) fn poll(&self) -> Option<Result<MeshBatch, ()>> {
         let data = takeTerrainMesh(self.0);
         if data.is_undefined() {
             return None;
         }
-        Some(data.dyn_into::<Array>().map(decode_chunk).map_err(|_| ()))
+        Some(
+            data.dyn_into::<Array>()
+                .map(|array| {
+                    let sections = array.get(0).unchecked_into::<Int32Array>().to_vec();
+                    let parts = array
+                        .iter()
+                        .skip(1)
+                        .map(|v| {
+                            let a: Array = v.unchecked_into();
+                            let sy = a.pop().as_f64().unwrap() as i32;
+                            (sy, decode_chunk(a))
+                        })
+                        .collect();
+                    MeshBatch { sections, parts }
+                })
+                .map_err(|_| ()),
+        )
     }
 }
 
@@ -62,10 +86,21 @@ pub fn build(request: Array) -> Array {
             super::set_dark_area_brightness(brightness as f32);
         }
     }
-    let chunk = HALO.with_borrow_mut(|world| {
+    let sections = request.pop().unchecked_into::<Int32Array>();
+    let batch = HALO.with_borrow_mut(|world| {
         let key = mesh_transfer::decode(request, world);
-        ChunkMesh::build(world, key)
+        MeshBatch::build(world, key, &sections.to_vec())
     });
+    let output = Array::new();
+    output.push(&sections);
+    for (sy, chunk) in batch.parts {
+        let encoded = encode_chunk(chunk);
+        encoded.push(&JsValue::from_f64(sy as f64));
+        output.push(&encoded);
+    }
+    output
+}
+fn encode_chunk(chunk: ChunkMesh) -> Array {
     let result = Array::new();
     let lamps: Vec<_> = chunk
         .lamps

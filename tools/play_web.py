@@ -149,7 +149,11 @@ async def from_server(reader, ws, forward_compressed):
                 # Keep the wire's size prefix. Decode and validate it on the browser worker.
                 await ws.send_bytes(payload)
                 continue
-            packet = (decompress_frame(payload) if compressed else payload).decode()
+            raw = decompress_frame(payload) if compressed else payload
+            if raw and raw[0] >= 0xfd:
+                await ws.send_bytes(bytes(4) + raw)
+                continue
+            packet = raw.decode()
         except (ValueError, zlib.error):
             await ws.close(code=1002)
             return

@@ -10,7 +10,7 @@ use sc_world::{
     locomotion,
     moving_blocks::{self, Set},
     protocol::*,
-    terrain::{Chunk, Terrain, dirty_mesh_columns},
+    terrain::{Chunk, Terrain},
 };
 use sc_server::server::{ClientIo, LocalHost};
 use bevy::{platform::time::Instant, prelude::*};
@@ -1021,6 +1021,9 @@ fn apply_chunk_delta(world: &mut Terrain, k: IVec2, edits: &[(u32, u32)]) -> Res
             return Err("Invalid chunk edit".into());
         }
         let (x, y, z) = sc_world::sections::cell_coords(idx);
+        if !chunk.known(y) {
+            return Err("Edit outside subscription".into());
+        }
         chunk.set_value(x, y, z, value);
     }
     apply_chunk_replica(world, k, chunk);
@@ -1031,15 +1034,14 @@ fn apply_chunk_replica(world: &mut Terrain, k: IVec2, mut chunk: Chunk) {
     // fluids keep editing cells. Retain the last authoritative light for display
     // instead of flashing the entire chunk black. Packet metadata is invalidated
     // below; only a matching new revision can replace this presentation cache.
-    if let Some(previous) = world.chunks.get(&k) {
-        let changed = chunk.changed_columns(previous);
-        dirty_mesh_columns(&mut world.dirty, k, changed);
-    } else {
-        dirty_mesh_columns(&mut world.dirty, k, [true; 256]);
-    }
     if let Some(previous) = world.chunks.remove(&k) {
-        chunk.light = previous.light;
-        chunk.light_revision = previous.light_revision;
+        world.dirty_mesh(k, chunk.mesh_changes(&previous));
+        if previous.band == chunk.band && previous.hidden == chunk.hidden {
+            chunk.light = previous.light;
+            chunk.light_revision = previous.light_revision;
+        }
+    } else {
+        world.dirty_mesh(k, sc_world::sections::MeshChanges::all());
     }
     world.chunks.insert(k, chunk);
     world.lights.remove(&k);
@@ -1102,13 +1104,14 @@ fn apply_light_replica(
     let first_light = chunk.light.is_none();
     let zero = sc_world::sections::LightSections::uniform(0);
     let previous = chunk.light.as_ref().unwrap_or(&zero);
-    let changed = std::array::from_fn(|i| !previous.column_eq(&levels, i));
+    let changed = previous.changes(&levels);
     chunk.light = Some(levels);
     chunk.light_revision = revision;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     chunk.mark_mesh_changed();
-    dirty_mesh_columns(&mut world.dirty, k, changed);
+    world.dirty_mesh(k, changed);
     if first_light {
+        world.partial.remove(&k);
         world.dirty.insert(k);
     }
     world.lights.insert(k, meta);
@@ -2465,7 +2468,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
         ServerMessage::Chunk(ChunkData {
             key: [x, 0],
             revision: 1,
-            data: String::new(),
+            data: Vec::new(),
         })
     };
     let mut deferred = VecDeque::from([chunk(1), chunk(2)]);

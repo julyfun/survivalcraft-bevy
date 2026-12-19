@@ -411,10 +411,9 @@ impl Body {
         // Body update stops at an absent or not-yet-valid terrain chunk.
         // Server chunks are constructed valid; normal actor preparation loads
         // the surrounding area before driving any client-owned movement.
-        if !world
-            .chunks
-            .contains_key(&crate::terrain::key(pos.floor().as_ivec3()))
-        {
+        let mut cell = pos.floor().as_ivec3();
+        cell.y = cell.y.clamp(0, sc_core::WORLD_HEIGHT - 1);
+        if world.loaded_value(cell).is_none() {
             self.velocity = [0.; 3];
             return Outcome::default();
         }

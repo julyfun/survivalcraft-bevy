@@ -105,7 +105,7 @@ pub mod sleep;
 pub mod spread;
 pub mod stateful_shapes;
 pub mod terrain;
-pub mod terrain_wire;
+pub use sections::terrain_wire;
 pub mod thermal;
 pub mod thermometer;
 pub mod throwable;

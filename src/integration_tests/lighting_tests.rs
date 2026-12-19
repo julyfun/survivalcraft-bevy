@@ -332,7 +332,7 @@ fn lighting_invalidation_removes_cross_chunk_ghosts_and_preserves_logical_values
     assert!(
         s.chunks
             .values()
-            .all(|c| c.light.to_runs().iter().all(|&(_, v)| v == 0))
+            .all(|c| c.light == sc_world::sections::LightSections::uniform(0))
     );
     let work = s.work.clone();
     let serial = s.serial;
@@ -352,36 +352,27 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         key: [0, 0],
         revision: 2,
         terrain_revision: 7,
-        data: sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 15)]),
+        data: sc_world::terrain_wire::encode_light(&sc_world::sections::LightSections::uniform(15)),
     };
     sc_client::client::apply_light(&mut w, Some(6), p.clone()).unwrap();
     assert!(w.lights.is_empty());
     sc_client::client::apply_light(&mut w, Some(7), p.clone()).unwrap();
     let mut old = p.clone();
     old.revision = 1;
-    old.data = sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 0)]);
+    old.data = sc_world::terrain_wire::encode_light(&sc_world::sections::LightSections::uniform(0));
     sc_client::client::apply_light(&mut w, Some(7), old).unwrap();
     assert_eq!(w.lights[&bevy::math::IVec2::ZERO].revision, 2);
     assert_eq!(
-        w.chunks[&bevy::math::IVec2::ZERO]
-            .light
-            .as_ref()
-            .unwrap()
-            .to_runs(),
-        vec![(sc_world::sections::CHUNK_CELLS as u32, 15)]
+        w.chunks[&bevy::math::IVec2::ZERO].light.as_ref().unwrap(),
+        &sc_world::sections::LightSections::uniform(15)
     );
     for i in 0..5 {
         let mut bad = p.clone();
         match i {
             0 => bad.revision = 0,
-            1 => bad.data = "!!!".into(),
-            2 => bad.data = sc_world::terrain_wire::encode_light(&[(65535, 15)]),
-            3 => {
-                bad.data = sc_world::terrain_wire::encode_light(&[
-                    (sc_world::sections::CHUNK_CELLS as u32, 15),
-                    (1, 15),
-                ])
-            }
+            1 => bad.data = vec![16],
+            2 => bad.data = vec![0, 0, 4, 0],
+            3 => bad.data = vec![0, 0, 0, 16],
             _ => bad.data.clear(),
         }
         assert!(sc_client::client::apply_light(&mut w, Some(7), bad).is_err());
@@ -391,10 +382,7 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 8,
-            data: sc_world::terrain_wire::encode_chunk(
-                &[(sc_world::sections::CHUNK_CELLS as u32, 0)],
-                &[(12, 12); 256],
-            ),
+            data: sc_world::terrain_wire::encode_chunk(&sc_world::terrain::Chunk::empty()),
         },
     )
     .unwrap();

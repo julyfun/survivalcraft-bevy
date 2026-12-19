@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 75;
+pub const VERSION: u32 = 76;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -445,11 +445,11 @@ pub struct CreatureView {
     pub health: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ChunkData {
     pub key: [i32; 2],
     pub revision: u64,
-    pub data: String,
+    pub data: Vec<u8>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TrailView {
@@ -579,7 +579,9 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chest: Option<ChestView>,
     },
+    #[serde(skip)]
     Chunk(ChunkData),
+    #[serde(skip)]
     ChunkDelta {
         key: [i32; 2],
         base_revision: u64,
@@ -592,6 +594,7 @@ pub enum ServerMessage {
         revision: u64,
         chunk: crate::terrain::Chunk,
     },
+    #[serde(skip)]
     ChunkLight(crate::lighting_wire::Packet),
     LightReuse {
         key: [i32; 2],

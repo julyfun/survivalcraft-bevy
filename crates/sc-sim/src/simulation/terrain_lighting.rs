@@ -68,11 +68,11 @@ pub(super) fn update_logical_lighting(
                 added.insert(k);
             }
         }
-        for k in terrain.light_dirty.drain() {
+        for (k, range) in terrain.light_dirty.drain() {
             if added.contains(&k) {
                 state.invalidate_added(k.to_array());
             } else {
-                state.invalidate(k.to_array());
+                state.invalidate_range(k.to_array(), range);
             }
         }
     }

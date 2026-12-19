@@ -25,8 +25,8 @@ fn cached_corner_light_matches_uncached_chunk_colors() {
         }
     }
     world.edit(IVec3::new(15, sc_core::WORLD_HEIGHT - 1, 15), 3);
-    let reference = terrain_mesh(&world, IVec2::ZERO, None, false, false, false).0;
-    let cached = terrain_mesh(&world, IVec2::ZERO, None, true, false, false).0;
+    let reference = terrain_mesh(&world, IVec2::ZERO, None, None, false, false, false).0;
+    let cached = terrain_mesh(&world, IVec2::ZERO, None, None, true, false, false).0;
     let colors = |mesh: Mesh| match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
         VertexAttributeValues::Float32x4(values) => values.clone(),
         _ => panic!("Missing terrain vertex colors"),
@@ -187,10 +187,9 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
             key: [0, 0],
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(
-                sc_world::sections::CHUNK_CELLS as u32,
-                15,
-            )]),
+            data: sc_world::terrain_wire::encode_light(
+                &sc_world::sections::LightSections::uniform(15),
+            ),
         },
     )
     .unwrap();
@@ -203,10 +202,7 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 2,
-            data: sc_world::terrain_wire::encode_chunk(
-                &[(sc_world::sections::CHUNK_CELLS as u32, 0)],
-                &[(12, 12); 256],
-            ),
+            data: sc_world::terrain_wire::encode_chunk(&sc_world::terrain::Chunk::empty()),
         },
     )
     .unwrap();
@@ -221,11 +217,10 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
     );
 }
 fn packet(world: &Terrain, k: IVec2) -> sc_world::protocol::ChunkData {
-    let runs = world.chunks[&k].network_runs();
     sc_world::protocol::ChunkData {
         key: k.to_array(),
         revision: 2,
-        data: sc_world::terrain_wire::encode_chunk(&runs, &[(12, 12); 256]),
+        data: sc_world::terrain_wire::encode_chunk(&world.chunks[&k]),
     }
 }
 #[test]
@@ -245,7 +240,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
         key: k.to_array(),
         revision: 1,
         terrain_revision: 2,
-        data: sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 15)]),
+        data: sc_world::terrain_wire::encode_light(&sc_world::sections::LightSections::uniform(15)),
     };
     apply_light(&mut replica, Some(2), light.clone()).unwrap();
     replica.dirty.clear();
@@ -253,6 +248,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
     source.edit(grass, 0);
     apply_chunk(&mut replica, packet(&source, k)).unwrap();
     assert_eq!(replica.get(grass), 0);
+    assert_eq!(replica.partial[&k], [4].into_iter().collect());
     assert_eq!(replica.dirty, [k].into_iter().collect());
     replica.dirty.clear();
 
@@ -278,11 +274,9 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
 
     let index = sc_world::sections::cell_index(corner.x, corner.y, corner.z);
     light.revision = 4;
-    light.data = sc_world::terrain_wire::encode_light(&[
-        (index, 15),
-        (1, 14),
-        (sc_world::sections::CHUNK_CELLS as u32 - index - 1, 15),
-    ]);
+    let mut levels = sc_world::sections::LightSections::uniform(15);
+    levels.set_index(index as usize, 14);
+    light.data = sc_world::terrain_wire::encode_light(&levels);
     apply_light(&mut replica, Some(2), light).unwrap();
     assert_eq!(replica.light_at(corner), 14);
     assert_eq!(replica.dirty, affected, "changed light at a corner");
@@ -322,7 +316,7 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     world.edit(grass, 0);
     let before_edit = collect(&mut jobs, &mut world);
     assert!(
-        before_edit
+        before_edit.parts[&4]
             .cutout
             .as_ref()
             .is_some_and(|m| m.count_vertices() > 0),
@@ -332,8 +326,7 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
 
     jobs.queue(&mut world, region);
     let after_edit = collect(&mut jobs, &mut world);
-    assert_eq!(after_edit.terrain.count_vertices(), 0);
-    assert!(after_edit.cutout.is_none());
+    assert!(after_edit.parts.is_empty());
     assert!(!world.mesh_pending(k));
 
     world.edit(grass, 19);
@@ -375,10 +368,9 @@ fn mesh_jobs_wait_for_initial_light() {
             key: key.to_array(),
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(
-                sc_world::sections::CHUNK_CELLS as u32,
-                15,
-            )]),
+            data: sc_world::terrain_wire::encode_light(
+                &sc_world::sections::LightSections::uniform(15),
+            ),
         },
     )
     .unwrap();
@@ -664,10 +656,9 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
             key: available.to_array(),
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(
-                sc_world::sections::CHUNK_CELLS as u32,
-                0,
-            )]),
+            data: sc_world::terrain_wire::encode_light(
+                &sc_world::sections::LightSections::uniform(0),
+            ),
         },
     )
     .unwrap();

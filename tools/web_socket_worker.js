@@ -3,8 +3,7 @@ const maxFrame = 2 * 1024 * 1024;
 async function decodeCompressed(packet, size) {
     const encoded = new Blob([new Uint8Array(packet, 4)]);
     const reader = encoded.stream().pipeThrough(new DecompressionStream("deflate")).getReader();
-    const decoder = new TextDecoder("utf-8", {fatal: true});
-    let text = "";
+    const bytes = new Uint8Array(size);
     let remaining = size;
     try {
         while (true) {
@@ -12,10 +11,10 @@ async function decodeCompressed(packet, size) {
             if (done) break;
             remaining -= value.byteLength;
             if (remaining < 0) throw new Error("Incorrect game frame size");
-            text += decoder.decode(value, {stream: true});
+            bytes.set(value, size - remaining - value.length);
         }
         if (remaining !== 0) throw new Error("Incorrect game frame size");
-        return text + decoder.decode();
+        return bytes[0] >= 0xfd ? bytes : new TextDecoder("utf-8", {fatal: true}).decode(bytes);
     } finally {
         await reader.cancel();
     }
@@ -60,8 +59,9 @@ self.onmessage = ({data: {url, queueLimit, sendLimit}}) => {
                 // Let the game decoder report malformed messages.
             }
         }
-        const size = text ? packet.length : packet.byteLength > 4 && packet.byteLength <= maxFrame
-            ? new DataView(packet).getUint32(0, true) : 0;
+        const raw = !text && packet.byteLength > 4 && new DataView(packet).getUint32(0, true) === 0;
+        const size = text ? packet.length : raw ? packet.byteLength - 4
+            : packet.byteLength > 4 && packet.byteLength <= maxFrame ? new DataView(packet).getUint32(0, true) : 0;
         if (size === 0 || size > maxFrame || credit.packets === 0 || size > credit.bytes) {
             socket.close();
             return;
@@ -70,7 +70,7 @@ self.onmessage = ({data: {url, queueLimit, sendLimit}}) => {
         credit.bytes -= size;
         delivery = delivery.then(async () => {
             if (failed) return;
-            const decoded = text ? packet : await decodeCompressed(packet, size);
+            const decoded = text ? packet : raw ? new Uint8Array(packet, 4) : await decodeCompressed(packet, size);
             credit.bytes += size - decoded.length;
             postMessage({packet: decoded});
         }).catch(fail);

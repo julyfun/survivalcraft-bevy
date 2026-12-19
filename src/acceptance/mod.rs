@@ -178,7 +178,7 @@ struct Peer {
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
     lights: HashMap<IVec2, sc_world::lighting_wire::Packet>,
-    cached_lights: HashMap<IVec2, (u64, String)>,
+    cached_lights: HashMap<IVec2, (u64, Vec<u8>)>,
     saved: bool,
     saved_tick: u64,
     errors: Vec<String>,
@@ -439,10 +439,7 @@ impl Peer {
                         self.accept_chunk(ChunkData {
                             key,
                             revision,
-                            data: sc_world::terrain_wire::encode_chunk(
-                                &chunk.network_runs(),
-                                &chunk.climate,
-                            ),
+                            data: sc_world::terrain_wire::encode_chunk(&chunk),
                         });
                     } else {
                         let _ = self.io.send(&ClientMessage::ResyncChunk { key });
@@ -456,10 +453,7 @@ impl Peer {
                     self.accept_chunk(ChunkData {
                         key,
                         revision,
-                        data: sc_world::terrain_wire::encode_chunk(
-                            &chunk.network_runs(),
-                            &chunk.climate,
-                        ),
+                        data: sc_world::terrain_wire::encode_chunk(&chunk),
                     });
                 }
                 ServerMessage::ChunkLight(c) => {
@@ -494,7 +488,7 @@ impl Peer {
                         key,
                         revision,
                         terrain_revision,
-                        data: sc_world::terrain_wire::encode_light(&light.to_runs()),
+                        data: sc_world::terrain_wire::encode_light(&light),
                     })?;
                 }
                 ServerMessage::Saved { tick } => {
@@ -6231,7 +6225,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .unwrap()
             .reading(gauge);
         let before_revision = h.runtime.core.revision();
-        let before_cells = h.runtime.core.chunk(key(gauge)).data;
+        let before_cells = h.runtime.core.local_chunk(key(gauge)).1;
         let mut replica = Terrain::new(42, true);
         for chunk in h.peers[observer].chunks.values() {
             apply_chunk(&mut replica, chunk.clone())?;
@@ -6304,7 +6298,14 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         )?;
         require(
             h.runtime.core.revision() == before_revision
-                && h.runtime.core.chunk(key(gauge)).data == before_cells,
+                && !h
+                    .runtime
+                    .core
+                    .local_chunk(key(gauge))
+                    .1
+                    .mesh_changes(&before_cells)
+                    .columns
+                    .contains(&true),
             "Season color changes mutate logical terrain",
         )?;
         // Original cached starts survive a live year change, then rebuild on Load.

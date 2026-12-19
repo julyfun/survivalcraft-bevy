@@ -144,6 +144,7 @@ pub struct Chunk {
     pub light: LightSections,
     pub shafts: Box<[Shaft]>,
     pub phase: Phase,
+    dirty: std::ops::Range<i32>,
     pub revision: u64,
 }
 impl Default for Chunk {
@@ -152,6 +153,7 @@ impl Default for Chunk {
             light: LightSections::uniform(0),
             shafts: vec![Shaft::default(); crate::sections::COLUMN_AREA].into_boxed_slice(),
             phase: Phase::Sunlight,
+            dirty: 0..sc_core::WORLD_HEIGHT,
             revision: 0,
         }
     }
@@ -210,26 +212,40 @@ impl State {
         self.pending.remove(&k);
         self.changed.remove(&k);
     }
-    fn invalidate_region(&mut self, k: [i32; 2], keep_propagate_neighbors: bool) {
+    fn invalidate_region(
+        &mut self,
+        k: [i32; 2],
+        keep_propagate_neighbors: bool,
+        range: std::ops::Range<i32>,
+    ) {
         for n in neighbors_3x3(k) {
             if let Some(c) = self.chunks.get_mut(&n)
                 && (!keep_propagate_neighbors || n == k || c.phase == Phase::Ready)
             {
+                c.dirty = if c.phase == Phase::Ready {
+                    range.clone()
+                } else {
+                    c.dirty.start.min(range.start)..c.dirty.end.max(range.end)
+                };
                 c.phase = Phase::Sunlight;
                 self.pending.insert(n);
             }
         }
     }
     pub fn invalidate(&mut self, k: [i32; 2]) {
-        self.invalidate_region(k, false);
+        self.invalidate_range(k, 0..sc_core::WORLD_HEIGHT);
+    }
+    pub fn invalidate_range(&mut self, k: [i32; 2], range: std::ops::Range<i32>) {
+        self.invalidate_region(k, false, range);
     }
     /// Invalidate neighbors for a newly resident chunk without resetting
     /// unpropagated `Phase::Propagate` neighbors whose own sunlight is still valid.
     pub fn invalidate_added(&mut self, k: [i32; 2]) {
-        self.invalidate_region(k, true);
+        self.invalidate_region(k, true, 0..sc_core::WORLD_HEIGHT);
     }
     pub fn invalidate_all(&mut self) {
         for (&k, c) in &mut self.chunks {
+            c.dirty = 0..sc_core::WORLD_HEIGHT;
             c.phase = Phase::Sunlight;
             self.pending.insert(k);
         }
@@ -310,22 +326,34 @@ impl State {
         assert!(sky <= 15);
         let items = items();
         let c = self.chunks.get_mut(&k).ok_or("Missing light chunk")?;
-        c.light.fill(sky);
+        let range = c.dirty.clone();
+        c.light.reset(sky, range.clone());
         for x in 0..16 {
             for z in 0..16 {
                 let px = k[0] * 16 + x;
                 let pz = k[1] * 16 + z;
                 let top = w.top(px, pz);
-                let bottom = (0..=top)
-                    .find(|&y| {
-                        items
-                            .get(usize::from(w.id([px, y, pz])))
-                            .is_some_and(|p| p.transparent)
-                    })
-                    .unwrap_or(top + 1);
+                let old = c.shafts[(x + 16 * z) as usize];
+                let bottom = if i32::from(old.bottom) < range.start {
+                    i32::from(old.bottom)
+                } else {
+                    (range.start..=top)
+                        .find(|&y| {
+                            items
+                                .get(usize::from(w.id([px, y, pz])))
+                                .is_some_and(|p| p.transparent)
+                        })
+                        .unwrap_or(top + 1)
+                };
                 let mut level = i32::from(sky);
                 let mut sun = top + 1;
-                for y in (0..=top).rev() {
+                let shaded = i32::from(old.sun) > range.end;
+                if shaded {
+                    level = 0;
+                    sun = i32::from(old.sun);
+                }
+                let upper = if shaded { range.end - 1 } else { top };
+                for y in (range.start..=upper).rev() {
                     if level > 0 && y >= bottom {
                         let id = w.id([px, y, pz]);
                         if id != 0 {
@@ -340,9 +368,12 @@ impl State {
                     } else {
                         level = 0;
                     }
-                    if level != i32::from(sky) {
+                    if y < range.end && level != i32::from(sky) {
                         c.light.set_index(index(x, y, z), level as u8);
                     }
+                }
+                if level > 0 && range.start > 0 {
+                    sun = i32::from(old.sun);
                 }
                 let shaft = &mut c.shafts[(x + 16 * z) as usize];
                 shaft.top = top as u16;
@@ -358,16 +389,25 @@ impl State {
     }
     pub fn generate_sources(&mut self, w: &impl World, k: [i32; 2]) {
         let items = items();
+        let range = self.chunks[&k].dirty.clone();
         let emissive = w.emissive_sections(k);
         let mut pending = Vec::new();
         for x in 0..16 {
             for z in 0..16 {
                 let col_idx = (x + 16 * z) as usize;
                 let shaft = self.chunks[&k].shafts[col_idx];
-                let top = i32::from(shaft.top);
-                let bottom = i32::from(shaft.bottom);
+                let top = i32::from(shaft.top).min(range.end - 1);
+                let bottom = i32::from(shaft.bottom).max(range.start);
                 let px = k[0] * 16 + x;
                 let pz = k[1] * 16 + z;
+                for (from, to) in [(range.start - 1, range.start), (range.end, range.end - 1)] {
+                    if sc_core::is_valid_y(from) {
+                        let level = self.level([px, from, pz]);
+                        if level > 1 {
+                            self.propagate_one(w, items, [px, to, pz], level);
+                        }
+                    }
+                }
                 let neighbors = [[px - 1, pz], [px + 1, pz], [px, pz - 1], [px, pz + 1]];
                 let has_neighbors = neighbors
                     .iter()
@@ -407,7 +447,7 @@ impl State {
                             (nz & 15) as usize,
                         )
                     });
-                    for y in min..=top {
+                    for y in min.max(range.start)..=top {
                         let id = usize::from(w.id([px, y, pz]));
                         let Some(prop) = items.get(id) else {
                             continue;
@@ -456,7 +496,10 @@ impl State {
 
             let cur = &self.chunks[&k].light;
             let n_light = &self.chunks[&n].light;
-            for y in bottom..cur.active_end().max(n_light.active_end()) {
+            let range = &self.chunks[&k].dirty;
+            for y in
+                bottom.max(range.start)..cur.active_end().max(n_light.active_end()).min(range.end)
+            {
                 let id = usize::from(w.id([k[0] * 16 + x, y, k[1] * 16 + z]));
                 if !items.get(id).is_some_and(|p| p.transparent) {
                     continue;
@@ -713,6 +756,26 @@ mod tests {
                 assert_eq!(fc.shafts, sc.shafts);
                 assert_eq!(fc.light, sc.light);
             }
+        }
+    }
+
+    #[test]
+    fn high_section_relight_preserves_distant_sources_and_crosses_boundaries() {
+        let mut world = crate::terrain::Terrain::new(42, true);
+        let k = IVec2::ZERO;
+        world.edit(IVec3::new(8, 80, 8), 31);
+        let mut state = State::default();
+        state.ensure(k.to_array());
+        state.step(&world, 0, 8, &[]);
+        world.light_dirty.clear();
+        for id in [31, 0] {
+            world.edit(IVec3::new(8, 8000, 8), id);
+            let range = world.light_dirty.remove(&k).unwrap();
+            assert!(range.start > 80 && range.contains(&7999));
+            state.invalidate_range(k.to_array(), range);
+            state.step(&world, 0, 8, &[]);
+            assert_eq!(state.level([8, 7999, 8]) > 0, id == 31);
+            assert_eq!(state.level([8, 80, 8]), emitted(31));
         }
     }
 

@@ -204,7 +204,7 @@ impl ServerIo {
     }
     pub fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
         match self {
-            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
+            Self::Tcp(w) => w.send_server(m).map(|_| ()).map_err(|e| e.to_string()),
             Self::Local { .. } => self.send_counted(m).map(|_| ()),
         }
     }
@@ -217,7 +217,7 @@ impl ServerIo {
     }
     fn send_message(&mut self, m: &ServerMessage, reliable: bool) -> Result<Option<usize>, String> {
         let (tx, echo, overflow, terrain_inflight) = match self {
-            Self::Tcp(w) => return w.send_frame(m).map(Some).map_err(|e| e.to_string()),
+            Self::Tcp(w) => return w.send_server(m).map(Some).map_err(|e| e.to_string()),
             Self::Local {
                 tx,
                 echo,
@@ -541,11 +541,13 @@ struct Peer {
     io: ServerIo,
     id: Option<PlayerId>,
     known: HashMap<IVec2, u64>,
+    band: std::ops::Range<u16>,
+    hidden: HashMap<IVec2, Vec<u16>>,
     known_lights: HashMap<IVec2, (u64, u64)>,
     last_center: Option<IVec2>,
     view_radius: i32,
     view_radius_limit: i32,
-    view_offsets: Vec<IVec2>,
+    view_offsets: Arc<[IVec2]>,
     born: Instant,
     last: Instant,
     ready: bool,
@@ -593,11 +595,13 @@ impl Peer {
             io,
             id: None,
             known: HashMap::new(),
+            band: 0..16,
+            hidden: HashMap::new(),
             known_lights: HashMap::new(),
             last_center: None,
             view_radius,
             view_radius_limit,
-            view_offsets: Self::offsets(view_radius),
+            view_offsets: Self::offsets(view_radius).into(),
             born: Instant::now(),
             last: Instant::now(),
             ready: false,
@@ -625,19 +629,42 @@ impl Peer {
         offsets
     }
 
+    // Keep a four-section margin so crossing a section edge doesn't restart streaming.
+    fn update_band(&mut self, center: IVec2, y: f32) {
+        let sy = (y as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
+        let max = sc_world::sections::MAX_SECTIONS as u16;
+        if (self.band.start > 0 && sy < self.band.start + 4)
+            || (self.band.end < max && sy + 4 >= self.band.end)
+        {
+            self.band = sy.saturating_sub(10)..(sy + 11).min(max);
+            self.known.clear();
+            self.known_lights.clear();
+            self.hidden.clear();
+        }
+        self.hidden.retain(|k, _| {
+            if (*k - center).abs().max_element() > 2 {
+                return true;
+            }
+            self.known.remove(k);
+            self.known_lights.remove(k);
+            false
+        });
+    }
+
     fn retain_sent(&mut self, center: IVec2) {
         let in_range = |k: &IVec2| {
             sc_world::terrain::in_radial_stream_range(center, *k, self.view_radius)
         };
         self.known.retain(|k, _| in_range(k));
         self.known_lights.retain(|k, _| in_range(k));
+        self.hidden.retain(|k, _| in_range(k));
     }
 
     fn set_view_radius(&mut self, center: IVec2, requested: i32) {
         let radius = requested.clamp(3, self.view_radius_limit);
         if radius != self.view_radius {
             self.view_radius = radius;
-            self.view_offsets = Self::offsets(radius);
+            self.view_offsets = Self::offsets(radius).into();
             self.retain_sent(center);
         }
     }
@@ -731,8 +758,6 @@ enum TerrainPass {
 // Share prepared payloads and the preparation time limit across all views in a tick.
 #[derive(Default)]
 struct TerrainBatch {
-    chunks: HashMap<(IVec2, u64, bool), ServerMessage>,
-    lights: HashMap<(IVec2, u64), ServerMessage>,
     sky_ready: bool,
     prep_elapsed: Duration,
 }
@@ -742,26 +767,47 @@ impl TerrainBatch {
         &mut self,
         core: &mut Core,
         k: IVec2,
-        revision: u64,
-        local: bool,
-    ) -> Option<&ServerMessage> {
+        peer: &mut Peer,
+        near: bool,
+    ) -> Option<ServerMessage> {
         let missing = !core.simulation.terrain().chunks.contains_key(&k);
         if missing && self.prep_elapsed >= Duration::from_millis(4) {
             return None;
         }
         let started = missing.then(Instant::now);
-        let message = self.chunks.entry((k, revision, local)).or_insert_with(|| {
-            if local {
-                let (revision, chunk) = core.local_chunk(k);
-                ServerMessage::LocalChunk {
-                    key: k.to_array(),
-                    revision,
-                    chunk,
-                }
-            } else {
-                ServerMessage::Chunk(core.chunk(k))
+        core.simulation.terrain_mut().ensure(k);
+        let revision = core
+            .simulation
+            .chunk_revisions()
+            .get(&k)
+            .copied()
+            .unwrap_or(0);
+        let chunk = core
+            .simulation
+            .terrain()
+            .subscription(k, peer.band.clone(), near);
+        if peer.hidden.get(&k).map_or(&[][..], Vec::as_slice) != chunk.hidden {
+            peer.known_lights.remove(&k);
+        }
+        if chunk.hidden.is_empty() {
+            peer.hidden.remove(&k);
+        } else {
+            peer.hidden.insert(k, chunk.hidden.clone());
+        }
+        let key = k.to_array();
+        let message = if peer.io.supports_local_share() {
+            ServerMessage::LocalChunk {
+                key,
+                revision,
+                chunk,
             }
-        });
+        } else {
+            ServerMessage::Chunk(ChunkData {
+                key,
+                revision,
+                data: sc_world::terrain_wire::encode_chunk(&chunk),
+            })
+        };
         if let Some(started) = started {
             self.prep_elapsed = if cfg!(all(target_arch = "wasm32", feature = "web-preview")) {
                 Duration::MAX
@@ -774,17 +820,6 @@ impl TerrainBatch {
             return None;
         }
         Some(message)
-    }
-
-    fn light(&mut self, core: &Core, k: IVec2, revision: u64) -> Option<&ServerMessage> {
-        use std::collections::hash_map::Entry;
-        Some(match self.lights.entry((k, revision)) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let data = core.simulation.lighting().packet(k.to_array(), revision)?;
-                entry.insert(ServerMessage::ChunkLight(data))
-            }
-        })
     }
 
     fn stream(
@@ -801,7 +836,8 @@ impl TerrainBatch {
         }
         let local = peer.io.supports_local_share();
         let tcp = matches!(peer.io, ServerIo::Tcp(_));
-        let offsets = &peer.view_offsets;
+        let view_offsets = peer.view_offsets.clone();
+        let offsets = &view_offsets;
         let near = offsets.partition_point(|&p| in_entry(p));
         let offsets = match pass {
             TerrainPass::Entry if !tcp => &offsets[..],
@@ -844,7 +880,10 @@ impl TerrainBatch {
                             key: k.to_array(),
                             revision: c.revision,
                             terrain_revision: revision,
-                            light: c.light.clone(),
+                            light: c.light.slice(
+                                peer.band.clone(),
+                                peer.hidden.get(&k).map_or(&[], Vec::as_slice),
+                            ),
                         })?
                     } else if previous.is_some_and(|(rev, _)| rev == c.revision) {
                         peer.io.send_counted(&ServerMessage::LightReuse {
@@ -853,10 +892,18 @@ impl TerrainBatch {
                             terrain_revision: revision,
                         })?
                     } else {
-                        let Some(message) = self.light(core, k, revision) else {
-                            continue;
-                        };
-                        peer.io.send_counted(message)?
+                        let light = c.light.slice(
+                            peer.band.clone(),
+                            peer.hidden.get(&k).map_or(&[], Vec::as_slice),
+                        );
+                        peer.io.send_counted(&ServerMessage::ChunkLight(
+                            sc_world::lighting_wire::Packet {
+                                key: k.to_array(),
+                                revision: c.revision,
+                                terrain_revision: revision,
+                                data: sc_world::terrain_wire::encode_light(&light),
+                            },
+                        ))?
                     };
                     peer.known_lights.insert(k, (c.revision, revision));
                     bytes
@@ -864,15 +911,18 @@ impl TerrainBatch {
                     if known == Some(revision) || (pass == TerrainPass::Edits && known.is_none()) {
                         continue;
                     }
-                    let delta = known.filter(|_| !local).and_then(|base_revision| {
-                        let edits = core.chunk_delta(k, base_revision, revision)?;
-                        Some(ServerMessage::ChunkDelta {
-                            key: k.to_array(),
-                            base_revision,
-                            revision,
-                            edits,
-                        })
-                    });
+                    let delta = known
+                        .filter(|_| !local && !peer.hidden.contains_key(&k))
+                        .and_then(|base_revision| {
+                            let mut edits = core.chunk_delta(k, base_revision, revision)?;
+                            edits.retain(|&(idx, _)| peer.band.contains(&((idx >> 12) as u16)));
+                            Some(ServerMessage::ChunkDelta {
+                                key: k.to_array(),
+                                base_revision,
+                                revision,
+                                edits,
+                            })
+                        });
                     if pass == TerrainPass::Edits && delta.is_none() {
                         continue;
                     }
@@ -880,15 +930,22 @@ impl TerrainBatch {
                         return Ok(());
                     }
                     let Some(message) = delta
-                        .as_ref()
-                        .or_else(|| self.chunk(core, k, revision, local))
+                        .or_else(|| self.chunk(core, k, peer, offset.abs().max_element() <= 2))
                     else {
                         if core.simulation_error.is_some() {
                             return Ok(());
                         }
                         continue;
                     };
-                    let bytes = peer.io.send_counted(message)?;
+                    let bytes = peer.io.send_counted(&message)?;
+                    if known.is_some() {
+                        for n in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y].map(|d| k + d) {
+                            if peer.hidden.remove(&n).is_some() {
+                                peer.known.remove(&n);
+                                peer.known_lights.remove(&n);
+                            }
+                        }
+                    }
                     peer.known.insert(k, revision);
                     bytes
                 };
@@ -1316,6 +1373,7 @@ impl Runtime {
                     }
                     ClientMessage::ResyncChunk { key: chunk_key } => {
                         let k = IVec2::from_array(chunk_key);
+                        peer.hidden.remove(&k);
                         peer.known.remove(&k);
                         peer.known_lights.remove(&k);
                     }
@@ -1435,6 +1493,7 @@ impl Runtime {
                         if peer.id.is_none() {
                             continue;
                         }
+                        peer.hidden.clear();
                         peer.known.clear();
                         peer.known_lights.clear();
                         peer.last_center = None;
@@ -1661,6 +1720,7 @@ impl Runtime {
                     self.egress.charge(bytes);
                     peer.known_moving = Some(self.core.simulation.moving_state().revision);
                 }
+                peer.update_band(center, position.y);
                 ready.push((i, id, center));
                 Ok(())
             })();
@@ -2250,7 +2310,7 @@ impl ClientIo {
     }
     pub fn receive(&mut self) -> Result<Vec<ServerMessage>, String> {
         match self {
-            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            Self::Tcp(w) => w.receive_server().map_err(|e| e.to_string()),
             #[cfg(not(target_arch = "wasm32"))]
             Self::TcpWorker(worker) => worker.receive(),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -2467,6 +2527,23 @@ mod transport_tests {
             sync.lag.observe(121, 100);
         }
         assert_eq!(sync.lag.finish_window(), None);
+    }
+
+    #[test]
+    fn vertical_travel_and_approach_refresh_subscriptions() {
+        let mut peer = Peer::new(local_pair().0);
+        let k = IVec2::ZERO;
+        peer.known.insert(k, 1);
+        peer.known_lights.insert(k, (2, 1));
+        peer.hidden.insert(k, vec![2]);
+        peer.update_band(k, 32.);
+        assert!(peer.known.is_empty() && peer.known_lights.is_empty());
+        for y in [8000, sc_core::WORLD_HEIGHT - 1, 0] {
+            peer.known.insert(k, 1);
+            peer.update_band(k, y as f32);
+            assert!(peer.known.is_empty());
+            assert!(peer.band.contains(&((y >> 4) as u16)));
+        }
     }
 
     #[test]

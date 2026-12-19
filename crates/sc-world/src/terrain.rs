@@ -1,4 +1,4 @@
-use crate::sections::{BlockSections, COLUMN_AREA, LightSections, cell_index};
+use crate::sections::{BlockSections, COLUMN_AREA, LightSections, MeshChanges, cell_index};
 use bevy::prelude::*;
 use sc_core::noise::{Continent, Geography};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +28,9 @@ pub struct LightMeta {
 
 #[derive(Clone, Debug)]
 pub struct Chunk {
-    cells: BlockSections,
+    pub(crate) cells: BlockSections,
+    pub band: std::ops::Range<u16>,
+    pub hidden: Vec<u16>,
     pub climate: [(u8, u8); COLUMN_AREA],
     /// Decoded, authoritative replica light. Never inferred from daytime.
     pub light: Option<LightSections>,
@@ -75,6 +77,8 @@ impl Chunk {
     pub fn empty() -> Self {
         Self {
             cells: BlockSections::default(),
+            band: 0..crate::sections::MAX_SECTIONS as u16,
+            hidden: Vec::new(),
             climate: [(12, 12); COLUMN_AREA],
             light: None,
             light_revision: 0,
@@ -92,29 +96,16 @@ impl Chunk {
     pub fn mark_mesh_changed(&mut self) {
         self.mesh_version = std::sync::Arc::default();
     }
-    pub fn from_runs(runs: Vec<(u32, u32)>) -> Self {
-        let mut chunk = Self::empty();
-        let mut start = 0;
-        for (len, value) in runs {
-            let end = start + len as usize;
-            if value != 0 {
-                for i in start..end {
-                    chunk.cells.set_value(i, value);
-                }
-            }
-            start = end;
+    pub fn known(&self, y: i32) -> bool {
+        let sy = (y >> 4) as u16;
+        self.band.contains(&sy) && !self.hidden.contains(&sy)
+    }
+    pub fn mesh_changes(&self, other: &Self) -> MeshChanges {
+        if self.climate != other.climate || self.band != other.band || self.hidden != other.hidden {
+            MeshChanges::all()
+        } else {
+            self.cells.changes(&other.cells)
         }
-        chunk.compact();
-        chunk
-    }
-    pub fn network_runs(&self) -> Vec<(u32, u32)> {
-        self.cells.runs()
-    }
-    pub fn changed_columns(&self, previous: &Self) -> [bool; COLUMN_AREA] {
-        let mut changed = std::array::from_fn(|i| self.climate[i] != previous.climate[i]);
-        self.cells.mark_changes(&previous.cells, &mut changed);
-        previous.cells.mark_changes(&self.cells, &mut changed);
-        changed
     }
     pub fn set(&mut self, x: i32, y: i32, z: i32, id: u16) {
         self.set_value(x, y, z, u32::from(id));
@@ -211,23 +202,33 @@ pub fn in_radial_stream_range(center: IVec2, key: IVec2, radius: i32) -> bool {
         && (offset - IVec2::ONE).max(IVec2::ZERO).length_squared() <= circle * circle
 }
 
-/// Mesh sampling crosses a chunk edge only when the changed column sits on
-/// that edge. At a corner, vertex lighting can also reach the diagonal mesh.
-pub fn dirty_mesh_columns(dirty: &mut HashSet<IVec2>, k: IVec2, columns: [bool; COLUMN_AREA]) {
-    for (i, changed) in columns.into_iter().enumerate() {
-        if !changed {
-            continue;
+impl Terrain {
+    /// At a corner, vertex lighting also reaches the diagonal mesh.
+    pub fn dirty_mesh(&mut self, k: IVec2, MeshChanges { columns, sections }: MeshChanges) {
+        let mut affected = [false; 9];
+        for (i, changed) in columns.into_iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            let x = i % 16;
+            let z = i / 16;
+            for dx in -i32::from(x == 0)..=i32::from(x == 15) {
+                for dz in -i32::from(z == 0)..=i32::from(z == 15) {
+                    affected[(4 + dx + 3 * dz) as usize] = true;
+                }
+            }
         }
-        let x = i % 16;
-        let z = i / 16;
-        for dx in -i32::from(x == 0)..=i32::from(x == 15) {
-            for dz in -i32::from(z == 0)..=i32::from(z == 15) {
-                dirty.insert(k + IVec2::new(dx, dz));
+        for (i, _) in affected.iter().enumerate().filter(|(_, b)| **b) {
+            let n = k + IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1);
+            let fresh = self.dirty.insert(n);
+            if sections.is_empty() {
+                self.partial.remove(&n);
+            } else if fresh || self.partial.contains_key(&n) {
+                self.partial.entry(n).or_default().extend(&sections);
             }
         }
     }
 }
-
 #[derive(Resource)]
 pub struct Terrain {
     pub weather: crate::weather::View,
@@ -245,8 +246,9 @@ pub struct Terrain {
     pub storage: std::sync::Mutex<crate::region_store::Store>,
     pub storage_error: Option<String>,
     pub dirty: HashSet<IVec2>,
+    pub partial: HashMap<IVec2, std::collections::BTreeSet<i32>>,
     pub meshing: HashSet<IVec2>,
-    pub light_dirty: HashSet<IVec2>,
+    pub light_dirty: HashMap<IVec2, std::ops::Range<i32>>,
     pub lights: HashMap<IVec2, LightMeta>,
     // Client replicas only receive server chunks; they never generate missing terrain.
     pub replica: bool,
@@ -296,6 +298,7 @@ impl Terrain {
             storage: default(),
             storage_error: None,
             dirty: default(),
+            partial: default(),
             meshing: default(),
             light_dirty: default(),
             lights: default(),
@@ -336,6 +339,7 @@ impl Terrain {
         ) != (view.season_temperature, view.season_humidity);
         self.environment = view;
         if changed {
+            self.partial.clear();
             self.dirty.extend(self.chunks.keys().copied());
         }
     }
@@ -360,6 +364,7 @@ impl Terrain {
         }
         self.chunks
             .get(&key(p))
+            .filter(|c| c.known(p.y))
             .and_then(|c| c.light.as_ref())
             .map(|v| v.get((p.x & 15) as usize, p.y, (p.z & 15) as usize))
     }
@@ -467,7 +472,7 @@ impl Terrain {
         }
         chunk.compact();
         self.chunks.insert(k, chunk);
-        self.light_dirty.insert(k);
+        self.light_dirty.insert(k, 0..sc_core::WORLD_HEIGHT);
     }
     pub fn storage(&self) -> std::sync::MutexGuard<'_, crate::region_store::Store> {
         self.storage
@@ -503,11 +508,59 @@ impl Terrain {
             .map(|(p, _)| origin + p)
             .collect()
     }
+    pub fn subscription(&self, k: IVec2, band: std::ops::Range<u16>, near: bool) -> Chunk {
+        let source = &self.chunks[&k];
+        let mut chunk = Chunk::empty();
+        chunk.climate = source.climate;
+        chunk.band = band.clone();
+        chunk.cells = source.cells.slice(band, |sy| {
+            let hidden = !near && self.sealed(k, sy);
+            if hidden {
+                chunk.hidden.push(sy);
+            }
+            !hidden
+        });
+        chunk
+    }
+    /// Every exterior face must be covered by a known, opaque neighbor.
+    fn sealed(&self, k: IVec2, sy: u16) -> bool {
+        let origin = IVec3::new(k.x * 16, i32::from(sy) * 16, k.y * 16);
+        let axes = [IVec3::Z, IVec3::X, IVec3::Y];
+        for (axis, n) in axes.into_iter().enumerate() {
+            let u = axes[(axis + 1) % 3];
+            let v = axes[(axis + 2) % 3];
+            for (offset, face) in [(-1, [0, 1, 4][axis]), (16, [2, 3, 5][axis])] {
+                let start = origin + n * offset;
+                let Some(c) = self.chunks.get(&key(start)) else {
+                    return false;
+                };
+                if !c.known(start.y) {
+                    return false;
+                }
+                for a in 0..16 {
+                    for b in 0..16 {
+                        let p = start + u * a + v * b;
+                        let value = c.value(p.x, p.y, p.z);
+                        if value == 0
+                            || crate::ladders::face_transparent(value, face) != Some(false)
+                            || crate::lighting::block(value).transparent
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
     pub fn loaded_value(&self, p: IVec3) -> Option<u32> {
         if !sc_core::is_valid_y(p.y) {
             return None;
         }
-        self.chunks.get(&key(p)).map(|c| c.value(p.x, p.y, p.z))
+        self.chunks
+            .get(&key(p))
+            .filter(|c| c.known(p.y))
+            .map(|c| c.value(p.x, p.y, p.z))
     }
     pub fn value(&self, p: IVec3) -> u32 {
         self.loaded_value(p).unwrap_or(0)
@@ -520,10 +573,34 @@ impl Terrain {
         self.ensure(k);
         // Client replicas cannot create authoritative chunks. Reject an edit
         // of an unloaded replica before recording any overlay or dirty state.
-        let Some(chunk) = self.chunks.get_mut(&k) else {
+        let Some(chunk) = self.chunks.get_mut(&k).filter(|c| c.known(p.y)) else {
             return;
         };
+        let before = crate::lighting::block(chunk.value(p.x, p.y, p.z));
+        let after = crate::lighting::block(id);
         chunk.set_value(p.x & 15, p.y, p.z & 15, id);
+        // Direct sunlight can change down to the next opaque cell. Propagated
+        // light loses at least one level per cell, so one section covers it.
+        let mut base = p.y;
+        if (before.transparent, before.attenuation) != (after.transparent, after.attenuation) {
+            base = chunk
+                .cells
+                .matching(|_| true)
+                .rev()
+                .filter(|sy| sy * 16 < p.y)
+                .flat_map(|sy| (sy * 16..(sy * 16 + 16).min(p.y)).rev())
+                .find(|&y| !crate::lighting::block(u32::from(chunk.id(p.x, y, p.z))).transparent)
+                .unwrap_or(0);
+        }
+        let start = (base / 16 - 1).max(0) * 16;
+        let end = ((p.y / 16 + 2) * 16).min(sc_core::WORLD_HEIGHT);
+        self.light_dirty
+            .entry(k)
+            .and_modify(|r| {
+                r.start = r.start.min(start);
+                r.end = r.end.max(end);
+            })
+            .or_insert(start..end);
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         if self.replica {
             chunk.mark_mesh_changed();
@@ -535,10 +612,15 @@ impl Terrain {
                 .or_default()
                 .insert(p, id);
         }
-        self.light_dirty.insert(k);
         for x in -1..=1 {
             for z in -1..=1 {
-                self.dirty.insert(key(p + IVec3::new(x, 0, z)));
+                let n = key(p + IVec3::new(x, 0, z));
+                if (self.dirty.insert(n) || self.partial.contains_key(&n)) && self.replica {
+                    self.partial
+                        .entry(n)
+                        .or_default()
+                        .extend(((p.y - 1) >> 4)..=((p.y + 1) >> 4));
+                }
             }
         }
     }
@@ -551,22 +633,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn network_runs_preserve_variants() {
-        let mut chunk = Chunk::empty();
-        let first = 8 | (1 << 14);
-        let second = 8 | (2 << 14);
-        chunk.set_value(15, 255, 15, second);
-        chunk.set_value(1, 1, 0, second);
-        chunk.set_value(1, 0, 0, first);
-        chunk.set_value(0, 255, 0, first);
-
-        let runs = chunk.network_runs();
-        let copy = Chunk::from_runs(runs.clone());
-        assert_eq!(copy.network_runs(), runs);
-        assert_eq!(copy.value(15, 255, 15), second);
-        assert_eq!(copy.value(1, 0, 0), first);
+    fn subscription_skips_only_sealed_distant_sections() {
+        let mut world = Terrain::new(42, true);
+        for k in Terrain::mesh_halo(IVec2::ZERO) {
+            world.ensure(k);
+        }
+        let k = IVec2::ZERO;
+        let p = IVec3::new(1, 35, 1);
+        world.edit(p, 16);
+        world.edit(IVec3::new(1, 8000, 1), 3);
+        let far = world.subscription(k, 0..16, false);
+        assert!(!far.known(p.y));
+        assert!(!far.known(8000));
+        assert!(far.known(96));
+        assert_eq!(world.subscription(k, 0..16, true).value(1, 35, 1), 16);
+        world.edit(IVec3::new(-1, 35, 1), 0);
+        assert_eq!(world.subscription(k, 0..16, false).value(1, 35, 1), 16);
+        let mut replica = Terrain::new(42, true);
+        replica.replica = true;
+        replica.chunks.insert(k, far);
+        replica.edit(p, 3);
+        assert_eq!(replica.loaded_value(p), None);
+        assert_eq!(replica.loaded_value(IVec3::Y * 96), Some(0));
     }
-
     #[test]
     fn unloaded_replica_edit_is_rejected_without_generating_or_recording_terrain() {
         let mut world = Terrain::new(1, true);

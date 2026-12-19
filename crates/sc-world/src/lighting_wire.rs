@@ -1,13 +1,11 @@
 //! Bounded, revisioned light replica codec; no simulation decisions or device input.
-use serde::{Deserialize, Serialize};
 /// Independent light revisions never invalidate observed block targets.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Packet {
     pub key: [i32; 2],
     pub revision: u64,
     pub terrain_revision: u64,
-    pub data: String,
+    pub data: Vec<u8>,
 }
 impl Packet {
     pub fn decode(&self) -> Result<crate::sections::LightSections, String> {
@@ -27,7 +25,7 @@ impl crate::lighting::State {
             key,
             revision: c.revision,
             terrain_revision,
-            data: crate::terrain_wire::encode_light(&c.light.to_runs()),
+            data: crate::terrain_wire::encode_light(&c.light),
         })
     }
 }

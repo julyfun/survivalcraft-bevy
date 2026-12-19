@@ -1,6 +1,6 @@
 //! Typed arrays copied out of Wasm memory for transfer to the mesh worker.
-use super::{Chunk, IVec2, Terrain};
-use js_sys::{Array, Int32Array, Uint8Array, Uint32Array};
+use super::{IVec2, Terrain};
+use js_sys::{Array, Int32Array, Uint8Array};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -36,21 +36,11 @@ pub fn encode(world: &Terrain, key: IVec2) -> Array {
         {
             continue;
         }
-        let cells: Vec<_> = chunk
-            .network_runs()
-            .into_iter()
-            .flat_map(|(n, v)| [n, v])
-            .collect();
-        entry.push(&Uint32Array::from(cells.as_slice()));
-        let climate: Vec<_> = chunk.climate.iter().flat_map(|&(t, h)| [t, h]).collect();
-        entry.push(&Uint8Array::from(climate.as_slice()));
+        entry.push(&Uint8Array::from(
+            crate::terrain_wire::encode_chunk(chunk).as_slice(),
+        ));
         entry.push(&chunk.light.as_ref().map_or(JsValue::NULL, |light| {
-            let runs: Vec<_> = light
-                .to_runs()
-                .into_iter()
-                .flat_map(|(n, v)| [n, u32::from(v)])
-                .collect();
-            Uint32Array::from(runs.as_slice()).into()
+            Uint8Array::from(crate::terrain_wire::encode_light(light).as_slice()).into()
         }));
     }
     SENT.set(sent);
@@ -76,15 +66,14 @@ pub fn decode(request: Array, world: &mut Terrain) -> IVec2 {
         if entry.length() == 1 {
             continue;
         }
-        let climate = entry.get(2).unchecked_into::<Uint8Array>().to_vec();
-        let light = entry.get(3);
-        let cells = entry.get(1).unchecked_into::<Uint32Array>().to_vec();
-        let mut chunk = Chunk::from_runs(cells.chunks_exact(2).map(|r| (r[0], r[1])).collect());
-        chunk.climate = std::array::from_fn(|i| (climate[2 * i], climate[2 * i + 1]));
+        let bytes = entry.get(1).unchecked_into::<Uint8Array>().to_vec();
+        let mut chunk = crate::terrain_wire::decode_chunk(&bytes).unwrap();
+        let light = entry.get(2);
         if !light.is_null() {
-            let light = light.unchecked_into::<Uint32Array>().to_vec();
-            let runs: Vec<_> = light.chunks_exact(2).map(|r| (r[0], r[1] as u8)).collect();
-            chunk.light = Some(crate::sections::LightSections::from_runs(&runs));
+            chunk.light = Some(
+                crate::terrain_wire::decode_light(&light.unchecked_into::<Uint8Array>().to_vec())
+                    .unwrap(),
+            );
         }
         world.chunks.insert(key, chunk);
     }

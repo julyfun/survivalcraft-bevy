@@ -94,7 +94,7 @@ impl rules::Terrain for HabitatWorld<'_, '_, '_> {
             && !self
                 .terrain
                 .light_dirty
-                .iter()
+                .keys()
                 .any(|p| (p.x - key[0]).abs() <= 1 && (p.y - key[1]).abs() <= 1)
     }
     fn cell(&self, p: [i32; 3]) -> u32 {

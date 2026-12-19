@@ -138,7 +138,7 @@ fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
     let (_, chunk) = core.local_chunk(key);
     assert_eq!(chunk.climate, expected.climate);
     assert!(chunk.climate.contains(&(15, 0)));
-    assert_eq!(chunk.network_runs(), expected.network_runs());
+    assert!(!chunk.mesh_changes(&expected).columns.contains(&true));
     assert_eq!(chunk.id(0, 80, 0), 18);
     assert_eq!(chunk.id(0, 81, 0), 0);
 }
@@ -186,7 +186,14 @@ fn terrain_modes_persist_and_cannot_be_replaced() {
             .apply_properties(&draft, renamed, None, &cat)
             .unwrap();
         let (mut core, _lease) = library.load(&path, cat.clone()).unwrap();
-        assert_eq!(core.local_chunk(key).1.network_runs(), chunk.network_runs());
+        assert!(
+            !core
+                .local_chunk(key)
+                .1
+                .mesh_changes(&chunk)
+                .columns
+                .contains(&true)
+        );
     }
 }
 

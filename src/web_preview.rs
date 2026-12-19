@@ -31,7 +31,7 @@ pub fn preprocess_render_shader(sources: Option<String>, request: &str) -> Resul
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = sendLocalGamePacket)]
-    fn send_local_game_packet(packet: &str);
+    fn send_local_game_packet(packet: &[u8]);
     #[wasm_bindgen(js_namespace = window, js_name = finishGameMenu)]
     fn finish_game_menu(error: Option<String>);
 }
@@ -198,7 +198,9 @@ pub fn cycle_local() -> Result<(), String> {
         let (runtime, io) = state.as_mut().ok_or("World has not loaded")?;
         runtime.cycle();
         for message in io.receive()? {
-            let packet = serde_json::to_string(&message).map_err(|error| error.to_string())?;
+            let mut packet = Vec::new();
+            sc_world::terrain_wire::write_message(&mut packet, &message)
+                .map_err(|error| error.to_string())?;
             send_local_game_packet(&packet);
         }
         Ok(())

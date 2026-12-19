@@ -386,7 +386,7 @@
     const queueLimit = {bytes: 8 * 1024 * 1024, packets: 512};
     let transportSerial = 0;
     function supersedesSnapshot(previous, packet) {
-        if (!previous?.startsWith('{"Snapshot":') || !packet.startsWith('{"Snapshot":')) return false;
+        if (!previous?.startsWith?.('{"Snapshot":') || !packet.startsWith('{"Snapshot":')) return false;
         try {
             const before = JSON.parse(previous).Snapshot;
             const after = JSON.parse(packet).Snapshot;
@@ -407,7 +407,7 @@
             connection.consume?.(previous.length);
             return;
         }
-        if (typeof packet !== "string" || connection.queued + packet.length > queueLimit.bytes
+        if ((typeof packet !== "string" && !(packet instanceof Uint8Array)) || connection.queued + packet.length > queueLimit.bytes
             || connection.packets.length >= queueLimit.packets) {
             connection.close();
             return;
@@ -591,7 +591,7 @@
             connection.queued -= packet.length;
             connection.consume?.(packet.length);
         }
-        return packet;
+        return typeof packet === "string" ? new TextEncoder().encode(packet) : packet;
     };
     window.gameSocketSend = (id, packet) => transports.get(id)?.send(packet) ?? false;
     window.gameSocketProbe = (id, nonce) => transports.get(id)?.probe(nonce) ?? false;

@@ -129,7 +129,7 @@ fn pump(
             }
         }
         if pending.is_none() {
-            let received = wire.receive::<ServerMessage>()?;
+            let received = wire.receive_server()?;
             if let Some(nonce) = received.iter().rev().find_map(|message| match message {
                 ServerMessage::Pong { nonce } => Some(*nonce),
                 _ => None,

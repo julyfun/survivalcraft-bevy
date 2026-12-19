@@ -97,6 +97,14 @@ impl Wire {
     pub fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
         let mut frame = vec![0; 4];
         serde_json::to_writer(&mut frame, value)?;
+        self.queue_frame(frame)
+    }
+    pub fn send_server(&mut self, m: &sc_world::protocol::ServerMessage) -> io::Result<usize> {
+        let mut frame = vec![0; 4];
+        sc_world::terrain_wire::write_message(&mut frame, m)?;
+        self.queue_frame(frame)
+    }
+    fn queue_frame(&mut self, mut frame: Vec<u8>) -> io::Result<usize> {
         let body_len = frame.len() - 4;
         if body_len > MAX_FRAME {
             return Err(io::Error::other("Network send budget exceeded"));
@@ -177,6 +185,12 @@ impl Wire {
         }
     }
     pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
+        self.receive_with(|body| Ok(serde_json::from_slice(body)?))
+    }
+    pub fn receive_server(&mut self) -> io::Result<Vec<sc_world::protocol::ServerMessage>> {
+        self.receive_with(sc_world::terrain_wire::read_message)
+    }
+    fn receive_with<T>(&mut self, decode: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<Vec<T>> {
         self.flush()?;
         let mut scratch = [0; 16384];
         // Bound work and storage even when a peer sends continuously.
@@ -243,9 +257,9 @@ impl Wire {
                 {
                     return Err(io::Error::other("Invalid compressed frame"));
                 }
-                serde_json::from_slice(&decoded[..decoded_size])?
+                decode(&decoded[..decoded_size])?
             } else {
-                serde_json::from_slice(body)?
+                decode(body)?
             };
             messages.push(message);
             decoded_bytes += decoded_size;
@@ -293,6 +307,53 @@ mod tests {
             assert!(Instant::now() < deadline, "loopback receive timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn binary_terrain_and_json_share_compressed_stream() {
+        use sc_world::{
+            protocol::{ChunkData, ServerMessage::*},
+            terrain::Chunk as TerrainChunk,
+            terrain_wire::*,
+        };
+        let (socket, mut rx) = pair();
+        let mut tx = Wire::new(socket).unwrap();
+        tx.compress_output();
+        rx.allow_compressed_input();
+        let mut chunk = TerrainChunk::empty();
+        chunk.set_value(2, 8000, 3, 7 | (42 << 14));
+        let key = [-2, 7];
+        for m in [
+            Chunk(ChunkData {
+                key,
+                revision: 9,
+                data: encode_chunk(&chunk),
+            }),
+            Saved { tick: 13 },
+            ChunkDelta {
+                key,
+                base_revision: 9,
+                revision: 10,
+                edits: vec![(1, 2)],
+            },
+        ] {
+            tx.send_server(&m).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut messages = Vec::new();
+        while messages.len() < 3 {
+            assert!(Instant::now() < deadline);
+            tx.flush().unwrap();
+            messages.extend(rx.receive_server().unwrap());
+        }
+        let [Chunk(c), Saved { tick: 13 }, ChunkDelta { edits, .. }] = messages.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            decode_chunk(&c.data).unwrap().value(2, 8000, 3),
+            7 | (42 << 14)
+        );
+        assert_eq!(edits, &[(1, 2)]);
     }
 
     #[test]

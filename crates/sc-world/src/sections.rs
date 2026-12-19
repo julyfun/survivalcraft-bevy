@@ -26,34 +26,8 @@ fn split(i: usize) -> (u16, usize) {
     ((i / SECTION_CELLS) as u16, i % SECTION_CELLS)
 }
 
-fn runs<T: Copy + Eq, S>(
-    sections: &BTreeMap<u16, Arc<S>>,
-    empty: T,
-    get: impl Fn(&S, usize) -> T,
-) -> Vec<(u32, T)> {
-    let mut out: Vec<(u32, T)> = Vec::new();
-    let mut append = |len: usize, value| {
-        if len == 0 {
-            return;
-        }
-        if let Some((n, _)) = out.last_mut().filter(|(_, v)| *v == value) {
-            *n += len as u32;
-        } else {
-            out.push((len as u32, value));
-        }
-    };
-    let mut end = 0;
-    for (&sy, section) in sections {
-        let start = sy as usize * SECTION_CELLS;
-        append(start - end, empty);
-        for i in 0..SECTION_CELLS {
-            append(1, get(section, i));
-        }
-        end = start + SECTION_CELLS;
-    }
-    append(CHUNK_CELLS - end, empty);
-    out
-}
+#[path = "terrain_wire.rs"]
+pub mod terrain_wire;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockSection {
@@ -180,7 +154,7 @@ impl BlockSection {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Section {
     blocks: BlockSection,
     variants: HashMap<u16, u32>,
@@ -193,11 +167,57 @@ impl Section {
     }
 }
 
-/// Absent entries in a resident chunk are known air.
+/// Absent entries within known sections are air.
 #[derive(Clone, Debug, Default)]
 pub struct BlockSections(BTreeMap<u16, Arc<Section>>);
 
+pub struct MeshChanges {
+    pub columns: [bool; COLUMN_AREA],
+    pub sections: Vec<i32>,
+}
+impl MeshChanges {
+    pub fn all() -> Self {
+        Self {
+            columns: [true; COLUMN_AREA],
+            sections: Vec::new(),
+        }
+    }
+}
+
+fn changes<T: Eq, V: Copy + Eq>(
+    a: &BTreeMap<u16, Arc<T>>,
+    b: &BTreeMap<u16, Arc<T>>,
+    empty: V,
+    get: impl Fn(&T, usize) -> V,
+) -> MeshChanges {
+    let mut columns = [false; COLUMN_AREA];
+    let mut sections = Vec::new();
+    for &sy in a.keys().chain(b.keys().filter(|sy| !a.contains_key(sy))) {
+        let (left, right) = (a.get(&sy), b.get(&sy));
+        if left == right {
+            continue;
+        }
+        let mut layers = 0u16;
+        for (col, dirty) in columns.iter_mut().enumerate() {
+            for y in 0..16 {
+                let i = col * 16 + y;
+                if left.map_or(empty, |s| get(s, i)) != right.map_or(empty, |s| get(s, i)) {
+                    *dirty = true;
+                    layers |= 1 << y;
+                }
+            }
+        }
+        if layers != 0 {
+            let sy = i32::from(sy);
+            sections.extend(sy - i32::from(layers & 1 != 0)..=sy + i32::from(layers & 0x8000 != 0));
+        }
+    }
+    MeshChanges { columns, sections }
+}
 impl BlockSections {
+    pub fn changes(&self, other: &Self) -> MeshChanges {
+        changes(&self.0, &other.0, 0, Section::value)
+    }
     pub fn matching<'a>(
         &'a self,
         matches: impl Fn(u16) -> bool + 'a,
@@ -283,23 +303,18 @@ impl BlockSections {
         })
     }
 
-    pub fn mark_changes(&self, other: &Self, changed: &mut [bool; COLUMN_AREA]) {
-        for (&sy, s) in &self.0 {
-            let old = other.0.get(&sy);
-            if old.is_some_and(|o| Arc::ptr_eq(s, o)) {
-                continue;
-            }
-            for (col, dirty) in changed.iter_mut().enumerate() {
-                if !*dirty {
-                    *dirty = (col * 16..col * 16 + 16)
-                        .any(|i| s.value(i) != old.map_or(0, |o| o.value(i)));
-                }
-            }
-        }
-    }
-
-    pub fn runs(&self) -> Vec<(u32, u32)> {
-        runs(&self.0, 0, Section::value)
+    pub(crate) fn slice(
+        &self,
+        range: std::ops::Range<u16>,
+        mut keep: impl FnMut(u16) -> bool,
+    ) -> Self {
+        Self(
+            self.0
+                .range(range)
+                .filter(|(sy, _)| keep(**sy))
+                .map(|(&sy, s)| (sy, s.clone()))
+                .collect(),
+        )
     }
 }
 
@@ -361,6 +376,13 @@ pub struct LightSections {
 }
 
 impl LightSections {
+    pub fn changes(&self, other: &Self) -> MeshChanges {
+        if self.sky != other.sky {
+            MeshChanges::all()
+        } else {
+            changes(&self.sections, &other.sections, self.sky, LightSection::get)
+        }
+    }
     pub fn uniform(level: u8) -> Self {
         Self {
             sky: level.min(15),
@@ -369,6 +391,14 @@ impl LightSections {
     }
     pub fn fill(&mut self, level: u8) {
         *self = Self::uniform(level);
+    }
+    pub fn reset(&mut self, level: u8, range: std::ops::Range<i32>) {
+        if self.sky != level || range == (0..sc_core::WORLD_HEIGHT) {
+            *self = Self::uniform(level);
+        } else {
+            self.sections
+                .retain(|&sy, _| !range.contains(&(i32::from(sy) * 16)));
+        }
     }
     pub fn get(&self, x: usize, y: i32, z: usize) -> u8 {
         if !sc_core::is_valid_y(y) {
@@ -404,34 +434,16 @@ impl LightSections {
             true
         });
     }
-    pub fn from_runs(runs: &[(u32, u8)]) -> Self {
-        let mut light = Self::uniform(runs.iter().max_by_key(|&&(n, _)| n).map_or(0, |&(_, v)| v));
-        let mut start = 0;
-        for &(n, v) in runs {
-            let end = start + n as usize;
-            if v != light.sky {
-                for i in start..end {
-                    light.set_index(i, v);
-                }
-            }
-            start = end;
-        }
-        light.compact();
-        light
-    }
-    pub fn to_runs(&self) -> Vec<(u32, u8)> {
-        runs(&self.sections, self.sky, LightSection::get)
-    }
-    pub fn column_eq(&self, other: &Self, col: usize) -> bool {
-        self.sky == other.sky
-            && self
+    pub fn slice(&self, range: std::ops::Range<u16>, hidden: &[u16]) -> Self {
+        Self {
+            sky: self.sky,
+            sections: self
                 .sections
-                .keys()
-                .chain(other.sections.keys())
-                .all(|&sy| {
-                    let base = sy as usize * SECTION_CELLS + col * 16;
-                    (base..base + 16).all(|i| self.get_index(i) == other.get_index(i))
-                })
+                .range(range)
+                .filter(|(sy, _)| !hidden.contains(sy))
+                .map(|(&sy, s)| (sy, s.clone()))
+                .collect(),
+        }
     }
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -505,15 +517,5 @@ mod tests {
         assert_eq!(copy.value(a), 3 | (7 << 14));
         blocks.set_value(b, 0);
         assert!(blocks.0.is_empty());
-    }
-
-    #[test]
-    fn light_sections_roundtrip_runs_and_nibbles() {
-        let runs = vec![(100, 0), (50, 12), (CHUNK_CELLS as u32 - 150, 15)];
-        let light = LightSections::from_runs(&runs);
-        assert_eq!(light.to_runs(), runs);
-        assert_eq!(light.get_index(0), 0);
-        assert_eq!(light.get_index(100), 12);
-        assert_eq!(light.get_index(150), 15);
     }
 }

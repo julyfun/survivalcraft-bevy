@@ -319,7 +319,7 @@ fn ecs_population_waits_for_the_current_sky_and_neighbor_terrain_lighting_epoch(
                 app.world_mut()
                     .resource_mut::<Terrain>()
                     .light_dirty
-                    .insert(IVec2::new(1, 1));
+                    .insert(IVec2::new(1, 1), 0..sc_core::WORLD_HEIGHT);
             }
         }
         let random = app
