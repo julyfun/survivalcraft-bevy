@@ -191,8 +191,6 @@ pub enum Toggle {
     Controls,
     Performance,
     Vsync,
-    #[cfg(target_os = "android")]
-    SceneResolution,
     Language,
     Sound,
     Fullscreen,
@@ -247,8 +245,6 @@ impl Label {
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
-            #[cfg(target_os = "android")]
-            Self::Button(Toggle::SceneResolution) => "ui-setting-scene-resolution",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
             Self::Button(Toggle::Back | Toggle::Section(_)) => unreachable!(),
@@ -381,8 +377,6 @@ fn setup(
                                         Setting::DarkAreaBrightness,
                                         (options.dark_area_brightness() * 10.).round(),
                                     );
-                                    #[cfg(target_os = "android")]
-                                    setting_button(p, Toggle::SceneResolution);
                                     if DESKTOP_FULLSCREEN {
                                         setting_button(p, Toggle::Vsync);
                                     }
@@ -441,14 +435,6 @@ fn toggle(
             failures.record(SaveTarget::Performance, save_performance(options.performance));
         }
         Toggle::Vsync => options.vsync = !options.vsync,
-        #[cfg(target_os = "android")]
-        Toggle::SceneResolution => {
-            options.scene_resolution = Some(if options.scene_resolution() == 100 {
-                80
-            } else {
-                100
-            });
-        }
         Toggle::Controls => {
             options.controls = match options.controls {
                 Controls::Mouse => Controls::Touch,
@@ -793,11 +779,6 @@ fn draw(
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
-                #[cfg(target_os = "android")]
-                Toggle::SceneResolution => {
-                    args.set("value", options.scene_resolution() as i32);
-                    "ui-setting-percent"
-                }
                 Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {
                     if fullscreen_state(window.as_deref().copied()) == Some(true) {

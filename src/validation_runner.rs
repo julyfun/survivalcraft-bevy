@@ -2643,8 +2643,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         audits_enabled,
         sc_client::chat::ChatLog::with_storage(config_root.join("chat")),
     )?;
-    #[cfg(all(target_os = "android", not(feature = "android-profile")))]
-    android_scene_scale::install(&mut app, None);
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     profile.install(&mut app);
     #[cfg(not(all(target_os = "android", feature = "android-profile")))]

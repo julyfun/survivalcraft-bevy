@@ -79,7 +79,6 @@ ui-setting-performance = 性能显示 [ P ]：
 ui-setting-vsync = 垂直同步：
 ui-setting-view-distance = 视距：
 ui-setting-dark-area-brightness = 暗处亮度：
-ui-setting-scene-resolution = 3D 分辨率：
 ui-setting-distance-value = { $meters } 米
 ui-setting-view-distance-limited = { $meters } 米（服务器上限 { $limit } 米）
 ui-setting-number = { $value }

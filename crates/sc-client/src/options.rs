@@ -65,9 +65,6 @@ pub struct Options {
     pub keybindings: Keybindings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
-    #[cfg(target_os = "android")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scene_resolution: Option<u32>,
     #[serde(skip)]
     pub view_distance: ViewDistance,
     #[serde(skip)]
@@ -87,8 +84,6 @@ impl Default for Options {
             controls: Controls::default(),
             keybindings: Keybindings::default(),
             ui_scale: None,
-            #[cfg(target_os = "android")]
-            scene_resolution: None,
             view_distance: ViewDistance::default(),
             view_distance_path: None,
             path: None,
@@ -148,17 +143,6 @@ impl Options {
             .unwrap_or_else(|| {
                 let mobile = cfg!(any(target_os = "android", target_os = "ios"));
                 if mobile { 1. } else { 0.7 }
-            })
-    }
-
-    #[cfg(target_os = "android")]
-    pub fn scene_resolution(&self) -> u32 {
-        self.scene_resolution
-            .filter(|&percent| matches!(percent, 80 | 100))
-            .unwrap_or(if self.view_distance.mesh_radius() >= 8 {
-                80
-            } else {
-                100
             })
     }
 

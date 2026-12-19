@@ -23,7 +23,6 @@ pub(crate) struct Settings {
     diagnostics: bool,
     sampled_diagnostics: bool,
     msaa: Msaa,
-    scene_scale: Option<u32>,
 }
 
 impl Settings {
@@ -64,14 +63,11 @@ impl Settings {
             _ => Msaa::Sample4,
         };
         let mut sampled_diagnostics = false;
-        let mut scene_scale = Some(100);
         for flag in fields {
-            match flag {
-                "sampled-diagnostics" => sampled_diagnostics = true,
-                "scene-80" => scene_scale = Some(80),
-                "scene-90" => scene_scale = Some(90),
-                "scene-auto" => scene_scale = None,
-                _ => terrain::apply(flag),
+            if flag == "sampled-diagnostics" {
+                sampled_diagnostics = true;
+            } else {
+                terrain::apply(flag);
             }
         }
         Ok(Self {
@@ -81,12 +77,10 @@ impl Settings {
             diagnostics,
             sampled_diagnostics,
             msaa,
-            scene_scale,
         })
     }
 
     pub(crate) fn install(&self, app: &mut App) {
-        crate::android_scene_scale::install(app, self.scene_scale);
         let msaa = self.msaa;
         app.add_systems(
             PostStartup,

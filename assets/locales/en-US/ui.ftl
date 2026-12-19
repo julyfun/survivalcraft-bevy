@@ -79,7 +79,6 @@ ui-setting-performance = Performance overlay [ P ]:
 ui-setting-vsync = VSync:
 ui-setting-view-distance = View distance:
 ui-setting-dark-area-brightness = Dark areas brightness:
-ui-setting-scene-resolution = 3D resolution:
 ui-setting-distance-value = { $meters } m
 ui-setting-view-distance-limited = { $meters } m (server limit { $limit } m)
 ui-setting-number = { $value }

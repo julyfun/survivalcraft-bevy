@@ -71,8 +71,6 @@ mod validation_runner;
 use validation_runner::run_game;
 #[cfg(all(target_os = "android", feature = "android-profile"))]
 mod android_profile;
-#[cfg(all(target_os = "android", feature = "client"))]
-mod android_scene_scale;
 #[cfg(feature = "client")]
 mod world_session;
 
@@ -489,8 +487,6 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         false,
         sc_client::chat::ChatLog::with_storage(config_root.join("chat")),
     )?;
-    #[cfg(all(target_os = "android", not(feature = "android-profile")))]
-    android_scene_scale::install(&mut app, None);
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     profile.install(&mut app);
     #[cfg(not(all(target_os = "android", feature = "android-profile")))]

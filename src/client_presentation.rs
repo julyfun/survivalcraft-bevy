@@ -87,27 +87,20 @@ fn sync_world_camera(
     game: Res<Session>,
     mut view: ResMut<InitialView>,
     mut clear: ResMut<ClearColor>,
-    players: Query<(Entity, &bevy::camera::RenderTarget), With<Player>>,
+    players: Query<Entity, With<Player>>,
     suns: Query<Entity, With<Sun>>,
     mut ui_cameras: Query<&mut Camera, With<UiCamera>>,
 ) {
     if game.started {
-        let mut targets_window = true;
-        if let Some((_, target)) = players.iter().next() {
-            targets_window = matches!(target, bevy::camera::RenderTarget::Window(_));
-        } else {
+        if players.is_empty() {
             let body = view.1.take().unwrap_or_default();
             spawn_world_camera(&mut commands, view.0, body);
         }
         for mut camera in &mut ui_cameras {
-            camera.clear_color = if targets_window {
-                ClearColorConfig::None
-            } else {
-                ClearColorConfig::Default
-            };
+            camera.clear_color = ClearColorConfig::None;
         }
     } else {
-        for (entity, _) in &players {
+        for entity in &players {
             commands.entity(entity).despawn();
         }
         for entity in &suns {

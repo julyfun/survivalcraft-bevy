@@ -37,17 +37,13 @@ VARIANTS = {
     "fifo2-aa1-skip": (2, "fifo", "diagnostics", "skip", 1),
     "fifo2-aa1-fast": (2, "fifo", "plain", "skip", 1),
     "fifo2-aa1-square-terrain": (2, "fifo", "plain", "skip", 1, "square-terrain"),
-    "fifo2-aa1-scene80": (2, "fifo", "plain", "skip", 1, "scene-80"),
-    "fifo2-aa1-scene90": (2, "fifo", "plain", "skip", 1, "scene-90"),
-    "fifo2-aa1-android-default": (
-        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "scene-auto",
-    ),
+    "fifo2-aa1-android-default": (2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics"),
     "fifo2-aa1-android-pbr-terrain": (
-        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "scene-auto",
+        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics",
         "pbr-terrain-shader", "uncached-corner-light",
     ),
     "fifo2-aa1-android-uncached-light": (
-        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "scene-auto", "uncached-corner-light",
+        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "uncached-corner-light",
     ),
     "fifo2-aa1-android-reference": (
         2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "square-terrain",
@@ -513,20 +509,12 @@ def run_variants(device, args, digest):
             expected.append("worker present: true")
         if "old-terrain" in options or "new-terrain" in options:
             expected.append(f"buried mesh culling: {str('new-terrain' in options).lower()}")
-        if "square-terrain" in options:
-            expected.append("radial terrain: false")
-        if "scene-auto" in options:
-            expected.append("radial terrain: true")
-        if "scene-auto" in options or "pbr-terrain-shader" in options:
+        if variant.startswith("fifo2-aa1-android-"):
+            expected.append(f"radial terrain: {str('square-terrain' not in options).lower()}")
             expected.append(f"unlit terrain shader: {str('pbr-terrain-shader' not in options).lower()}")
             expected.append(f"cache corner light: {str('uncached-corner-light' not in options).lower()}")
-        scene_scale = next((scale for scale in (80, 90) if f"scene-{scale}" in options), None)
-        if "scene-auto" in options and args.view_distance == 128:
-            scene_scale = 80
-        if scene_scale and not any(
-            line.startswith(f"scene scale: {scene_scale}%") for line in result["renderer"]
-        ):
-            raise RuntimeError(f"The test APK did not report {scene_scale}% scene resolution")
+        elif "square-terrain" in options:
+            expected.append("radial terrain: false")
         if diagnostic_comparison:
             expected.append(f"sampled GPU diagnostics: {str('sampled-diagnostics' in options).lower()}")
         legacy_diagnostics = "full-diag" in options or "sparse-diag" in options
