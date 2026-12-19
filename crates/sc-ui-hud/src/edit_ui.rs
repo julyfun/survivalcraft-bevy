@@ -12,9 +12,11 @@ use bevy::{
 use sc_client::{Session, client::Client, keybindings, options::Options};
 use sc_core::piston;
 use sc_i18n::i18n::I18n;
-use sc_world::electric_parameter::Kind;
-use sc_world::electric_parameter::Parameter;
-use sc_world::protocol::{EditTarget, Intent};
+use sc_world::{
+    electric_parameter::{Kind, Parameter},
+    inventory::Slot,
+    protocol::{EditTarget, Intent},
+};
 
 pub struct EditUiPlugin;
 impl Plugin for EditUiPlugin {
@@ -271,7 +273,11 @@ enum Editor {
     Weapon,
 }
 
-fn held(slot: usize, expected: sc_world::inventory::Slot) -> Option<Editor> {
+pub(crate) fn can_edit_item(index: usize, item: Slot) -> bool {
+    held(index, item).is_some()
+}
+
+fn held(slot: usize, expected: Slot) -> Option<Editor> {
     if expected.count == 0 {
         return None;
     }
@@ -638,7 +644,6 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_world::inventory::Slot;
 
     #[test]
     fn piston_dialog_opens_with_clothing_loaded() {

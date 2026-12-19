@@ -26,6 +26,8 @@ pub struct Cell(pub usize);
 #[derive(Component)]
 pub struct CellImage(pub usize);
 #[derive(Component)]
+pub struct EditOverlay(usize);
+#[derive(Component)]
 pub struct CellText(pub usize);
 #[derive(Component)]
 pub struct HealthBar(pub usize);
@@ -441,6 +443,7 @@ pub fn crafting_labels(
 }
 
 pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
+    let scale = size / 72.;
     p.spawn((
         Cell(i),
         Node {
@@ -481,11 +484,11 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         p.spawn((
             SplitLabel(i),
             sc_i18n::i18n::Localized("ui-inventory-split"),
-            crate::ui::text("Split", 12. * size / 72.),
+            crate::ui::text("Split", 12. * scale),
             TextColor(Color::srgb_u8(255, 64, 0)),
             Pickable::IGNORE,
             Visibility::Hidden,
-            placed(2. * size / 72., 0.),
+            placed(2. * scale, 0.),
         ));
         p.spawn((
             CellImage(i),
@@ -498,14 +501,38 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
             },
         ));
         p.spawn((
+            EditOverlay(i),
+            Pickable::IGNORE,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(3. * scale),
+                top: Val::Px(3. * scale),
+                width: Val::Px(12. * scale),
+                height: Val::Px(14. * scale),
+                ..default()
+            },
+        ))
+        .queue(|mut entity: EntityWorldMut| {
+            if let Some(assets) = entity.world().get_resource::<AssetServer>() {
+                let image = assets.load("imported/Atlases/AtlasTexture.png");
+                entity.insert(ImageNode {
+                    image,
+                    rect: Some(Rect::new(425., 227., 437., 241.)),
+                    color: Color::srgb_u8(160, 160, 160),
+                    ..default()
+                });
+            }
+        });
+        p.spawn((
             CellText(i),
-            crate::ui::text("", 24. * size / 72.),
+            crate::ui::text("", 24. * scale),
             TextColor(Color::WHITE),
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(6. * size / 72.),
-                bottom: Val::Px(2. * size / 72.),
+                right: Val::Px(6. * scale),
+                bottom: Val::Px(2. * scale),
                 ..default()
             },
         ));
@@ -946,6 +973,7 @@ pub fn display(
     panels: crate::ui::panel_motion::ActivePanel,
     mut cells: Query<(Entity, &Cell, &mut BorderColor, &mut Node), Without<HealthBar>>,
     mut images: Query<(Entity, &CellImage, &mut ImageNode)>,
+    mut overlays: Query<(Entity, &EditOverlay, &mut Visibility)>,
     mut counts: Query<(Entity, &CellText, &mut Text)>,
     mut bars: Query<(Entity, &HealthBar, &mut Node, &mut crate::value_bar_ui::Bar), Without<Cell>>,
 ) {
@@ -955,6 +983,7 @@ pub fn display(
         gesture,
         catalog,
     } = view;
+    let slot = |index| visible_slot(&game, &gesture, index);
     // A fading panel keeps the contents it displayed before the switch.
     for (_, cell, mut border, mut node) in cells.iter_mut().filter(|row| panels.contains(row.0)) {
         node.reborrow()
@@ -971,10 +1000,17 @@ pub fn display(
         border.set_if_neq(BorderColor::all(Color::NONE));
     }
     for (_, cell, image) in images.iter_mut().filter(|row| panels.contains(row.0)) {
-        slot_icon(image, visible_slot(&game, &gesture, cell.0), &icons, &catalog);
+        slot_icon(image, slot(cell.0), &icons, &catalog);
+    }
+    for (_, cell, mut visibility) in overlays.iter_mut().filter(|row| panels.contains(row.0)) {
+        visibility.set_if_neq(if crate::edit_ui::can_edit_item(cell.0, slot(cell.0)) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
     for (_, cell, mut text) in counts.iter_mut().filter(|row| panels.contains(row.0)) {
-        let n = visible_slot(&game, &gesture, cell.0).count;
+        let n = slot(cell.0).count;
         let next =
             if n > 1 && !(game.inventory.creative && (cell.0 < 26 || game.creative_inventory())) {
                 n.to_string()
@@ -984,7 +1020,7 @@ pub fn display(
         sc_i18n::native_fonts::set_text(&mut text, &next);
     }
     for (_, cell, mut node, mut bar) in bars.iter_mut().filter(|row| panels.contains(row.0)) {
-        let s = visible_slot(&game, &gesture, cell.0);
+        let s = slot(cell.0);
         let p = sc_world::item_damage::properties(s.value);
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
