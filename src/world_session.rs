@@ -102,7 +102,6 @@ pub fn clear(world: &mut World) {
     reset::<sc_render::metabolism_view::Presentation>(world);
     reset::<sc_render::hit_value_view::Presentation>(world);
     reset::<sc_render::health_view::DeathCamera>(world);
-    reset::<sc_ui_hud::messages_ui::Queue>(world);
     reset::<sc_client::bridge::ChatInputState>(world);
     let text_hooks = world.get_resource::<sc_client::bridge::PlatformTextHooks>().copied();
     if let Some(mut composer) = world.get_resource_mut::<sc_ui_hud::messages_ui::ChatComposer>() {

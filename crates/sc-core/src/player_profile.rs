@@ -48,8 +48,16 @@ pub fn skin_name(skin: &str, female: bool) -> &'static str {
         .map_or_else(|| default_name(female), |entry| entry.name)
 }
 
+pub fn skin_texture_by_id(id: &str) -> String {
+    let valid = SKINS
+        .iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(id))
+        .map_or("HumanMale1", |entry| entry.id);
+    format!("Textures/Creatures/{valid}.png")
+}
+
 pub fn texture_path(skin: &str, female: bool) -> String {
-    format!("Textures/Creatures/{}.png", normalize_skin(skin, female))
+    skin_texture_by_id(normalize_skin(skin, female))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

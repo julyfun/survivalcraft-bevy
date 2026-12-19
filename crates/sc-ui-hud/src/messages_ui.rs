@@ -10,17 +10,16 @@ use bevy::{
 use sc_client::{
     Page, Session,
     bridge::{ChatInputState, PlatformTextHooks, PlatformTextResult},
-    chat::ChatLog,
+    chat::{ChatKind, ChatLog},
     client::Client,
     options::Options,
 };
 use sc_i18n::i18n::I18n;
 use sc_world::{
-    chat::{format_message, parse_composer},
+    chat::parse_composer,
     protocol::{ChatScope, Intent},
 };
 use serde::{Deserialize, Serialize};
-pub use sc_client::bridge::{IncomingMessages as Incoming, Message, MessageQueue as Queue};
 
 #[derive(Component)]
 pub struct Panel;
@@ -246,7 +245,12 @@ pub fn setup(mut commands: Commands) {
                             UiRect::axes(Val::Px(6.), Val::Px(4.)),
                             |_| {},
                         );
-                        box_node.commands().entity(scroll).insert((ChatScroll, ScrollArea));
+                        box_node
+                            .commands()
+                            .entity(scroll)
+                            .insert((ChatScroll, ScrollArea))
+                            .entry::<Node>()
+                            .and_modify(|mut n| n.justify_content = JustifyContent::FlexEndSafe);
                     });
                 drawer.spawn((
                     ChatError,
@@ -534,11 +538,11 @@ type ErrorLabels<'w, 's> = Query<
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     game: Res<Session>,
     time: Res<Time<Real>>,
     locale: Option<Res<I18n>>,
-    mut queue: ResMut<Queue>,
-    chat_log: Option<Res<ChatLog>>,
+    mut chat_log: Option<ResMut<ChatLog>>,
     mut composer: ResMut<ChatComposer>,
     mut panel: Single<&mut Visibility, With<Panel>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor, &mut TextShadow, &mut Node)>,
@@ -548,7 +552,11 @@ pub fn update(
     mut scroll: Query<(Entity, &ComputedNode, &mut ScrollPosition, Option<&Children>), With<ChatScroll>>,
     row_nodes: Query<&ComputedNode, Without<ChatScroll>>,
 ) {
-    queue.update(time.elapsed_secs_f64());
+    let now = time.elapsed_secs_f64();
+    if let Some(log) = chat_log.as_deref_mut() {
+        log.update_toasts(now);
+        log.tick_flush(now);
+    }
     let show_panel = game.started
         && (matches!(game.page, Page::Home | Page::Pause) || game.page.inventory_open());
     **panel = if show_panel {
@@ -569,10 +577,13 @@ pub fn update(
     }
     for (line, mut text, mut color, mut shadow, mut node) in &mut lines {
         if !expanded
-            && let Some(m) = queue.messages.get(line.0)
+            && let Some(log) = chat_log.as_deref()
+            && let Some(toast) = log.toasts.get(line.0)
+            && let Some(entry) = log.entry(toast.id)
         {
-            sc_i18n::native_fonts::set_text(&mut text, &m.text);
-            let alpha = f32::from(m.shade) / 255.;
+            let label = entry.display_text();
+            sc_i18n::native_fonts::set_text(&mut text, &label);
+            let alpha = f32::from(toast.shade) / 255.;
             color.set_if_neq(TextColor(Color::WHITE.with_alpha(alpha)));
             shadow
                 .reborrow()
@@ -618,22 +629,55 @@ pub fn update(
                 0
             });
             let spawn_entry = |p: &mut ChildSpawnerCommands, entry: &sc_client::chat::ChatEntry| {
-                let color = if matches!(entry.scope, ChatScope::Whisper { .. }) {
-                    Color::srgb_u8(205, 180, 255)
-                } else {
-                    Color::WHITE
-                };
-                p.spawn((
-                    Text::new(format_message(&entry.sender_name, &entry.scope, &entry.text)),
-                    TextFont::from_font_size(18.),
-                    TextColor(color),
-                    Node {
-                        flex_shrink: 0.,
-                        max_width: Val::Percent(100.),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ));
+                match &entry.kind {
+                    ChatKind::System => {
+                        p.spawn((
+                            Text::new(entry.text.as_str()),
+                            TextFont::from_font_size(18.),
+                            TextColor(Color::srgb_u8(230, 224, 180)),
+                            Node {
+                                flex_shrink: 0.,
+                                max_width: Val::Percent(100.),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                    }
+                    ChatKind::Chat { skin, scope, .. } => {
+                        let color = if matches!(scope, ChatScope::Whisper { .. }) {
+                            Color::srgb_u8(205, 180, 255)
+                        } else {
+                            Color::WHITE
+                        };
+                        p.spawn((
+                            Node {
+                                width: Val::Percent(100.),
+                                flex_shrink: 0.,
+                                column_gap: Val::Px(6.),
+                                align_items: AlignItems::FlexStart,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|row| {
+                            row.spawn((
+                                frontend::avatar_head(&assets, skin, 20.),
+                                Pickable::IGNORE,
+                            ));
+                            row.spawn((
+                                Text::new(entry.display_text().into_owned()),
+                                TextFont::from_font_size(18.),
+                                TextColor(color),
+                                Node {
+                                    flex_grow: 1.,
+                                    min_width: Val::Px(0.),
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ));
+                        });
+                    }
+                }
             };
             if rebuild {
                 commands
@@ -686,7 +730,7 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 pub fn verify() -> Result<Report, String> {
-    use sc_client::bridge::MessageStyle;
+    use sc_client::chat::MessageStyle;
 
     #[derive(Deserialize)]
     struct Reference {
@@ -709,28 +753,13 @@ pub fn verify() -> Result<Report, String> {
         time: f64,
         messages: Vec<ExpectedMessage>,
     }
-    #[derive(Deserialize)]
+    #[derive(Debug, Deserialize, PartialEq)]
     struct ExpectedMessage {
         text: String,
         blinking: bool,
         start: f64,
         duration: f32,
         shade: u8,
-    }
-    impl From<ExpectedMessage> for Message {
-        fn from(expected: ExpectedMessage) -> Self {
-            Self {
-                text: expected.text,
-                style: if expected.blinking {
-                    MessageStyle::Blinking
-                } else {
-                    MessageStyle::Transient
-                },
-                start: expected.start,
-                duration: expected.duration,
-                shade: expected.shade,
-            }
-        }
     }
     let reference: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         sc_core::test_fixtures::include_fixture_bytes!("messages24/reference.json.gz"),
@@ -739,19 +768,32 @@ pub fn verify() -> Result<Report, String> {
     let mut report = Report::default();
     for c in reference.cases {
         report.cases += 1;
-        let mut queue = Queue::default();
+        let mut log = ChatLog::default();
         let mut ops = c.ops.into_iter().peekable();
         for f in c.frames {
             while let Some(op) = ops.next_if(|o| o.at <= f.time) {
-                queue.display(f.time, op.text, op.blink);
+                log.push_system(f.time, op.text, op.blink);
             }
-            queue.update(f.time);
+            log.update_toasts(f.time);
             report.frames += 1;
-            let expected: Vec<_> = f.messages.into_iter().map(Message::from).collect();
-            if queue.messages != expected && report.differences.len() < 6 {
+            let actual: Vec<_> = log
+                .toasts
+                .iter()
+                .filter_map(|t| {
+                    let entry = log.entry(t.id)?;
+                    Some(ExpectedMessage {
+                        text: entry.display_text().into_owned(),
+                        blinking: t.style == MessageStyle::Blinking,
+                        start: t.start,
+                        duration: t.duration,
+                        shade: t.shade,
+                    })
+                })
+                .collect();
+            if actual != f.messages && report.differences.len() < 6 {
                 report.differences.push(format!(
                     "message HUD {} {}: {:?} != {:?}",
-                    c.name, f.time, queue.messages, expected
+                    c.name, f.time, actual, f.messages
                 ));
             }
         }

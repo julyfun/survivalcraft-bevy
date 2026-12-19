@@ -297,7 +297,6 @@ pub(super) fn install(
         .init_resource::<thermometer_view::Presentation>()
         .init_resource::<weather_view::Presentation>()
         .init_resource::<weather_splash_view::Presentation>()
-        .init_resource::<messages_ui::Queue>()
         .init_resource::<messages_ui::ChatComposer>()
         .init_resource::<bridge::ChatInputState>()
         .init_resource::<water_view_ui::Presentation>()

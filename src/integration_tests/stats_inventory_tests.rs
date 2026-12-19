@@ -182,7 +182,6 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                     .insert_resource(sc_ui_hud::vital_stats_ui::DialogState::default())
                     .insert_resource(UiScale(scale))
                     .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
-                    .insert_resource(sc_ui_hud::messages_ui::Queue::default())
                     .insert_resource(ButtonInput::<KeyCode>::default())
                     .insert_resource(ButtonInput::<MouseButton>::default())
                     .insert_resource(AccumulatedMouseMotion::default())

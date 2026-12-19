@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 72;
+pub const VERSION: u32 = 73;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -621,6 +621,7 @@ pub enum ServerMessage {
     Chat {
         sender: PlayerId,
         sender_name: String,
+        skin: String,
         scope: ChatScope,
         text: String,
     },

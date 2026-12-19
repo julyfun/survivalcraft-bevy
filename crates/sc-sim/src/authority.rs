@@ -1047,17 +1047,17 @@ impl Core {
             .into());
         }
         let text = sc_world::chat::validate_text(&raw_text)?;
-        let sender_name = self
-            .player(id)
-            .ok_or("Unknown player")?
-            .view
-            .name
-            .clone();
+        let player = self.player(id).ok_or("Unknown player")?;
+        let sender_name = player.view.name.clone();
+        let skin =
+            sc_core::player_profile::normalize_skin(player.view.skin, player.view.female)
+                .to_owned();
         match target {
             None => {
                 let event = ServerMessage::Chat {
                     sender: id,
                     sender_name,
+                    skin,
                     scope: ChatScope::Global,
                     text,
                 };
@@ -1094,6 +1094,7 @@ impl Core {
                 let event = ServerMessage::Chat {
                     sender: id,
                     sender_name,
+                    skin,
                     scope: ChatScope::Whisper { to, to_name },
                     text,
                 };

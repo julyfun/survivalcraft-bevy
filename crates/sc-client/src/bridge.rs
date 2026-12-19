@@ -1,6 +1,5 @@
 //! Shared client bridge types, events, and pure notice formatters that keep
 //! `sc-client`, `sc-render`, `sc-ui-hud`, and `sc-ui-menu` strictly acyclic.
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fluent_bundle::FluentArgs;
 use sc_i18n::i18n::I18n;
@@ -259,99 +258,6 @@ pub struct WorldMenuActionEvent(pub WorldMenuRequest);
 
 #[derive(Resource, Default)]
 pub struct PendingWorldMenuRequest(pub Option<WorldMenuRequest>);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MessageStyle {
-    Transient,
-    Blinking,
-    Chat,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    pub text: String,
-    pub style: MessageStyle,
-    pub start: f64,
-    pub duration: f32,
-    pub shade: u8,
-}
-
-#[derive(Resource, Default)]
-pub struct MessageQueue {
-    pub messages: Vec<Message>,
-}
-
-impl MessageQueue {
-    pub fn display(&mut self, time: f64, text: String, blinking: bool) {
-        let style = if blinking {
-            MessageStyle::Blinking
-        } else {
-            MessageStyle::Transient
-        };
-        self.push(time, text, style);
-    }
-
-    pub fn display_chat(&mut self, time: f64, text: String) {
-        self.push(time, text, MessageStyle::Chat);
-    }
-
-    fn push(&mut self, time: f64, text: String, style: MessageStyle) {
-        if text.is_empty() {
-            return;
-        }
-        let duration = match style {
-            MessageStyle::Blinking | MessageStyle::Chat => 6.,
-            MessageStyle::Transient => {
-                4. + (text.chars().filter(|c| *c == '\n').count() as f32).min(4.)
-            }
-        };
-        self.messages.push(Message {
-            text,
-            style,
-            start: time,
-            duration,
-            shade: 255,
-        });
-        self.prune(time);
-    }
-
-    pub fn prune(&mut self, time: f64) {
-        for i in (0..self.messages.len()).rev() {
-            let m = &self.messages[i];
-            let newer = self.messages.len() - i - 1;
-            if time >= m.start + f64::from(m.duration)
-                || newer >= 3
-                || (newer > 0 && m.style == MessageStyle::Transient)
-            {
-                self.messages.remove(i);
-            }
-        }
-    }
-
-    pub fn update(&mut self, time: f64) {
-        for m in &mut self.messages {
-            let remain = (m.start + f64::from(m.duration) - time) as f32;
-            let elapsed = (time - m.start) as f32;
-            let mut factor = match m.style {
-                MessageStyle::Blinking | MessageStyle::Chat => remain.clamp(0., 1.),
-                MessageStyle::Transient => (3. * elapsed).min(remain).clamp(0., 1.),
-            };
-            if m.style == MessageStyle::Blinking && time - m.start < 0.417 {
-                let angle = std::f32::consts::PI * 12. * elapsed;
-                let cosine = f64::from(angle).cos() as f32;
-                factor *= 0.25 + (1. - 0.25) * (0.5 * (1. - cosine));
-            }
-            m.shade = (255. * factor).clamp(0., 255.) as u8;
-        }
-        self.prune(time);
-    }
-}
-
-#[derive(SystemParam)]
-pub struct IncomingMessages<'w> {
-    pub time: Res<'w, Time<Real>>,
-    pub queue: ResMut<'w, MessageQueue>,
-}
 
 #[derive(Resource, Default)]
 pub struct ChatInputState {

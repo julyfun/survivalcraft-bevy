@@ -106,8 +106,8 @@ pub fn truncate_bubble(text: &str) -> String {
 
 pub fn format_message(sender_name: &str, scope: &ChatScope, text: &str) -> String {
     match scope {
-        ChatScope::Global => format!("[{sender_name}] {text}"),
-        ChatScope::Whisper { to_name, .. } => format!("[{sender_name} → {to_name}] {text}"),
+        ChatScope::Global => format!("{sender_name}: {text}"),
+        ChatScope::Whisper { to_name, .. } => format!("{sender_name} → {to_name}: {text}"),
     }
 }
 

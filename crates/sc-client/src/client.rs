@@ -1247,7 +1247,7 @@ pub fn receive(
     mut camera: Single<(&mut Transform, &mut Player)>,
     mut commands: Commands,
     assets: Res<AssetServer>,
-    mut notices: crate::bridge::IncomingMessages,
+    time: Res<Time<Real>>,
     locale: Res<sc_i18n::i18n::I18n>,
     mut dirty_landscape: Option<ResMut<crate::bridge::DirtyLandscape>>,
     mut pending_reenter: Option<ResMut<crate::bridge::PendingReenter>>,
@@ -1331,7 +1331,7 @@ pub fn receive(
         messages = partition_tcp_messages(messages, &mut client.deferred_terrain);
     }
     coalesce_snapshots(&mut messages, client.id);
-    let mut sound_random = sc_core::noise::Random::new(notices.time.elapsed().as_nanos() as u32);
+    let mut sound_random = sc_core::noise::Random::new(time.elapsed().as_nanos() as u32);
     let mut messages = messages.into_iter();
     let mut applied_terrain = false;
     loop {
@@ -1771,7 +1771,9 @@ pub fn receive(
                 {
                     let text = crate::bridge::edit_rejection(&reason, &locale)
                         .unwrap_or_else(|| locale.text("ui-operation-failed"));
-                    notices.queue.display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                    if let Some(chat_log) = chat_log.as_deref_mut() {
+                        chat_log.push_system(time.elapsed_secs_f64(), text.clone(), true);
+                    }
                     game.notice = text;
                 }
             }
@@ -1801,9 +1803,9 @@ pub fn receive(
                 .blast_effects
                 .extend(events.into_iter().map(sc_world::blast::Effect::Debris)),
             ServerMessage::Notification(text) => {
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), true);
+                }
                 game.notice = text;
                 if game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
@@ -1812,21 +1814,18 @@ pub fn receive(
             ServerMessage::Chat {
                 sender,
                 sender_name,
+                skin,
                 scope,
                 text,
             } => {
-                let now = notices.time.elapsed_secs_f64();
-                let formatted = sc_world::chat::format_message(&sender_name, &scope, &text);
-                notices.queue.display_chat(now, formatted);
                 if let Some(chat_log) = chat_log.as_deref_mut() {
-                    chat_log.push(
-                        now,
-                        crate::chat::ChatEntry {
-                            sender,
-                            sender_name,
-                            scope,
-                            text,
-                        },
+                    chat_log.push_chat(
+                        time.elapsed_secs_f64(),
+                        sender,
+                        sender_name,
+                        skin,
+                        scope,
+                        text,
                     );
                 }
             }
@@ -1836,9 +1835,9 @@ pub fn receive(
                 blinking,
             } => {
                 let text = sc_i18n::i18n::vital_notice(&locale, text);
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), blinking);
+                }
                 game.notice = text;
                 if notify && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
@@ -1850,9 +1849,9 @@ pub fn receive(
                 notify,
             } => {
                 let text = crate::bridge::sleep_notice(reason, &locale);
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), blinking);
+                }
                 game.notice = text;
                 if notify && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
@@ -1860,30 +1859,30 @@ pub fn receive(
             }
             ServerMessage::TimeNotice(period) => {
                 let text = crate::bridge::time_notice(period, &locale);
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), false);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), false);
+                }
                 game.notice = text;
             }
             ServerMessage::CreatureNotice(sc_world::eggs::Notice::TooManyCreatures) => {
                 let text = locale.text("ui-too-many-creatures");
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), true);
+                }
                 game.notice = text;
             }
             ServerMessage::WeaponNotice(reason) => {
                 let text = crate::bridge::weapon_notice(reason, &locale);
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), true);
+                }
                 game.notice = text;
             }
             ServerMessage::PhysiologyNotice(reason) => {
                 let (text, blinking, notify) = crate::bridge::food_notice(reason, &locale);
-                notices
-                    .queue
-                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), blinking);
+                }
                 game.notice = text;
                 if notify && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
@@ -2010,11 +2009,15 @@ pub fn send_input(
 pub fn checkpoint(
     mut client: ResMut<Client>,
     mut game: ResMut<Session>,
+    mut chat_log: Option<ResMut<crate::chat::ChatLog>>,
     mut closes: MessageReader<bevy::window::WindowCloseRequested>,
     mut exits: MessageReader<AppExit>,
 ) {
     if game.save_now || closes.read().count() > 0 || exits.read().count() > 0 {
         client.queue(Intent::Save);
+        if let Some(chat_log) = chat_log.as_deref_mut() {
+            chat_log.flush();
+        }
         game.save_now = false;
     }
 }

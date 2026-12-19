@@ -61,20 +61,8 @@ pub(super) fn draw(
                     ..default()
                 })
                 .with_children(|p| {
-                    let path = sc_core::player_profile::texture_path(&actor.skin, actor.female);
-                    p.spawn((
-                        ImageNode {
-                            image: assets.load(format!("imported/{path}")),
-                            rect: Some(Rect::new(7., 1., 15., 9.)),
-                            ..default()
-                        },
-                        Node {
-                            width: px(56.),
-                            height: px(56.),
-                            flex_shrink: 0.,
-                            ..default()
-                        },
-                    ));
+                    let skin_id = sc_core::player_profile::normalize_skin(&actor.skin, actor.female);
+                    p.spawn(frontend::avatar_head(assets, skin_id, 56.));
                     p.spawn(Node {
                         flex_direction: FlexDirection::Column,
                         flex_grow: 1.,

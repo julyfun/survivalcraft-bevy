@@ -282,6 +282,23 @@ pub fn dialog_frame(node: Node) -> impl Bundle {
     )
 }
 
+pub fn avatar_head(assets: &AssetServer, skin_id: &str, size: f32) -> impl Bundle {
+    let path = sc_core::player_profile::skin_texture_by_id(skin_id);
+    (
+        ImageNode {
+            image: assets.load(format!("imported/{path}")),
+            rect: Some(Rect::new(7., 1., 15., 9.)),
+            ..default()
+        },
+        Node {
+            width: Val::Px(size),
+            height: Val::Px(size),
+            flex_shrink: 0.,
+            ..default()
+        },
+    )
+}
+
 pub fn scroll_area(
     parent: &mut ChildSpawnerCommands,
     items: impl FnOnce(&mut ChildSpawnerCommands),
