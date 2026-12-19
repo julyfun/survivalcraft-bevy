@@ -273,6 +273,9 @@ impl BlockSections {
     pub fn top_nonzero_y(&self, x: usize, z: usize) -> Option<usize> {
         let base = (x + 16 * z) * 16;
         self.0.iter().rev().find_map(|(&sy, s)| {
+            if let BlockSection::Uniform(id) = s.blocks {
+                return (id != 0).then_some(sy as usize * 16 + 15);
+            }
             (0..16)
                 .rev()
                 .find(|&ly| s.blocks.get(base + ly) != 0)

@@ -283,7 +283,7 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
 fn ecs_invalid_container_change_has_no_store_or_drop_side_effects() {
     let (mut app, _) = fixture();
     app.world_mut().resource_mut::<Requests>().0.push(Change {
-        cell: [4, 256, 4],
+        cell: [4, sc_core::WORLD_HEIGHT, 4],
         identity: 1,
     });
     app.world_mut().run_schedule(LifecycleStep);

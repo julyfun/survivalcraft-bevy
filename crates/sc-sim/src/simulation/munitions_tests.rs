@@ -171,7 +171,7 @@ fn ecs_fuse_expiry_is_a_stable_batch_before_terrain_callbacks_and_restore_is_ato
     assert_eq!(authority.fuses(), fuses);
     for invalid in [
         Fuse {
-            cell: [1, 256, 0],
+            cell: [1, sc_core::WORLD_HEIGHT, 0],
             remaining: 1.,
         },
         Fuse {

@@ -384,7 +384,11 @@ fn ecs_placement_keeps_mode_support_thresholds_height_and_item_guards() {
     assert!(run(&mut app, request(hit, 3)).is_none());
     app.world_mut().resource_mut::<Rules>().mode = Mode::Survival as u8;
     assert!(run(&mut app, request(hit, 3)).is_some());
-    for y in [0, 255] {
+    slot(&mut app, entity, 3);
+    let mut top = request(hit, 3);
+    top.hit.adjacent.y = sc_core::WORLD_HEIGHT - 1;
+    assert!(run(&mut app, top).is_some());
+    for y in [0, sc_core::WORLD_HEIGHT] {
         slot(&mut app, entity, 3);
         let mut invalid = request(hit, 3);
         invalid.hit.adjacent.y = y;
