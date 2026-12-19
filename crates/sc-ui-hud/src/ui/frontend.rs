@@ -20,7 +20,13 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, (setup, setup_panorama))
         .add_systems(Update, switch_page)
         .add_systems(Update, gameplay_click.after(super::refresh))
-        .add_systems(PostUpdate, style_buttons.before(UiSystems::Layout))
+        .add_observer(invalidate_button_style)
+        .add_systems(
+            PostUpdate,
+            style_buttons
+                .run_if(|game: Res<Session>| !fading_out(&game))
+                .before(UiSystems::Layout),
+        )
         .add_systems(Update, animate.after(super::refresh))
         .add_systems(Update, panorama_visibility.after(switch_page))
         .add_systems(Update, (scroll_motion, update_scrollbars).chain())
@@ -717,17 +723,30 @@ type Buttons<'w, 's> = Query<
         &'static mut BorderColor,
         Option<&'static Children>,
     ),
+    Or<(
+        Changed<ButtonStyle>,
+        Changed<Hovered>,
+        Added<Pressed>,
+        Added<InteractionDisabled>,
+        Changed<Children>,
+    )>,
 >;
 
+// Keep removals visible to change detection even while styling is paused during a fade.
+fn invalidate_button_style(
+    event: On<Remove<(Pressed, InteractionDisabled)>>,
+    mut styles: Query<&mut ButtonStyle>,
+) {
+    if let Ok(mut style) = styles.get_mut(event.entity) {
+        style.set_changed();
+    }
+}
+
 fn style_buttons(
-    game: Res<Session>,
     mut buttons: Buttons,
     mut labels: Query<&mut TextColor>,
     mut icons: Query<&mut ImageNode>,
 ) {
-    if fading_out(&game) {
-        return;
-    }
     for (style, hovered, pressed, disabled, mut background, mut border, children) in &mut buttons {
         let (fill, edges) = style.finish(hovered.get(), pressed, disabled);
         background.set_if_neq(BackgroundColor(fill));
