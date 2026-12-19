@@ -127,6 +127,22 @@ fn validate_presentation() -> Result<(), &'static str> {
 }
 
 #[cfg(feature = "client")]
+fn init_task_pools() -> bevy::app::TaskPoolPlugin {
+    let mut task_pools = bevy::app::TaskPoolPlugin::default();
+    if cfg!(target_os = "android") {
+        // Transform propagation can run inline with one compute worker.
+        task_pools.task_pool_options.compute.max_threads = 1;
+    } else if !cfg!(target_arch = "wasm32") {
+        // Keep multi-core headroom for simulation while avoiding 60+ idle threads.
+        task_pools.task_pool_options.compute.max_threads = 4;
+        task_pools.task_pool_options.async_compute.max_threads = 2;
+        task_pools.task_pool_options.io.max_threads = 2;
+    }
+    task_pools.task_pool_options.create_default_pools();
+    task_pools
+}
+
+#[cfg(feature = "client")]
 pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     plugins::register();
     sc_world::validate_authority()?;
@@ -365,6 +381,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     hit_values::font()?;
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
+    let task_pools = init_task_pools();
     let (connection, welcome) = if connect_address.is_some() {
         (client::Client::dormant(), client::Welcome::menu())
     } else if play || source.is_some() || load_config.is_some() || host_address.is_some() {
@@ -401,14 +418,6 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let language_preference = config_root.join("client-settings.json");
     let locale = crate::plugins::locale(locale.as_deref(), Some(&language_preference))?;
     let resolution: bevy::window::WindowResolution = (1180, 720).into();
-    let mut task_pools = bevy::app::TaskPoolPlugin::default();
-    if cfg!(target_os = "android") {
-        task_pools.task_pool_options.compute.max_threads = 1;
-    } else if !cfg!(target_arch = "wasm32") {
-        task_pools.task_pool_options.compute.max_threads = 4;
-        task_pools.task_pool_options.async_compute.max_threads = 2;
-        task_pools.task_pool_options.io.max_threads = 2;
-    }
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pack) = presentation_pack {

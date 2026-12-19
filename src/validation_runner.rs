@@ -2237,6 +2237,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     hit_values::font()?;
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
+    let task_pools = super::init_task_pools();
     let (connection, welcome) = if connect_address.is_some() {
         (client::Client::dormant(), client::Welcome::menu())
     } else if play
@@ -2363,16 +2364,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || capture_server_setup.is_some()
         || capture_entry_readiness;
     let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || precache_icons);
-    let mut task_pools = bevy::app::TaskPoolPlugin::default();
-    if cfg!(target_os = "android") {
-        // Transform propagation can run inline with one compute worker.
-        task_pools.task_pool_options.compute.max_threads = 1;
-    } else if !cfg!(target_arch = "wasm32") {
-        // Keep multi-core headroom for simulation while avoiding 60+ idle threads.
-        task_pools.task_pool_options.compute.max_threads = 4;
-        task_pools.task_pool_options.async_compute.max_threads = 2;
-        task_pools.task_pool_options.io.max_threads = 2;
-    }
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pack) = presentation_pack {
