@@ -227,11 +227,6 @@ pub fn setup(mut commands: Commands) {
                         TextFont::from_font_size(24.),
                         message_text_layout(Justify::Center),
                         crate::ui::text_effects::TextOutline::with_shadow(),
-                        Node {
-                            min_width: Val::Px(0.),
-                            flex_shrink: 1.,
-                            ..default()
-                        },
                         Pickable::IGNORE,
                     ));
                 });
@@ -789,7 +784,6 @@ pub fn update(
                                     TextColor(color),
                                     Node {
                                         flex_grow: 1.,
-                                        min_width: Val::Px(0.),
                                         ..default()
                                     },
                                 ));

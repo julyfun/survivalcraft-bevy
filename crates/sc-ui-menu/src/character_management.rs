@@ -62,7 +62,10 @@ pub(super) fn draw(
                 })
                 .with_children(|p| {
                     let skin_id = sc_core::player_profile::normalize_skin(&actor.skin, actor.female);
-                    p.spawn(frontend::avatar_head(assets, skin_id, 56.));
+                    p.spawn(frontend::avatar_head(
+                        frontend::avatar_head_texture(assets, skin_id),
+                        56.,
+                    ));
                     p.spawn(Node {
                         flex_direction: FlexDirection::Column,
                         flex_grow: 1.,
