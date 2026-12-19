@@ -555,3 +555,7 @@ enc-cn-zebra = { "Zebra" }
 enc-c-zebra = { "A medium sized plant eating mammal. Very shy and not aggressive. Delicious to eat." }
 enc-cn-cassowary = { "Cassowary" }
 enc-c-cassowary = { "A large flightless bird. Quite aggressive and has very sharp claws that may inflict catastrophic injuries to an unwary attacker. Sometimes lays large, edible eggs." }
+enc-cn-femaleplayer = { "Female Player" }
+enc-c-femaleplayer = { "A woman moves fast and does not need much food, but she is weaker than a man and cannot survive as many injuries." }
+enc-cn-maleplayer = { "Male Player" }
+enc-c-maleplayer = { "A man is strong, can hit hard and withstand many injuries, but he is slower moving than a woman and needs more food to survive." }

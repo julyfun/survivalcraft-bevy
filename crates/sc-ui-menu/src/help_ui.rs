@@ -70,7 +70,8 @@ pub fn install(app: &mut App) {
     app.init_resource::<State>()
         .add_systems(Startup, setup)
         .add_systems(Update, escape.before(sc_ui_hud::ui::navigation))
-        .add_systems(Update, sync.after(sc_ui_hud::ui::navigation));
+        .add_systems(Update, sync.after(sc_ui_hud::ui::navigation))
+        .add_systems(Update, crate::encyclopedia_ui::update_line_previews);
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>, locale: Res<I18n>) {

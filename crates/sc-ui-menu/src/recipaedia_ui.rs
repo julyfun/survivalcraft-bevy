@@ -632,11 +632,14 @@ fn sync(
                             TextLayout::no_wrap(),
                         ));
                         if !detail.is_empty() {
+                            let (preview, preview_text) = encyclopedia_ui::LinePreview::new(&detail, 1);
                             p.spawn((
-                                sc_ui_hud::ui::label(&detail, 16.),
+                                preview,
+                                sc_ui_hud::ui::label(&preview_text, 16.),
                                 TextColor(MUTED_TEXT),
                                 Node {
-                                    max_height: Val::Px(24.),
+                                    width: Val::Percent(100.),
+                                    max_height: Val::Px(26.),
                                     overflow: Overflow::clip(),
                                     ..default()
                                 },

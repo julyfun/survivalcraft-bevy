@@ -119,12 +119,7 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (
-                sync,
-                apply_preview_layer,
-                spin_preview,
-                encyclopedia_ui::update_two_line_previews,
-            )
+            (sync, apply_preview_layer, spin_preview)
                 .chain()
                 .after(sc_ui_hud::ui::navigation),
         );
@@ -385,7 +380,7 @@ struct SyncUi<'w, 's> {
     desc_content: Single<'w, 's, Entity, With<DescContent>>,
     rows: Query<'w, 's, (&'static ListRow, &'static mut BackgroundColor)>,
     stage_entities: Query<'w, 's, Entity, With<PreviewStage>>,
-    texts: Query<'w, 's, (&'static CreatureText, &'static mut Text, Option<&'static mut encyclopedia_ui::TwoLinePreview>)>,
+    texts: Query<'w, 's, (&'static CreatureText, &'static mut Text, Option<&'static mut encyclopedia_ui::LinePreview>)>,
 }
 
 #[derive(SystemParam)]
@@ -428,7 +423,7 @@ fn sync(
                 };
                 let cname = r.locale.text(&c.name_key);
                 let desc = r.locale.text(&c.description_key);
-                let (preview, preview_text) = encyclopedia_ui::TwoLinePreview::new(&desc);
+                let (preview, preview_text) = encyclopedia_ui::LinePreview::new(&desc, 2);
                 p.spawn((
                     Button,
                     ListRow(idx),
@@ -650,46 +645,48 @@ fn sync(
                     p.commands().entity(scroll).insert(ScrollArea);
                 });
                 encyclopedia_ui::spawn_properties(p, &r.locale, &col1, &col2, 40.);
-                p.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    column_gap: Val::Px(12.),
-                    flex_shrink: 0.,
-                    ..default()
-                })
-                .with_children(|p| {
-                    p.spawn((
-                        sc_ui_hud::ui::label(&r.locale.text("ui-bestiary-drops"), 18.),
-                        Localized("ui-bestiary-drops"),
-                        TextColor(MUTED_TEXT),
-                    ));
-                    for item in &c.loot {
-                        let range = if item.min == item.max {
-                            format!("{}", item.min)
-                        } else {
-                            format!("{}-{}", item.min, item.max)
-                        };
-                        let pct = if item.probability < 0.999 {
-                            format!(" ({}%)", (item.probability * 100.).round() as i32)
-                        } else {
-                            String::new()
-                        };
-                        p.spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(4.),
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            encyclopedia_ui::spawn_item_icon(p, item.value, 32.);
-                            p.spawn((
-                                sc_ui_hud::ui::label(&format!("{range}{pct}"), 16.),
-                                TextColor(Color::WHITE),
-                            ));
-                        });
-                    }
-                });
+                if !c.loot.is_empty() {
+                    p.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        column_gap: Val::Px(12.),
+                        flex_shrink: 0.,
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        p.spawn((
+                            sc_ui_hud::ui::label(&r.locale.text("ui-bestiary-drops"), 18.),
+                            Localized("ui-bestiary-drops"),
+                            TextColor(MUTED_TEXT),
+                        ));
+                        for item in &c.loot {
+                            let range = if item.min == item.max {
+                                format!("{}", item.min)
+                            } else {
+                                format!("{}-{}", item.min, item.max)
+                            };
+                            let pct = if item.probability < 0.999 {
+                                format!(" ({}%)", (item.probability * 100.).round() as i32)
+                            } else {
+                                String::new()
+                            };
+                            p.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(4.),
+                                ..default()
+                            })
+                            .with_children(|p| {
+                                encyclopedia_ui::spawn_item_icon(p, item.value, 32.);
+                                p.spawn((
+                                    sc_ui_hud::ui::label(&format!("{range}{pct}"), 16.),
+                                    TextColor(Color::WHITE),
+                                ));
+                            });
+                        }
+                    });
+                }
             });
         }
         r.state.rendered_desc = Some(r.state.selected);

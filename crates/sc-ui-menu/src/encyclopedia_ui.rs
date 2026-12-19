@@ -252,10 +252,11 @@ pub fn spawn_recipe_arrow(parent: &mut ChildSpawnerCommands, width: f32) {
         });
 }
 
-/// Clamps a wrapped text node to at most 2 rendered lines with `…` using actual layout output.
+/// Clamps a wrapped text node to at most `max_lines` rendered lines with `…` using actual layout output.
 #[derive(Component)]
-pub struct TwoLinePreview {
+pub struct LinePreview {
     source: String,
+    max_lines: u32,
     last_width: f32,
     lo: usize,
     hi: usize,
@@ -263,12 +264,13 @@ pub struct TwoLinePreview {
     current_chars: usize,
 }
 
-impl TwoLinePreview {
-    pub fn new(raw: &str) -> (Self, String) {
+impl LinePreview {
+    pub fn new(raw: &str, max_lines: u32) -> (Self, String) {
         let normalized = raw.replace(['\r', '\n'], " ");
         let total = normalized.chars().count();
         let preview = Self {
             source: normalized.clone(),
+            max_lines,
             last_width: -1.,
             lo: 0,
             hi: total,
@@ -311,15 +313,15 @@ fn truncated(source: &str, chars: usize) -> String {
     out
 }
 
-pub fn update_two_line_previews(
-    mut q: Query<(&mut TwoLinePreview, &mut Text, &TextLayoutInfo, &ComputedNode)>,
+pub fn update_line_previews(
+    mut q: Query<(&mut LinePreview, &mut Text, &TextLayoutInfo, &ComputedNode)>,
 ) {
     for (mut p, mut text, info, node) in &mut q {
         let width = node.size().x;
         if width <= 1. {
             continue;
         }
-        if (width - p.last_width).abs() > 2. {
+        if (width - p.last_width).abs() > 0.5 {
             p.last_width = width;
             p.lo = 0;
             p.hi = p.source.chars().count();
@@ -337,11 +339,11 @@ pub fn update_two_line_previews(
             continue;
         }
         let total = p.source.chars().count();
-        if lines <= 2 && p.current_chars == total {
+        if lines <= p.max_lines && p.current_chars == total {
             p.settled = true;
             continue;
         }
-        if lines > 2 {
+        if lines > p.max_lines {
             p.hi = p.current_chars.saturating_sub(1);
         } else {
             p.lo = p.current_chars;

@@ -2,1158 +2,7 @@
   "format": "BESTIARY25/1",
   "creatures": [
     {
-      "id": "barracuda",
-      "template": "Barracuda",
-      "name": "Barracuda",
-      "name_key": "enc-cn-barracuda",
-      "category": "WaterPredator",
-      "description_key": "enc-c-barracuda",
-      "model": "Models/Barracuda",
-      "texture": "Textures/Creatures/Barracuda",
-      "mass": 50.0,
-      "resilience": 20.0,
-      "attack_power": 1.5,
-      "speed": 4.5,
-      "jump_height": 0.45,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "horse-bay",
-      "template": "Horse_Bay",
-      "name": "Bay Horse",
-      "name_key": "enc-cn-horse-bay",
-      "category": "LandOther",
-      "description_key": "enc-c-horse-bay",
-      "model": "Models/Horse",
-      "texture": "Textures/Creatures/Horse_Bay",
-      "mass": 400.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 6.7,
-      "jump_height": 1.35,
-      "is_herding": true,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 3,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "beluga",
-      "template": "Beluga",
-      "name": "Beluga Whale",
-      "name_key": "enc-cn-beluga",
-      "category": "WaterOther",
-      "description_key": "enc-c-beluga",
-      "model": "Models/Beluga",
-      "texture": "Textures/Creatures/Beluga",
-      "mass": 2000.0,
-      "resilience": 240.0,
-      "attack_power": 6.0,
-      "speed": 5.5,
-      "jump_height": 0.45,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": false,
-      "loot": [
-        {
-          "value": 161,
-          "min": 15,
-          "max": 20,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "bison",
-      "template": "Bison",
-      "name": "Bison",
-      "name_key": "enc-cn-bison",
-      "category": "LandOther",
-      "description_key": "enc-c-bison",
-      "model": "Models/Bison",
-      "texture": "Textures/Creatures/Bison",
-      "mass": 500.0,
-      "resilience": 80.0,
-      "attack_power": 3.5,
-      "speed": 4.2,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        },
-        {
-          "value": 207,
-          "min": 3,
-          "max": 5,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "bear-black",
-      "template": "Bear_Black",
-      "name": "Black Bear",
-      "name_key": "enc-cn-bear-black",
-      "category": "LandPredator",
-      "description_key": "enc-c-bear-black",
-      "model": "Models/Bear",
-      "texture": "Textures/Creatures/Bear_Black",
-      "mass": 400.0,
-      "resilience": 70.0,
-      "attack_power": 3.5,
-      "speed": 4.3,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 207,
-          "min": 3,
-          "max": 6,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "bull-black",
-      "template": "Bull_Black",
-      "name": "Black Bull",
-      "name_key": "enc-cn-bull-black",
-      "category": "LandOther",
-      "description_key": "enc-c-bull-black",
-      "model": "Models/Bull",
-      "texture": "Textures/Creatures/Bull_Black",
-      "mass": 400.0,
-      "resilience": 60.0,
-      "attack_power": 2.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "cow-black",
-      "template": "Cow_Black",
-      "name": "Black Cow",
-      "name_key": "enc-cn-cow-black",
-      "category": "LandOther",
-      "description_key": "enc-c-cow-black",
-      "model": "Models/Cow",
-      "texture": "Textures/Creatures/Cow_Black",
-      "mass": 350.0,
-      "resilience": 35.0,
-      "attack_power": 1.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "horse-black",
-      "template": "Horse_Black",
-      "name": "Black Horse",
-      "name_key": "enc-cn-horse-black",
-      "category": "LandOther",
-      "description_key": "enc-c-horse-black",
-      "model": "Models/Horse",
-      "texture": "Textures/Creatures/Horse_Black",
-      "mass": 400.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 6.7,
-      "jump_height": 1.35,
-      "is_herding": true,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 3,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "bear-brown",
-      "template": "Bear_Brown",
-      "name": "Brown Bear",
-      "name_key": "enc-cn-bear-brown",
-      "category": "LandPredator",
-      "description_key": "enc-c-bear-brown",
-      "model": "Models/Bear",
-      "texture": "Textures/Creatures/Bear_Brown",
-      "mass": 400.0,
-      "resilience": 80.0,
-      "attack_power": 4.0,
-      "speed": 4.5,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 207,
-          "min": 3,
-          "max": 6,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "bull-brown",
-      "template": "Bull_Brown",
-      "name": "Brown Bull",
-      "name_key": "enc-cn-bull-brown",
-      "category": "LandOther",
-      "description_key": "enc-c-bull-brown",
-      "model": "Models/Bull",
-      "texture": "Textures/Creatures/Bull_Brown",
-      "mass": 400.0,
-      "resilience": 60.0,
-      "attack_power": 2.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "cow-brown",
-      "template": "Cow_Brown",
-      "name": "Brown Cow",
-      "name_key": "enc-cn-cow-brown",
-      "category": "LandOther",
-      "description_key": "enc-c-cow-brown",
-      "model": "Models/Cow",
-      "texture": "Textures/Creatures/Cow_Brown",
-      "mass": 350.0,
-      "resilience": 35.0,
-      "attack_power": 1.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "ray-brown",
-      "template": "Ray_Brown",
-      "name": "Brown Stingray",
-      "name_key": "enc-cn-ray-brown",
-      "category": "WaterOther",
-      "description_key": "enc-c-ray-brown",
-      "model": "Models/Ray",
-      "texture": "Textures/Creatures/Ray_Brown",
-      "mass": 20.0,
-      "resilience": 15.0,
-      "attack_power": 1.0,
-      "speed": 3.5,
-      "jump_height": 0.31,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "shark-bull",
-      "template": "Shark_Bull",
-      "name": "Bull Shark",
-      "name_key": "enc-cn-shark-bull",
-      "category": "WaterPredator",
-      "description_key": "enc-c-shark-bull",
-      "model": "Models/Shark_Bull",
-      "texture": "Textures/Creatures/Shark_Bull",
-      "mass": 90.0,
-      "resilience": 40.0,
-      "attack_power": 3.0,
-      "speed": 4.0,
-      "jump_height": 0.45,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 1,
-          "max": 2,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "camel",
-      "template": "Camel",
-      "name": "Camel",
-      "name_key": "enc-cn-camel",
-      "category": "LandOther",
-      "description_key": "enc-c-camel",
-      "model": "Models/Camel",
-      "texture": "Textures/Creatures/Camel",
-      "mass": 600.0,
-      "resilience": 40.0,
-      "attack_power": 1.5,
-      "speed": 6.2,
-      "jump_height": 1.25,
-      "is_herding": true,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 4,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "cassowary",
-      "template": "Cassowary",
-      "name": "Cassowary",
-      "name_key": "enc-cn-cassowary",
-      "category": "LandOther",
-      "description_key": "enc-c-cassowary",
-      "model": "Models/Cassowary",
-      "texture": "Textures/Creatures/Cassowary",
-      "mass": 100.0,
-      "resilience": 20.0,
-      "attack_power": 2.0,
-      "speed": 4.5,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 77,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 196,
-          "min": 4,
-          "max": 6,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "horse-chestnut",
-      "template": "Horse_Chestnut",
-      "name": "Chestnut Horse",
-      "name_key": "enc-cn-horse-chestnut",
-      "category": "LandOther",
-      "description_key": "enc-c-horse-chestnut",
-      "model": "Models/Horse",
-      "texture": "Textures/Creatures/Horse_Chestnut",
-      "mass": 400.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 6.7,
-      "jump_height": 1.35,
-      "is_herding": true,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 3,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "wolf-coyote",
-      "template": "Wolf_Coyote",
-      "name": "Coyote",
-      "name_key": "enc-cn-wolf-coyote",
-      "category": "LandPredator",
-      "description_key": "enc-c-wolf-coyote",
-      "model": "Models/Wolf",
-      "texture": "Textures/Creatures/Wolf_Coyote",
-      "mass": 40.0,
-      "resilience": 20.0,
-      "attack_power": 1.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "donkey",
-      "template": "Donkey",
-      "name": "Donkey",
-      "name_key": "enc-cn-donkey",
-      "category": "LandOther",
-      "description_key": "enc-c-donkey",
-      "model": "Models/Donkey",
-      "texture": "Textures/Creatures/Donkey",
-      "mass": 300.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 5.8,
-      "jump_height": 1.25,
-      "is_herding": false,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 1,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 2,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "duck",
-      "template": "Duck",
-      "name": "Duck",
-      "name_key": "enc-cn-duck",
-      "category": "Bird",
-      "description_key": "enc-c-duck",
-      "model": "Models/Duck",
-      "texture": "Textures/Creatures/Duck",
-      "mass": 2.0,
-      "resilience": 2.5,
-      "attack_power": 0.0,
-      "speed": 6.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 77,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 196,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "bass-freshwater",
-      "template": "Bass_Freshwater",
-      "name": "Freshwater Bass",
-      "name_key": "enc-cn-bass-freshwater",
-      "category": "WaterOther",
-      "description_key": "enc-c-bass-freshwater",
-      "model": "Models/Bass",
-      "texture": "Textures/Creatures/Bass_Freshwater",
-      "mass": 40.0,
-      "resilience": 20.0,
-      "attack_power": 1.0,
-      "speed": 3.5,
-      "jump_height": 0.45,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "giraffe",
-      "template": "Giraffe",
-      "name": "Giraffe",
-      "name_key": "enc-cn-giraffe",
-      "category": "LandOther",
-      "description_key": "enc-c-giraffe",
-      "model": "Models/Giraffe",
-      "texture": "Textures/Creatures/Giraffe",
-      "mass": 1500.0,
-      "resilience": 80.0,
-      "attack_power": 2.5,
-      "speed": 5.7,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 5,
-          "max": 6,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 8,
-          "max": 8,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "gnu",
-      "template": "Gnu",
-      "name": "Gnu Antelope",
-      "name_key": "enc-cn-gnu",
-      "category": "LandOther",
-      "description_key": "enc-c-gnu",
-      "model": "Models/Gnu",
-      "texture": "Textures/Creatures/Gnu",
-      "mass": 250.0,
-      "resilience": 40.0,
-      "attack_power": 1.5,
-      "speed": 4.7,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "wolf-gray",
-      "template": "Wolf_Gray",
-      "name": "Gray Wolf",
-      "name_key": "enc-cn-wolf-gray",
-      "category": "LandPredator",
-      "description_key": "enc-c-wolf-gray",
-      "model": "Models/Wolf",
-      "texture": "Textures/Creatures/Wolf_Gray",
-      "mass": 40.0,
-      "resilience": 20.0,
-      "attack_power": 1.0,
-      "speed": 4.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "shark-greatwhite",
-      "template": "Shark_GreatWhite",
-      "name": "Great White Shark",
-      "name_key": "enc-cn-shark-greatwhite",
-      "category": "WaterPredator",
-      "description_key": "enc-c-shark-greatwhite",
-      "model": "Models/Shark_GreatWhite",
-      "texture": "Textures/Creatures/Shark_GreatWhite",
-      "mass": 1000.0,
-      "resilience": 240.0,
-      "attack_power": 7.0,
-      "speed": 5.5,
-      "jump_height": 0.45,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 8,
-          "max": 10,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "hyena",
-      "template": "Hyena",
-      "name": "Hyena",
-      "name_key": "enc-cn-hyena",
-      "category": "LandPredator",
-      "description_key": "enc-c-hyena",
-      "model": "Models/Hyena",
-      "texture": "Textures/Creatures/Hyena",
-      "mass": 60.0,
-      "resilience": 15.0,
-      "attack_power": 1.5,
-      "speed": 4.2,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "jaguar",
-      "template": "Jaguar",
-      "name": "Jaguar",
-      "name_key": "enc-cn-jaguar",
-      "category": "LandPredator",
-      "description_key": "enc-c-jaguar",
-      "model": "Models/Jaguar",
-      "texture": "Textures/Creatures/Jaguar",
-      "mass": 100.0,
-      "resilience": 40.0,
-      "attack_power": 3.5,
-      "speed": 4.5,
-      "jump_height": 1.8,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "leopard",
-      "template": "Leopard",
-      "name": "Leopard",
-      "name_key": "enc-cn-leopard",
-      "category": "LandPredator",
-      "description_key": "enc-c-leopard",
-      "model": "Models/Leopard",
-      "texture": "Textures/Creatures/Leopard",
-      "mass": 80.0,
-      "resilience": 30.0,
-      "attack_power": 3.0,
-      "speed": 4.5,
-      "jump_height": 1.8,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "lion",
-      "template": "Lion",
-      "name": "Lion",
-      "name_key": "enc-cn-lion",
-      "category": "LandPredator",
-      "description_key": "enc-c-lion",
-      "model": "Models/Lion",
-      "texture": "Textures/Creatures/Lion",
-      "mass": 200.0,
-      "resilience": 50.0,
-      "attack_power": 4.0,
-      "speed": 4.7,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "moose",
-      "template": "Moose",
-      "name": "Moose",
-      "name_key": "enc-cn-moose",
-      "category": "LandOther",
-      "description_key": "enc-c-moose",
-      "model": "Models/Moose",
-      "texture": "Textures/Creatures/Moose",
-      "mass": 450.0,
-      "resilience": 65.0,
-      "attack_power": 2.5,
-      "speed": 4.5,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        },
-        {
-          "value": 207,
-          "min": 2,
-          "max": 4,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "orca",
-      "template": "Orca",
-      "name": "Orca",
-      "name_key": "enc-cn-orca",
-      "category": "WaterPredator",
-      "description_key": "enc-c-orca",
-      "model": "Models/Orca",
-      "texture": "Textures/Creatures/Orca",
-      "mass": 2500.0,
-      "resilience": 300.0,
-      "attack_power": 10.0,
-      "speed": 6.0,
-      "jump_height": 0.45,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": false,
-      "loot": [
-        {
-          "value": 161,
-          "min": 15,
-          "max": 20,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "ostrich",
-      "template": "Ostrich",
-      "name": "Ostrich",
-      "name_key": "enc-cn-ostrich",
-      "category": "LandOther",
-      "description_key": "enc-c-ostrich",
-      "model": "Models/Ostrich",
-      "texture": "Textures/Creatures/Ostrich",
-      "mass": 100.0,
-      "resilience": 25.0,
-      "attack_power": 0.0,
-      "speed": 5.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 77,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 196,
-          "min": 4,
-          "max": 6,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "horse-palomino",
-      "template": "Horse_Palomino",
-      "name": "Palomino Horse",
-      "name_key": "enc-cn-horse-palomino",
-      "category": "LandOther",
-      "description_key": "enc-c-horse-palomino",
-      "model": "Models/Horse",
-      "texture": "Textures/Creatures/Horse_Palomino",
-      "mass": 400.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 6.7,
-      "jump_height": 1.35,
-      "is_herding": true,
-      "can_be_ridden": true,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
-        {
-          "value": 159,
-          "min": 3,
-          "max": 3,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "pigeon",
-      "template": "Pigeon",
-      "name": "Pigeon",
-      "name_key": "enc-cn-pigeon",
-      "category": "Bird",
-      "description_key": "enc-c-pigeon",
-      "model": "Models/Pigeon",
-      "texture": "Textures/Creatures/Pigeon",
-      "mass": 1.0,
-      "resilience": 2.0,
-      "attack_power": 0.0,
-      "speed": 5.0,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 196,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 239,
-          "min": 0,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "piranha",
-      "template": "Piranha",
-      "name": "Piranha",
-      "name_key": "enc-cn-piranha",
-      "category": "WaterPredator",
-      "description_key": "enc-c-piranha",
-      "model": "Models/Piranha",
-      "texture": "Textures/Creatures/Piranha",
-      "mass": 30.0,
-      "resilience": 15.0,
-      "attack_power": 0.5,
-      "speed": 3.5,
-      "jump_height": 0.45,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 241,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "bear-polar",
-      "template": "Bear_Polar",
-      "name": "Polar Bear",
-      "name_key": "enc-cn-bear-polar",
-      "category": "LandPredator",
-      "description_key": "enc-c-bear-polar",
-      "model": "Models/PolarBear",
-      "texture": "Textures/Creatures/Bear_Polar",
-      "mass": 500.0,
-      "resilience": 90.0,
-      "attack_power": 4.5,
-      "speed": 4.5,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 207,
-          "min": 3,
-          "max": 6,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "raven",
-      "template": "Raven",
-      "name": "Raven",
-      "name_key": "enc-cn-raven",
-      "category": "Bird",
-      "description_key": "enc-c-raven",
-      "model": "Models/Raven",
-      "texture": "Textures/Creatures/Raven",
-      "mass": 2.0,
-      "resilience": 2.5,
-      "attack_power": 0.0,
-      "speed": 7.0,
-      "jump_height": 1.01,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 77,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 196,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "reindeer",
-      "template": "Reindeer",
-      "name": "Reindeer",
-      "name_key": "enc-cn-reindeer",
-      "category": "LandOther",
-      "description_key": "enc-c-reindeer",
-      "model": "Models/Reindeer",
-      "texture": "Textures/Creatures/Reindeer",
-      "mass": 220.0,
-      "resilience": 30.0,
-      "attack_power": 1.0,
-      "speed": 4.7,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "rhino",
-      "template": "Rhino",
-      "name": "Rhinoceros",
-      "name_key": "enc-cn-rhino",
-      "category": "LandOther",
-      "description_key": "enc-c-rhino",
-      "model": "Models/Rhino",
-      "texture": "Textures/Creatures/Rhino",
-      "mass": 1500.0,
-      "resilience": 180.0,
-      "attack_power": 5.0,
-      "speed": 5.0,
-      "jump_height": 1.01,
-      "is_herding": true,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 88,
-          "min": 5,
-          "max": 6,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
-      "id": "bass-sea",
-      "template": "Bass_Sea",
-      "name": "Seabass",
-      "name_key": "enc-cn-bass-sea",
-      "category": "WaterOther",
-      "description_key": "enc-c-bass-sea",
-      "model": "Models/Bass",
-      "texture": "Textures/Creatures/Bass_Sea",
-      "mass": 40.0,
-      "resilience": 20.0,
-      "attack_power": 1.0,
-      "speed": 3.5,
-      "jump_height": 0.45,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 161,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        }
-      ]
-    },
-    {
+      "order": 0,
       "id": "seagull",
       "template": "Seagull",
       "name": "Seagull",
@@ -1186,6 +35,106 @@
       ]
     },
     {
+      "order": 1,
+      "id": "duck",
+      "template": "Duck",
+      "name": "Duck",
+      "name_key": "enc-cn-duck",
+      "category": "Bird",
+      "description_key": "enc-c-duck",
+      "model": "Models/Duck",
+      "texture": "Textures/Creatures/Duck",
+      "mass": 2.0,
+      "resilience": 2.5,
+      "attack_power": 0.0,
+      "speed": 6.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 77,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 196,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 2,
+      "id": "raven",
+      "template": "Raven",
+      "name": "Raven",
+      "name_key": "enc-cn-raven",
+      "category": "Bird",
+      "description_key": "enc-c-raven",
+      "model": "Models/Raven",
+      "texture": "Textures/Creatures/Raven",
+      "mass": 2.0,
+      "resilience": 2.5,
+      "attack_power": 0.0,
+      "speed": 7.0,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 77,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 196,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 3,
+      "id": "pigeon",
+      "template": "Pigeon",
+      "name": "Pigeon",
+      "name_key": "enc-cn-pigeon",
+      "category": "Bird",
+      "description_key": "enc-c-pigeon",
+      "model": "Models/Pigeon",
+      "texture": "Textures/Creatures/Pigeon",
+      "mass": 1.0,
+      "resilience": 2.0,
+      "attack_power": 0.0,
+      "speed": 5.0,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 196,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 239,
+          "min": 0,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 4,
       "id": "sparrow",
       "template": "Sparrow",
       "name": "Sparrow",
@@ -1218,96 +167,61 @@
       ]
     },
     {
-      "id": "tiger",
-      "template": "Tiger",
-      "name": "Tiger",
-      "name_key": "enc-cn-tiger",
-      "category": "LandPredator",
-      "description_key": "enc-c-tiger",
-      "model": "Models/Tiger",
-      "texture": "Textures/Creatures/Tiger",
-      "mass": 250.0,
-      "resilience": 60.0,
-      "attack_power": 4.5,
-      "speed": 5.0,
-      "jump_height": 1.8,
-      "is_herding": false,
-      "can_be_ridden": false,
-      "has_spawner_egg": true,
-      "loot": [
-        {
-          "value": 159,
-          "min": 1,
-          "max": 1,
-          "probability": 1.0
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
-          "probability": 0.5
-        }
-      ]
-    },
-    {
-      "id": "shark-tiger",
-      "template": "Shark_Tiger",
-      "name": "Tiger Shark",
-      "name_key": "enc-cn-shark-tiger",
-      "category": "WaterPredator",
-      "description_key": "enc-c-shark-tiger",
-      "model": "Models/Shark_Tiger",
-      "texture": "Textures/Creatures/Shark_Tiger",
+      "order": 5,
+      "id": "bull-black",
+      "template": "Bull_Black",
+      "name": "Black Bull",
+      "name_key": "enc-cn-bull-black",
+      "category": "LandOther",
+      "description_key": "enc-c-bull-black",
+      "model": "Models/Bull",
+      "texture": "Textures/Creatures/Bull_Black",
       "mass": 400.0,
-      "resilience": 80.0,
-      "attack_power": 4.0,
-      "speed": 5.0,
-      "jump_height": 0.45,
-      "is_herding": false,
+      "resilience": 60.0,
+      "attack_power": 2.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
       "can_be_ridden": false,
       "has_spawner_egg": true,
       "loot": [
         {
-          "value": 161,
-          "min": 4,
-          "max": 5,
+          "value": 88,
+          "min": 2,
+          "max": 4,
           "probability": 1.0
         }
       ]
     },
     {
-      "id": "werewolf",
-      "template": "Werewolf",
-      "name": "Werewolf",
-      "name_key": "enc-cn-werewolf",
-      "category": "LandPredator",
-      "description_key": "enc-c-werewolf",
-      "model": "Models/Werewolf",
-      "texture": "Textures/Creatures/Werewolf",
-      "mass": 120.0,
-      "resilience": 50.0,
-      "attack_power": 3.0,
-      "speed": 4.7,
-      "jump_height": 2.45,
-      "is_herding": false,
+      "order": 6,
+      "id": "bull-brown",
+      "template": "Bull_Brown",
+      "name": "Brown Bull",
+      "name_key": "enc-cn-bull-brown",
+      "category": "LandOther",
+      "description_key": "enc-c-bull-brown",
+      "model": "Models/Bull",
+      "texture": "Textures/Creatures/Bull_Brown",
+      "mass": 400.0,
+      "resilience": 60.0,
+      "attack_power": 2.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
       "can_be_ridden": false,
       "has_spawner_egg": true,
       "loot": [
         {
-          "value": 111,
-          "min": 1,
-          "max": 1,
-          "probability": 0.04
-        },
-        {
-          "value": 240,
-          "min": 1,
-          "max": 1,
+          "value": 88,
+          "min": 2,
+          "max": 4,
           "probability": 1.0
         }
       ]
     },
     {
+      "order": 7,
       "id": "bull-white",
       "template": "Bull_White",
       "name": "White Bull",
@@ -1334,6 +248,358 @@
       ]
     },
     {
+      "order": 8,
+      "id": "cow-black",
+      "template": "Cow_Black",
+      "name": "Black Cow",
+      "name_key": "enc-cn-cow-black",
+      "category": "LandOther",
+      "description_key": "enc-c-cow-black",
+      "model": "Models/Cow",
+      "texture": "Textures/Creatures/Cow_Black",
+      "mass": 350.0,
+      "resilience": 35.0,
+      "attack_power": 1.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 4,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 9,
+      "id": "cow-brown",
+      "template": "Cow_Brown",
+      "name": "Brown Cow",
+      "name_key": "enc-cn-cow-brown",
+      "category": "LandOther",
+      "description_key": "enc-c-cow-brown",
+      "model": "Models/Cow",
+      "texture": "Textures/Creatures/Cow_Brown",
+      "mass": 350.0,
+      "resilience": 35.0,
+      "attack_power": 1.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 4,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 10,
+      "id": "wolf-coyote",
+      "template": "Wolf_Coyote",
+      "name": "Coyote",
+      "name_key": "enc-cn-wolf-coyote",
+      "category": "LandPredator",
+      "description_key": "enc-c-wolf-coyote",
+      "model": "Models/Wolf",
+      "texture": "Textures/Creatures/Wolf_Coyote",
+      "mass": 40.0,
+      "resilience": 20.0,
+      "attack_power": 1.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 11,
+      "id": "wolf-gray",
+      "template": "Wolf_Gray",
+      "name": "Gray Wolf",
+      "name_key": "enc-cn-wolf-gray",
+      "category": "LandPredator",
+      "description_key": "enc-c-wolf-gray",
+      "model": "Models/Wolf",
+      "texture": "Textures/Creatures/Wolf_Gray",
+      "mass": 40.0,
+      "resilience": 20.0,
+      "attack_power": 1.0,
+      "speed": 4.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 12,
+      "id": "bear-black",
+      "template": "Bear_Black",
+      "name": "Black Bear",
+      "name_key": "enc-cn-bear-black",
+      "category": "LandPredator",
+      "description_key": "enc-c-bear-black",
+      "model": "Models/Bear",
+      "texture": "Textures/Creatures/Bear_Black",
+      "mass": 400.0,
+      "resilience": 70.0,
+      "attack_power": 3.5,
+      "speed": 4.3,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 207,
+          "min": 3,
+          "max": 6,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 13,
+      "id": "bear-brown",
+      "template": "Bear_Brown",
+      "name": "Brown Bear",
+      "name_key": "enc-cn-bear-brown",
+      "category": "LandPredator",
+      "description_key": "enc-c-bear-brown",
+      "model": "Models/Bear",
+      "texture": "Textures/Creatures/Bear_Brown",
+      "mass": 400.0,
+      "resilience": 80.0,
+      "attack_power": 4.0,
+      "speed": 4.5,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 207,
+          "min": 3,
+          "max": 6,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 14,
+      "id": "bear-polar",
+      "template": "Bear_Polar",
+      "name": "Polar Bear",
+      "name_key": "enc-cn-bear-polar",
+      "category": "LandPredator",
+      "description_key": "enc-c-bear-polar",
+      "model": "Models/PolarBear",
+      "texture": "Textures/Creatures/Bear_Polar",
+      "mass": 500.0,
+      "resilience": 90.0,
+      "attack_power": 4.5,
+      "speed": 4.5,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 207,
+          "min": 3,
+          "max": 6,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 15,
+      "id": "horse-black",
+      "template": "Horse_Black",
+      "name": "Black Horse",
+      "name_key": "enc-cn-horse-black",
+      "category": "LandOther",
+      "description_key": "enc-c-horse-black",
+      "model": "Models/Horse",
+      "texture": "Textures/Creatures/Horse_Black",
+      "mass": 400.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 6.7,
+      "jump_height": 1.35,
+      "is_herding": true,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 3,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 16,
+      "id": "horse-bay",
+      "template": "Horse_Bay",
+      "name": "Bay Horse",
+      "name_key": "enc-cn-horse-bay",
+      "category": "LandOther",
+      "description_key": "enc-c-horse-bay",
+      "model": "Models/Horse",
+      "texture": "Textures/Creatures/Horse_Bay",
+      "mass": 400.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 6.7,
+      "jump_height": 1.35,
+      "is_herding": true,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 3,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 17,
+      "id": "horse-chestnut",
+      "template": "Horse_Chestnut",
+      "name": "Chestnut Horse",
+      "name_key": "enc-cn-horse-chestnut",
+      "category": "LandOther",
+      "description_key": "enc-c-horse-chestnut",
+      "model": "Models/Horse",
+      "texture": "Textures/Creatures/Horse_Chestnut",
+      "mass": 400.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 6.7,
+      "jump_height": 1.35,
+      "is_herding": true,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 3,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 18,
+      "id": "horse-palomino",
+      "template": "Horse_Palomino",
+      "name": "Palomino Horse",
+      "name_key": "enc-cn-horse-palomino",
+      "category": "LandOther",
+      "description_key": "enc-c-horse-palomino",
+      "model": "Models/Horse",
+      "texture": "Textures/Creatures/Horse_Palomino",
+      "mass": 400.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 6.7,
+      "jump_height": 1.35,
+      "is_herding": true,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 3,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 19,
       "id": "horse-white",
       "template": "Horse_White",
       "name": "White Horse",
@@ -1366,6 +632,166 @@
       ]
     },
     {
+      "order": 20,
+      "id": "camel",
+      "template": "Camel",
+      "name": "Camel",
+      "name_key": "enc-cn-camel",
+      "category": "LandOther",
+      "description_key": "enc-c-camel",
+      "model": "Models/Camel",
+      "texture": "Textures/Creatures/Camel",
+      "mass": 600.0,
+      "resilience": 40.0,
+      "attack_power": 1.5,
+      "speed": 6.2,
+      "jump_height": 1.25,
+      "is_herding": true,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 4,
+          "max": 4,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 21,
+      "id": "giraffe",
+      "template": "Giraffe",
+      "name": "Giraffe",
+      "name_key": "enc-cn-giraffe",
+      "category": "LandOther",
+      "description_key": "enc-c-giraffe",
+      "model": "Models/Giraffe",
+      "texture": "Textures/Creatures/Giraffe",
+      "mass": 1500.0,
+      "resilience": 80.0,
+      "attack_power": 2.5,
+      "speed": 5.7,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 5,
+          "max": 6,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 8,
+          "max": 8,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 22,
+      "id": "zebra",
+      "template": "Zebra",
+      "name": "Zebra",
+      "name_key": "enc-cn-zebra",
+      "category": "LandOther",
+      "description_key": "enc-c-zebra",
+      "model": "Models/Zebra",
+      "texture": "Textures/Creatures/Zebra",
+      "mass": 300.0,
+      "resilience": 35.0,
+      "attack_power": 1.0,
+      "speed": 6.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 23,
+      "id": "rhino",
+      "template": "Rhino",
+      "name": "Rhinoceros",
+      "name_key": "enc-cn-rhino",
+      "category": "LandOther",
+      "description_key": "enc-c-rhino",
+      "model": "Models/Rhino",
+      "texture": "Textures/Creatures/Rhino",
+      "mass": 1500.0,
+      "resilience": 180.0,
+      "attack_power": 5.0,
+      "speed": 5.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 5,
+          "max": 6,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 24,
+      "id": "tiger",
+      "template": "Tiger",
+      "name": "Tiger",
+      "name_key": "enc-cn-tiger",
+      "category": "LandPredator",
+      "description_key": "enc-c-tiger",
+      "model": "Models/Tiger",
+      "texture": "Textures/Creatures/Tiger",
+      "mass": 250.0,
+      "resilience": 60.0,
+      "attack_power": 4.5,
+      "speed": 5.0,
+      "jump_height": 1.8,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 25,
       "id": "tiger-white",
       "template": "Tiger_White",
       "name": "White Tiger",
@@ -1398,6 +824,232 @@
       ]
     },
     {
+      "order": 26,
+      "id": "lion",
+      "template": "Lion",
+      "name": "Lion",
+      "name_key": "enc-cn-lion",
+      "category": "LandPredator",
+      "description_key": "enc-c-lion",
+      "model": "Models/Lion",
+      "texture": "Textures/Creatures/Lion",
+      "mass": 200.0,
+      "resilience": 50.0,
+      "attack_power": 4.0,
+      "speed": 4.7,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 27,
+      "id": "jaguar",
+      "template": "Jaguar",
+      "name": "Jaguar",
+      "name_key": "enc-cn-jaguar",
+      "category": "LandPredator",
+      "description_key": "enc-c-jaguar",
+      "model": "Models/Jaguar",
+      "texture": "Textures/Creatures/Jaguar",
+      "mass": 100.0,
+      "resilience": 40.0,
+      "attack_power": 3.5,
+      "speed": 4.5,
+      "jump_height": 1.8,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 28,
+      "id": "leopard",
+      "template": "Leopard",
+      "name": "Leopard",
+      "name_key": "enc-cn-leopard",
+      "category": "LandPredator",
+      "description_key": "enc-c-leopard",
+      "model": "Models/Leopard",
+      "texture": "Textures/Creatures/Leopard",
+      "mass": 80.0,
+      "resilience": 30.0,
+      "attack_power": 3.0,
+      "speed": 4.5,
+      "jump_height": 1.8,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 29,
+      "id": "reindeer",
+      "template": "Reindeer",
+      "name": "Reindeer",
+      "name_key": "enc-cn-reindeer",
+      "category": "LandOther",
+      "description_key": "enc-c-reindeer",
+      "model": "Models/Reindeer",
+      "texture": "Textures/Creatures/Reindeer",
+      "mass": 220.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 4.7,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 30,
+      "id": "moose",
+      "template": "Moose",
+      "name": "Moose",
+      "name_key": "enc-cn-moose",
+      "category": "LandOther",
+      "description_key": "enc-c-moose",
+      "model": "Models/Moose",
+      "texture": "Textures/Creatures/Moose",
+      "mass": 450.0,
+      "resilience": 65.0,
+      "attack_power": 2.5,
+      "speed": 4.5,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 4,
+          "probability": 1.0
+        },
+        {
+          "value": 207,
+          "min": 2,
+          "max": 4,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 31,
+      "id": "bison",
+      "template": "Bison",
+      "name": "Bison",
+      "name_key": "enc-cn-bison",
+      "category": "LandOther",
+      "description_key": "enc-c-bison",
+      "model": "Models/Bison",
+      "texture": "Textures/Creatures/Bison",
+      "mass": 500.0,
+      "resilience": 80.0,
+      "attack_power": 3.5,
+      "speed": 4.2,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 4,
+          "probability": 1.0
+        },
+        {
+          "value": 207,
+          "min": 3,
+          "max": 5,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 32,
+      "id": "donkey",
+      "template": "Donkey",
+      "name": "Donkey",
+      "name_key": "enc-cn-donkey",
+      "category": "LandOther",
+      "description_key": "enc-c-donkey",
+      "model": "Models/Donkey",
+      "texture": "Textures/Creatures/Donkey",
+      "mass": 300.0,
+      "resilience": 30.0,
+      "attack_power": 1.0,
+      "speed": 5.8,
+      "jump_height": 1.25,
+      "is_herding": false,
+      "can_be_ridden": true,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 1,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 159,
+          "min": 2,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 33,
       "id": "wildboar",
       "template": "Wildboar",
       "name": "Wildboar",
@@ -1424,6 +1076,220 @@
       ]
     },
     {
+      "order": 34,
+      "id": "cassowary",
+      "template": "Cassowary",
+      "name": "Cassowary",
+      "name_key": "enc-cn-cassowary",
+      "category": "LandOther",
+      "description_key": "enc-c-cassowary",
+      "model": "Models/Cassowary",
+      "texture": "Textures/Creatures/Cassowary",
+      "mass": 100.0,
+      "resilience": 20.0,
+      "attack_power": 2.0,
+      "speed": 4.5,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 77,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 196,
+          "min": 4,
+          "max": 6,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 35,
+      "id": "ostrich",
+      "template": "Ostrich",
+      "name": "Ostrich",
+      "name_key": "enc-cn-ostrich",
+      "category": "LandOther",
+      "description_key": "enc-c-ostrich",
+      "model": "Models/Ostrich",
+      "texture": "Textures/Creatures/Ostrich",
+      "mass": 100.0,
+      "resilience": 25.0,
+      "attack_power": 0.0,
+      "speed": 5.0,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 77,
+          "min": 2,
+          "max": 2,
+          "probability": 1.0
+        },
+        {
+          "value": 196,
+          "min": 4,
+          "max": 6,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 36,
+      "id": "hyena",
+      "template": "Hyena",
+      "name": "Hyena",
+      "name_key": "enc-cn-hyena",
+      "category": "LandPredator",
+      "description_key": "enc-c-hyena",
+      "model": "Models/Hyena",
+      "texture": "Textures/Creatures/Hyena",
+      "mass": 60.0,
+      "resilience": 15.0,
+      "attack_power": 1.5,
+      "speed": 4.2,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 159,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 37,
+      "id": "gnu",
+      "template": "Gnu",
+      "name": "Gnu Antelope",
+      "name_key": "enc-cn-gnu",
+      "category": "LandOther",
+      "description_key": "enc-c-gnu",
+      "model": "Models/Gnu",
+      "texture": "Textures/Creatures/Gnu",
+      "mass": 250.0,
+      "resilience": 40.0,
+      "attack_power": 1.5,
+      "speed": 4.7,
+      "jump_height": 1.01,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 88,
+          "min": 2,
+          "max": 3,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 38,
+      "id": "werewolf",
+      "template": "Werewolf",
+      "name": "Werewolf",
+      "name_key": "enc-cn-werewolf",
+      "category": "LandPredator",
+      "description_key": "enc-c-werewolf",
+      "model": "Models/Werewolf",
+      "texture": "Textures/Creatures/Werewolf",
+      "mass": 120.0,
+      "resilience": 50.0,
+      "attack_power": 3.0,
+      "speed": 4.7,
+      "jump_height": 2.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 111,
+          "min": 1,
+          "max": 1,
+          "probability": 0.04
+        },
+        {
+          "value": 240,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 39,
+      "id": "bass-freshwater",
+      "template": "Bass_Freshwater",
+      "name": "Freshwater Bass",
+      "name_key": "enc-cn-bass-freshwater",
+      "category": "WaterOther",
+      "description_key": "enc-c-bass-freshwater",
+      "model": "Models/Bass",
+      "texture": "Textures/Creatures/Bass_Freshwater",
+      "mass": 40.0,
+      "resilience": 20.0,
+      "attack_power": 1.0,
+      "speed": 3.5,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 40,
+      "id": "bass-sea",
+      "template": "Bass_Sea",
+      "name": "Seabass",
+      "name_key": "enc-cn-bass-sea",
+      "category": "WaterOther",
+      "description_key": "enc-c-bass-sea",
+      "model": "Models/Bass",
+      "texture": "Textures/Creatures/Bass_Sea",
+      "mass": 40.0,
+      "resilience": 20.0,
+      "attack_power": 1.0,
+      "speed": 3.5,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 41,
       "id": "ray-yellow",
       "template": "Ray_Yellow",
       "name": "Yellow Stingray",
@@ -1450,36 +1316,260 @@
       ]
     },
     {
-      "id": "zebra",
-      "template": "Zebra",
-      "name": "Zebra",
-      "name_key": "enc-cn-zebra",
-      "category": "LandOther",
-      "description_key": "enc-c-zebra",
-      "model": "Models/Zebra",
-      "texture": "Textures/Creatures/Zebra",
-      "mass": 300.0,
-      "resilience": 35.0,
+      "order": 42,
+      "id": "ray-brown",
+      "template": "Ray_Brown",
+      "name": "Brown Stingray",
+      "name_key": "enc-cn-ray-brown",
+      "category": "WaterOther",
+      "description_key": "enc-c-ray-brown",
+      "model": "Models/Ray",
+      "texture": "Textures/Creatures/Ray_Brown",
+      "mass": 20.0,
+      "resilience": 15.0,
       "attack_power": 1.0,
-      "speed": 6.0,
-      "jump_height": 1.01,
+      "speed": 3.5,
+      "jump_height": 0.31,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 43,
+      "id": "barracuda",
+      "template": "Barracuda",
+      "name": "Barracuda",
+      "name_key": "enc-cn-barracuda",
+      "category": "WaterPredator",
+      "description_key": "enc-c-barracuda",
+      "model": "Models/Barracuda",
+      "texture": "Textures/Creatures/Barracuda",
+      "mass": 50.0,
+      "resilience": 20.0,
+      "attack_power": 1.5,
+      "speed": 4.5,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 1,
+          "max": 1,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 44,
+      "id": "shark-bull",
+      "template": "Shark_Bull",
+      "name": "Bull Shark",
+      "name_key": "enc-cn-shark-bull",
+      "category": "WaterPredator",
+      "description_key": "enc-c-shark-bull",
+      "model": "Models/Shark_Bull",
+      "texture": "Textures/Creatures/Shark_Bull",
+      "mass": 90.0,
+      "resilience": 40.0,
+      "attack_power": 3.0,
+      "speed": 4.0,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 1,
+          "max": 2,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 45,
+      "id": "shark-tiger",
+      "template": "Shark_Tiger",
+      "name": "Tiger Shark",
+      "name_key": "enc-cn-shark-tiger",
+      "category": "WaterPredator",
+      "description_key": "enc-c-shark-tiger",
+      "model": "Models/Shark_Tiger",
+      "texture": "Textures/Creatures/Shark_Tiger",
+      "mass": 400.0,
+      "resilience": 80.0,
+      "attack_power": 4.0,
+      "speed": 5.0,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 4,
+          "max": 5,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 46,
+      "id": "shark-greatwhite",
+      "template": "Shark_GreatWhite",
+      "name": "Great White Shark",
+      "name_key": "enc-cn-shark-greatwhite",
+      "category": "WaterPredator",
+      "description_key": "enc-c-shark-greatwhite",
+      "model": "Models/Shark_GreatWhite",
+      "texture": "Textures/Creatures/Shark_GreatWhite",
+      "mass": 1000.0,
+      "resilience": 240.0,
+      "attack_power": 7.0,
+      "speed": 5.5,
+      "jump_height": 0.45,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": true,
+      "loot": [
+        {
+          "value": 161,
+          "min": 8,
+          "max": 10,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 47,
+      "id": "piranha",
+      "template": "Piranha",
+      "name": "Piranha",
+      "name_key": "enc-cn-piranha",
+      "category": "WaterPredator",
+      "description_key": "enc-c-piranha",
+      "model": "Models/Piranha",
+      "texture": "Textures/Creatures/Piranha",
+      "mass": 30.0,
+      "resilience": 15.0,
+      "attack_power": 0.5,
+      "speed": 3.5,
+      "jump_height": 0.45,
       "is_herding": true,
       "can_be_ridden": false,
       "has_spawner_egg": true,
       "loot": [
         {
-          "value": 88,
-          "min": 2,
-          "max": 2,
-          "probability": 1.0
-        },
+          "value": 241,
+          "min": 1,
+          "max": 1,
+          "probability": 0.5
+        }
+      ]
+    },
+    {
+      "order": 48,
+      "id": "orca",
+      "template": "Orca",
+      "name": "Orca",
+      "name_key": "enc-cn-orca",
+      "category": "WaterPredator",
+      "description_key": "enc-c-orca",
+      "model": "Models/Orca",
+      "texture": "Textures/Creatures/Orca",
+      "mass": 2500.0,
+      "resilience": 300.0,
+      "attack_power": 10.0,
+      "speed": 6.0,
+      "jump_height": 0.45,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": false,
+      "loot": [
         {
-          "value": 159,
-          "min": 2,
-          "max": 2,
+          "value": 161,
+          "min": 15,
+          "max": 20,
           "probability": 1.0
         }
       ]
+    },
+    {
+      "order": 49,
+      "id": "beluga",
+      "template": "Beluga",
+      "name": "Beluga Whale",
+      "name_key": "enc-cn-beluga",
+      "category": "WaterOther",
+      "description_key": "enc-c-beluga",
+      "model": "Models/Beluga",
+      "texture": "Textures/Creatures/Beluga",
+      "mass": 2000.0,
+      "resilience": 240.0,
+      "attack_power": 6.0,
+      "speed": 5.5,
+      "jump_height": 0.45,
+      "is_herding": true,
+      "can_be_ridden": false,
+      "has_spawner_egg": false,
+      "loot": [
+        {
+          "value": 161,
+          "min": 15,
+          "max": 20,
+          "probability": 1.0
+        }
+      ]
+    },
+    {
+      "order": 2147483647,
+      "id": "femaleplayer",
+      "template": "FemalePlayer",
+      "name": "Female Player",
+      "name_key": "enc-cn-femaleplayer",
+      "category": "LandOther",
+      "description_key": "enc-c-femaleplayer",
+      "model": "Models/HumanFemale",
+      "texture": "Textures/Creatures/HumanFemale1",
+      "mass": 55.0,
+      "resilience": 8.0,
+      "attack_power": 0.8,
+      "speed": 3.19,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": false,
+      "loot": []
+    },
+    {
+      "order": 2147483647,
+      "id": "maleplayer",
+      "template": "MalePlayer",
+      "name": "Male Player",
+      "name_key": "enc-cn-maleplayer",
+      "category": "LandOther",
+      "description_key": "enc-c-maleplayer",
+      "model": "Models/HumanMale",
+      "texture": "Textures/Creatures/HumanMale1",
+      "mass": 70.0,
+      "resilience": 10.0,
+      "attack_power": 1.0,
+      "speed": 3.1,
+      "jump_height": 1.01,
+      "is_herding": false,
+      "can_be_ridden": false,
+      "has_spawner_egg": false,
+      "loot": []
     }
   ]
 }

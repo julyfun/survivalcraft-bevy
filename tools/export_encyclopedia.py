@@ -219,10 +219,8 @@ def export_bestiary(content_dir: Path):
         tname = el.attrib.get("Name", "")
         if not tname or tname.startswith("Abstract") or tname.endswith("_Saddled"):
             continue
-        if tname in ("MalePlayer", "FemalePlayer"):
-            continue
         comps = resolve_template_components(el, by_guid)
-        cr = comps.get("Creature")
+        cr = comps.get("Creature") or comps.get("Player")
         if not cr:
             continue
         dn = cr.get("DisplayName", "").strip()
@@ -251,6 +249,15 @@ def export_bestiary(content_dir: Path):
         speed = max(walk_speed, swim_speed, fly_speed)
         jump_speed = parse_float(loco.get("JumpSpeed", "0"))
         jump_height = round((jump_speed * jump_speed) / (2.0 * 10.0), 2) if jump_speed > 0 else 0.0
+        resilience = parse_float(health.get("AttackResilience", "0"))
+        attack_power = parse_float(miner.get("AttackPower", "0"))
+        if tname == "FemalePlayer":
+            attack_power *= 0.8
+            resilience *= 0.8
+            speed *= 1.03
+
+        egg_idx = int(egg.get("EggTypeIndex", "-1")) if egg else -1
+        order = egg_idx if egg_idx >= 0 else 2147483647
 
         # Resolve loot from existing loot24.json profile if present
         loot = []
@@ -273,6 +280,7 @@ def export_bestiary(content_dir: Path):
         ftl_lines.append(f"{desc_key} = {ftl_value(desc)}")
 
         creatures.append({
+            "order": order,
             "id": cid,
             "template": tname,
             "name": dn,
@@ -282,8 +290,8 @@ def export_bestiary(content_dir: Path):
             "model": model_name,
             "texture": tex_override,
             "mass": resolve_float(body.get("Mass", "0")),
-            "resilience": resolve_float(health.get("AttackResilience", "0")),
-            "attack_power": resolve_float(miner.get("AttackPower", "0")),
+            "resilience": round(resilience, 3),
+            "attack_power": round(attack_power, 3),
             "speed": round(speed, 2),
             "jump_height": jump_height,
             "is_herding": "HerdBehavior" in comps,
@@ -292,7 +300,7 @@ def export_bestiary(content_dir: Path):
             "loot": loot,
         })
 
-    creatures.sort(key=lambda c: c["name"])
+    creatures.sort(key=lambda c: (c["order"], c["name"]))
     return {
         "format": "BESTIARY25/1",
         "creatures": creatures,

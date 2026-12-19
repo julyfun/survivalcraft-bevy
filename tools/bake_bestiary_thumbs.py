@@ -2,10 +2,11 @@
 
 Traverses each GLB's rigid scene-graph node hierarchy (multiplying ancestor
 matrices), overrides embedded textures with each creature's external PNG, and
-rasterizes a transparent 3/4 view with a numpy z-buffer into a 10x5 atlas
+rasterizes a transparent 3/4 view with a numpy z-buffer into a 10xN atlas
 with a 2px inner gutter per tile.
 """
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,6 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 COLS = 10
-ROWS = 5
 TILE_W = 150
 TILE_H = 120
 GUTTER = 2
@@ -157,10 +157,9 @@ def render_tile(tris: np.ndarray, uvs: np.ndarray, tex: np.ndarray, w: int, h: i
 def main():
     bestiary = json.loads((ROOT / "data/bestiary.json").read_text(encoding="utf-8"))
     creatures = bestiary["creatures"]
-    if len(creatures) > COLS * ROWS:
-        raise SystemExit(f"Atlas {COLS}x{ROWS} cannot fit {len(creatures)} creatures")
+    rows = math.ceil(len(creatures) / COLS)
 
-    atlas = np.zeros((ROWS * TILE_H, COLS * TILE_W, 4), dtype=np.uint8)
+    atlas = np.zeros((rows * TILE_H, COLS * TILE_W, 4), dtype=np.uint8)
     for idx, c in enumerate(creatures):
         glb = ROOT / "assets/imported" / f"{c['model']}.glb"
         tex = ROOT / "assets/imported" / f"{c['texture']}.png"
@@ -176,7 +175,7 @@ def main():
     Image.fromarray(atlas, mode="RGBA").save(OUT_PATH, format="PNG")
     print(json.dumps({
         "atlas": str(OUT_PATH.relative_to(ROOT)),
-        "size": [COLS * TILE_W, ROWS * TILE_H],
+        "size": [COLS * TILE_W, rows * TILE_H],
         "creatures": len(creatures),
         "bytes": OUT_PATH.stat().st_size,
     }))
