@@ -68,12 +68,12 @@ def copy_changed(source, destination):
 
 
 def stage_assets(assets, destination, *, imported):
-    for path in (PERICLES, XIAOLAI / FONT):
+    for path in (PERICLES, XIAOLAI / FONT, Path("baked/bestiary_thumbs.png")):
         with (assets / path).open("rb") as source:
             if source.read(len(LFS_POINTER)) == LFS_POINTER:
                 raise ValueError(f"{assets / path} is a Git LFS pointer. Run git lfs pull and rebuild.")
     font = subset_font(assets)
-    groups = ("config", "locales", "shaders", PERICLES.parent)
+    groups = ("baked", "config", "locales", "shaders", PERICLES.parent)
     if imported:
         if not (assets / "imported/BlocksData.txt").is_file():
             raise FileNotFoundError("Import Survivalcraft assets before staging a native build")

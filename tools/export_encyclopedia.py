@@ -143,15 +143,25 @@ def export_recipaedia(content_dir: Path):
             "props": props,
         })
 
-    recipe_descriptions = [
-        (r.get("description") or "").strip() for r in recipes
-    ]
+    unique_descs = {}
+    recipe_desc_keys = []
+    for r in recipes:
+        d = (r.get("description") or "").strip()
+        if not d:
+            recipe_desc_keys.append("")
+            continue
+        if d not in unique_descs:
+            idx = len(unique_descs)
+            key = f"enc-r-{idx}"
+            unique_descs[d] = key
+            ftl_lines.append(f"{key} = {ftl_value(d)}")
+        recipe_desc_keys.append(unique_descs[d])
 
     return {
         "format": "RECIPAEDIA25/1",
         "categories": categories,
         "entries": entries,
-        "recipe_descriptions": recipe_descriptions,
+        "recipe_desc_keys": recipe_desc_keys,
     }, ftl_lines
 
 
@@ -257,13 +267,16 @@ def export_bestiary(content_dir: Path):
                     })
 
         cid = slug(tname)
+        name_key = f"enc-cn-{cid}"
         desc_key = f"enc-c-{cid}"
+        ftl_lines.append(f"{name_key} = {ftl_value(dn)}")
         ftl_lines.append(f"{desc_key} = {ftl_value(desc)}")
 
         creatures.append({
             "id": cid,
             "template": tname,
             "name": dn,
+            "name_key": name_key,
             "category": cr.get("Category", ""),
             "description_key": desc_key,
             "model": model_name,

@@ -16,6 +16,7 @@ const ZH_VITALS: &str = include_str!("../../../assets/locales/zh-CN/vitals.ftl")
 const EN_ITEMS: &str = include_str!("../../../assets/locales/en-US/items.ftl");
 const ZH_ITEMS: &str = include_str!("../../../assets/locales/zh-CN/items.ftl");
 const EN_ENCYCLOPEDIA: &str = include_str!("../../../assets/locales/en-US/encyclopedia.ftl");
+const ZH_ENCYCLOPEDIA: &str = include_str!("../../../assets/locales/zh-CN/encyclopedia.ftl");
 type Schema = BTreeMap<String, BTreeSet<String>>;
 struct Catalog {
     bundle: FluentBundle<FluentResource>,
@@ -153,7 +154,7 @@ impl I18n {
             .unwrap_or("en-US");
         let current = resolve(requested)?;
         let mut en = vec![EN_UI, EN_ITEMS, EN_VITALS, EN_ENCYCLOPEDIA];
-        let mut zh = vec![ZH_UI, ZH_ITEMS, ZH_VITALS];
+        let mut zh = vec![ZH_UI, ZH_ITEMS, ZH_VITALS, ZH_ENCYCLOPEDIA];
         for &(english, chinese) in resources {
             en.push(english);
             zh.push(chinese);

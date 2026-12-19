@@ -35,3 +35,4 @@ data/tree-brushes24.bin.gz filter=lfs diff=lfs merge=lfs -text
 tests/fixtures/natural-spawn24/points.bin.gz filter=lfs diff=lfs merge=lfs -text
 tests/fixtures/natural-spawn24/weights.bin.gz filter=lfs diff=lfs merge=lfs -text
 assets/fonts/Pericles/Pericles-W03-Regular-v3.ttf filter=lfs diff=lfs merge=lfs -text
+assets/baked/*.png filter=lfs diff=lfs merge=lfs -text

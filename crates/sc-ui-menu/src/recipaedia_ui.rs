@@ -17,7 +17,7 @@ use std::collections::HashMap;
 struct RecipaediaData {
     categories: Vec<String>,
     entries: Vec<RecipaediaEntry>,
-    recipe_descriptions: Vec<String>,
+    recipe_desc_keys: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +44,7 @@ struct State {
     recipe_index: usize,
     last_click: Option<(usize, f64)>,
     scroll_y: f32,
+    rendered_locale: String,
     rendered_cat: Option<usize>,
     rendered_desc: Option<(usize, usize)>,
     rendered_recipe: Option<(usize, usize, usize)>,
@@ -559,9 +560,27 @@ fn sync(
     ui.roots.p2().set_if_neq(if is_rec { Visibility::Inherited } else { Visibility::Hidden });
 
     let (list_entity, mut list_scroll) = ui.list_content.into_inner();
+    let cur_locale = locale.code();
+    if state.rendered_locale != cur_locale {
+        if is_list {
+            state.scroll_y = list_scroll.y;
+        }
+        state.rendered_locale = cur_locale.to_owned();
+        state.rendered_cat = None;
+        state.rendered_desc = None;
+        state.rendered_recipe = None;
+    }
     if is_list && state.rendered_cat != Some(state.category) {
-        let cat_name = data.raw.categories.get(state.category).map(String::as_str).unwrap_or("");
-        sc_i18n::native_fonts::set_text(&mut ui.cat_label, cat_name);
+        let cat_name = data
+            .raw
+            .categories
+            .get(state.category)
+            .map(|c| {
+                let key = format!("ui-recipaedia-cat-{}", c.to_ascii_lowercase());
+                locale.text(&key)
+            })
+            .unwrap_or_default();
+        sc_i18n::native_fonts::set_text(&mut ui.cat_label, &cat_name);
         commands.entity(list_entity).despawn_related::<Children>();
         let indices = &data.by_category[state.category];
         commands.entity(list_entity).with_children(|p| {
@@ -685,7 +704,7 @@ fn sync(
                 ("rot_period", "ui-recipaedia-prop-rot"),
             ] {
                 if let Some(v) = entry.props.get(json_k) {
-                    props.push((ftl_k, encyclopedia_ui::fmt_num(v)));
+                    props.push((ftl_k, encyclopedia_ui::PropValue::Text(encyclopedia_ui::fmt_num(v))));
                 }
             }
             let mid = props.len().div_ceil(2);
@@ -771,11 +790,12 @@ fn sync(
         {
             let desc = data
                 .raw
-                .recipe_descriptions
+                .recipe_desc_keys
                 .get(ri)
-                .map(String::as_str)
-                .unwrap_or("");
-            spawn_recipe_view(&mut commands, target, recipe, desc, &locale, &catalog, &data);
+                .filter(|k| !k.is_empty())
+                .map(|k| locale.text(k))
+                .unwrap_or_default();
+            spawn_recipe_view(&mut commands, target, recipe, &desc, &locale, &catalog, &data);
         }
         state.rendered_recipe = Some((state.category, state.selected, state.recipe_index));
     }

@@ -3,6 +3,7 @@ use bevy::{
     ecs::hierarchy::ChildSpawnerCommands,
     input_focus::tab_navigation::TabIndex,
     prelude::*,
+    text::TextLayoutInfo,
     ui_widgets::{Button, ScrollArea},
 };
 use sc_i18n::i18n::{I18n, Localized};
@@ -75,12 +76,18 @@ pub fn spawn_item_icon(parent: &mut ChildSpawnerCommands, value: u32, size: f32)
     ));
 }
 
+/// Property value rendered in the two-column table (static string or localized key).
+pub enum PropValue {
+    Text(String),
+    Key(&'static str),
+}
+
 /// Two-column property table matching PropertyNames1/Values1 + gap + PropertyNames2/Values2.
 pub fn spawn_properties(
     parent: &mut ChildSpawnerCommands,
     locale: &I18n,
-    col1: &[(&'static str, String)],
-    col2: &[(&'static str, String)],
+    col1: &[(&'static str, PropValue)],
+    col2: &[(&'static str, PropValue)],
     column_gap: f32,
 ) {
     parent
@@ -124,7 +131,18 @@ pub fn spawn_properties(
                     })
                     .with_children(|p| {
                         for (_, val) in col {
-                            p.spawn((sc_ui_hud::ui::label(val, 18.), TextColor(Color::WHITE)));
+                            match val {
+                                PropValue::Text(s) => {
+                                    p.spawn((sc_ui_hud::ui::label(s, 18.), TextColor(Color::WHITE)));
+                                }
+                                PropValue::Key(k) => {
+                                    p.spawn((
+                                        sc_ui_hud::ui::label(&locale.text(k), 18.),
+                                        Localized(k),
+                                        TextColor(Color::WHITE),
+                                    ));
+                                }
+                            }
                         }
                     });
                 });
@@ -232,4 +250,111 @@ pub fn spawn_recipe_arrow(parent: &mut ChildSpawnerCommands, width: f32) {
                 TextColor(Color::srgba(0., 0., 0., 96. / 255.)),
             ));
         });
+}
+
+/// Clamps a wrapped text node to at most 2 rendered lines with `…` using actual layout output.
+#[derive(Component)]
+pub struct TwoLinePreview {
+    source: String,
+    last_width: f32,
+    lo: usize,
+    hi: usize,
+    settled: bool,
+    current_chars: usize,
+}
+
+impl TwoLinePreview {
+    pub fn new(raw: &str) -> (Self, String) {
+        let normalized = raw.replace(['\r', '\n'], " ");
+        let total = normalized.chars().count();
+        let preview = Self {
+            source: normalized.clone(),
+            last_width: -1.,
+            lo: 0,
+            hi: total,
+            settled: false,
+            current_chars: total,
+        };
+        (preview, normalized)
+    }
+
+    pub fn reset(&mut self, raw: &str, text: &mut Mut<'_, Text>) {
+        let normalized = raw.replace(['\r', '\n'], " ");
+        let total = normalized.chars().count();
+        self.source = normalized.clone();
+        self.last_width = -1.;
+        self.lo = 0;
+        self.hi = total;
+        self.settled = false;
+        self.current_chars = total;
+        sc_i18n::native_fonts::set_text(text, &normalized);
+    }
+}
+
+fn line_count(info: &TextLayoutInfo) -> u32 {
+    info.glyphs
+        .iter()
+        .map(|g| g.line_index + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+fn truncated(source: &str, chars: usize) -> String {
+    let total = source.chars().count();
+    if chars >= total {
+        return source.to_owned();
+    }
+    let mut out: String = source.chars().take(chars).collect();
+    let trimmed = out.trim_end();
+    out.truncate(trimmed.len());
+    out.push('…');
+    out
+}
+
+pub fn update_two_line_previews(
+    mut q: Query<(&mut TwoLinePreview, &mut Text, &TextLayoutInfo, &ComputedNode)>,
+) {
+    for (mut p, mut text, info, node) in &mut q {
+        let width = node.size().x;
+        if width <= 1. {
+            continue;
+        }
+        if (width - p.last_width).abs() > 2. {
+            p.last_width = width;
+            p.lo = 0;
+            p.hi = p.source.chars().count();
+            p.settled = false;
+            p.current_chars = p.hi;
+            let full = p.source.clone();
+            sc_i18n::native_fonts::set_text(&mut text, &full);
+            continue;
+        }
+        if p.settled {
+            continue;
+        }
+        let lines = line_count(info);
+        if lines == 0 && !p.source.is_empty() {
+            continue;
+        }
+        let total = p.source.chars().count();
+        if lines <= 2 && p.current_chars == total {
+            p.settled = true;
+            continue;
+        }
+        if lines > 2 {
+            p.hi = p.current_chars.saturating_sub(1);
+        } else {
+            p.lo = p.current_chars;
+        }
+        if p.lo >= p.hi {
+            p.settled = true;
+            let final_text = truncated(&p.source, p.lo);
+            sc_i18n::native_fonts::set_text(&mut text, &final_text);
+        } else {
+            let mid = (p.lo + p.hi).div_ceil(2);
+            p.current_chars = mid;
+            let candidate = truncated(&p.source, mid);
+            sc_i18n::native_fonts::set_text(&mut text, &candidate);
+        }
+    }
 }

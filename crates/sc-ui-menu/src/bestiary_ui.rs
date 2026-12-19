@@ -30,9 +30,7 @@ struct LootEntry {
 
 #[derive(Deserialize)]
 struct CreatureInfo {
-    id: String,
-    name: String,
-    category: String,
+    name_key: String,
     description_key: String,
     model: String,
     texture: String,
@@ -47,6 +45,22 @@ struct CreatureInfo {
     loot: Vec<LootEntry>,
 }
 
+const THUMB_COLS: usize = 10;
+const THUMB_W: f32 = 150.;
+const THUMB_H: f32 = 120.;
+const THUMB_GUTTER: f32 = 2.;
+
+fn thumb_rect(idx: usize) -> Rect {
+    let col = (idx % THUMB_COLS) as f32;
+    let row = (idx / THUMB_COLS) as f32;
+    Rect::new(
+        col * THUMB_W + THUMB_GUTTER,
+        row * THUMB_H + THUMB_GUTTER,
+        (col + 1.) * THUMB_W - THUMB_GUTTER,
+        (row + 1.) * THUMB_H - THUMB_GUTTER,
+    )
+}
+
 #[derive(Resource)]
 struct Data(BestiaryData);
 
@@ -55,6 +69,7 @@ struct State {
     selected: usize,
     rendered_list: bool,
     rendered_desc: Option<usize>,
+    rendered_locale: String,
     preview_image: Option<Handle<Image>>,
 }
 
@@ -68,6 +83,13 @@ struct ListContent;
 struct DescContent;
 #[derive(Component)]
 struct ListRow(usize);
+#[derive(Component)]
+enum CreatureText {
+    RowName(usize),
+    RowDesc(usize),
+    DescName,
+    DescBody,
+}
 #[derive(Component)]
 struct PreviewStage;
 #[derive(Component)]
@@ -97,7 +119,12 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (sync, apply_preview_layer, spin_preview)
+            (
+                sync,
+                apply_preview_layer,
+                spin_preview,
+                encyclopedia_ui::update_two_line_previews,
+            )
                 .chain()
                 .after(sc_ui_hud::ui::navigation),
         );
@@ -358,6 +385,7 @@ struct SyncUi<'w, 's> {
     desc_content: Single<'w, 's, Entity, With<DescContent>>,
     rows: Query<'w, 's, (&'static ListRow, &'static mut BackgroundColor)>,
     stage_entities: Query<'w, 's, Entity, With<PreviewStage>>,
+    texts: Query<'w, 's, (&'static CreatureText, &'static mut Text, Option<&'static mut encyclopedia_ui::TwoLinePreview>)>,
 }
 
 #[derive(SystemParam)]
@@ -389,6 +417,7 @@ fn sync(
 
     let list_entity = *ui.list_content;
     if is_list && !r.state.rendered_list {
+        let atlas = assets.load("baked/bestiary_thumbs.png");
         commands.entity(list_entity).despawn_related::<Children>();
         commands.entity(list_entity).with_children(|p| {
             for (idx, c) in r.data.0.creatures.iter().enumerate() {
@@ -397,7 +426,9 @@ fn sync(
                 } else {
                     Color::NONE
                 };
+                let cname = r.locale.text(&c.name_key);
                 let desc = r.locale.text(&c.description_key);
+                let (preview, preview_text) = encyclopedia_ui::TwoLinePreview::new(&desc);
                 p.spawn((
                     Button,
                     ListRow(idx),
@@ -416,27 +447,20 @@ fn sync(
                     BackgroundColor(bg),
                 ))
                 .with_children(|p| {
-                    // Compact category badge/placeholder in list (avoids N live 3D targets)
                     p.spawn((
-                        Node {
-                            width: Val::Px(150.),
-                            height: Val::Px(96.),
-                            flex_shrink: 0.,
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border: UiRect::all(Val::Px(1.)),
+                        ImageNode {
+                            image: atlas.clone(),
+                            rect: Some(thumb_rect(idx)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0., 0., 0., 0.35)),
-                        BorderColor::all(Color::srgba(1., 1., 1., 0.16)),
+                        Node {
+                            width: Val::Px(150.),
+                            height: Val::Px(116.),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
                         Pickable::IGNORE,
-                    ))
-                    .with_children(|p| {
-                        p.spawn((
-                            sc_ui_hud::ui::label(&c.category, 16.),
-                            TextColor(MUTED_TEXT),
-                        ));
-                    });
+                    ));
                     p.spawn(Node {
                         flex_grow: 1.,
                         flex_basis: Val::Px(0.),
@@ -448,15 +472,19 @@ fn sync(
                     })
                     .with_children(|p| {
                         p.spawn((
-                            sc_ui_hud::ui::label(&c.name, 28.),
+                            CreatureText::RowName(idx),
+                            sc_ui_hud::ui::label(&cname, 28.),
                             TextColor(Color::WHITE),
                             frontend::shadow(),
                         ));
                         p.spawn((
-                            sc_ui_hud::ui::label(&desc, 16.),
+                            CreatureText::RowDesc(idx),
+                            preview,
+                            sc_ui_hud::ui::label(&preview_text, 16.),
                             TextColor(MUTED_TEXT),
                             Node {
-                                max_height: Val::Px(48.),
+                                width: Val::Percent(100.),
+                                max_height: Val::Px(54.),
                                 overflow: Overflow::clip(),
                                 ..default()
                             },
@@ -467,6 +495,39 @@ fn sync(
             }
         });
         r.state.rendered_list = true;
+        r.state.rendered_locale = r.locale.code().to_owned();
+    }
+
+    // Refresh translated text in place when switching locale (without rebuilding 3D preview).
+    let cur_locale = r.locale.code();
+    if r.state.rendered_locale != cur_locale {
+        r.state.rendered_locale = cur_locale.to_owned();
+        for (kind, mut text, preview) in &mut ui.texts {
+            match *kind {
+                CreatureText::RowName(i) => {
+                    if let Some(c) = r.data.0.creatures.get(i) {
+                        sc_i18n::native_fonts::set_text(&mut text, &r.locale.text(&c.name_key));
+                    }
+                }
+                CreatureText::RowDesc(i) => {
+                    if let Some(c) = r.data.0.creatures.get(i)
+                        && let Some(mut p) = preview
+                    {
+                        p.reset(&r.locale.text(&c.description_key), &mut text);
+                    }
+                }
+                CreatureText::DescName => {
+                    if let Some(c) = r.data.0.creatures.get(r.state.selected) {
+                        sc_i18n::native_fonts::set_text(&mut text, &r.locale.text(&c.name_key));
+                    }
+                }
+                CreatureText::DescBody => {
+                    if let Some(c) = r.data.0.creatures.get(r.state.selected) {
+                        sc_i18n::native_fonts::set_text(&mut text, &r.locale.text(&c.description_key));
+                    }
+                }
+            }
+        }
     }
 
     if is_list {
@@ -494,19 +555,20 @@ fn sync(
                 &c.model,
                 &c.texture,
             );
-            let yes = r.locale.text("ui-common-yes");
-            let no = r.locale.text("ui-common-no");
+            let bool_key = |b: bool| {
+                encyclopedia_ui::PropValue::Key(if b { "ui-common-yes" } else { "ui-common-no" })
+            };
             let col1 = vec![
-                ("ui-bestiary-prop-mass", format!("{} kg", encyclopedia_ui::fmt_f32(c.mass))),
-                ("ui-bestiary-prop-resilience", encyclopedia_ui::fmt_f32(c.resilience)),
-                ("ui-bestiary-prop-attack", encyclopedia_ui::fmt_f32(c.attack_power)),
-                ("ui-bestiary-prop-speed", encyclopedia_ui::fmt_f32(c.speed)),
+                ("ui-bestiary-prop-mass", encyclopedia_ui::PropValue::Text(format!("{} kg", encyclopedia_ui::fmt_f32(c.mass)))),
+                ("ui-bestiary-prop-resilience", encyclopedia_ui::PropValue::Text(encyclopedia_ui::fmt_f32(c.resilience))),
+                ("ui-bestiary-prop-attack", encyclopedia_ui::PropValue::Text(encyclopedia_ui::fmt_f32(c.attack_power))),
+                ("ui-bestiary-prop-speed", encyclopedia_ui::PropValue::Text(encyclopedia_ui::fmt_f32(c.speed))),
             ];
             let col2 = vec![
-                ("ui-bestiary-prop-jump", format!("{} m", encyclopedia_ui::fmt_f32(c.jump_height))),
-                ("ui-bestiary-prop-herding", if c.is_herding { yes.clone() } else { no.clone() }),
-                ("ui-bestiary-prop-ridden", if c.can_be_ridden { yes.clone() } else { no.clone() }),
-                ("ui-bestiary-prop-egg", if c.has_spawner_egg { yes } else { no }),
+                ("ui-bestiary-prop-jump", encyclopedia_ui::PropValue::Text(format!("{} m", encyclopedia_ui::fmt_f32(c.jump_height)))),
+                ("ui-bestiary-prop-herding", bool_key(c.is_herding)),
+                ("ui-bestiary-prop-ridden", bool_key(c.can_be_ridden)),
+                ("ui-bestiary-prop-egg", bool_key(c.has_spawner_egg)),
             ];
             let desc = r.locale.text(&c.description_key);
             let count = r.data.0.creatures.len();
@@ -547,7 +609,8 @@ fn sync(
                             Pickable::IGNORE,
                         ));
                         p.spawn((
-                            sc_ui_hud::ui::label(&c.name, 32.),
+                            CreatureText::DescName,
+                            sc_ui_hud::ui::label(&r.locale.text(&c.name_key), 32.),
                             TextColor(Color::WHITE),
                             frontend::shadow(),
                         ));
@@ -573,6 +636,7 @@ fn sync(
                 .with_children(|p| {
                     let scroll = frontend::scroll_area(p, |p| {
                         p.spawn((
+                            CreatureText::DescBody,
                             sc_ui_hud::ui::label(&desc, 18.),
                             TextColor(Color::WHITE),
                             TextLayout::justify(Justify::Center),
