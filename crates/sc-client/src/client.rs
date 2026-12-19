@@ -1821,7 +1821,7 @@ pub fn receive(
             } => {
                 let now = notices.time.elapsed_secs_f64();
                 let formatted = sc_world::chat::format_message(&sender_name, &scope, &text);
-                notices.queue.display(now, formatted, true);
+                notices.queue.display_chat(now, formatted);
                 if let Some(chat_log) = chat_log.as_deref_mut() {
                     chat_log.push(
                         now,
@@ -1832,9 +1832,6 @@ pub fn receive(
                             text,
                         },
                     );
-                }
-                if game.sound {
-                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }
             }
             ServerMessage::VitalNotice {

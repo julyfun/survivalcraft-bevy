@@ -260,10 +260,17 @@ pub struct WorldMenuActionEvent(pub WorldMenuRequest);
 #[derive(Resource, Default)]
 pub struct PendingWorldMenuRequest(pub Option<WorldMenuRequest>);
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageStyle {
+    Transient,
+    Blinking,
+    Chat,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub text: String,
-    pub blinking: bool,
+    pub style: MessageStyle,
     pub start: f64,
     pub duration: f32,
     pub shade: u8,
@@ -276,17 +283,31 @@ pub struct MessageQueue {
 
 impl MessageQueue {
     pub fn display(&mut self, time: f64, text: String, blinking: bool) {
+        let style = if blinking {
+            MessageStyle::Blinking
+        } else {
+            MessageStyle::Transient
+        };
+        self.push(time, text, style);
+    }
+
+    pub fn display_chat(&mut self, time: f64, text: String) {
+        self.push(time, text, MessageStyle::Chat);
+    }
+
+    fn push(&mut self, time: f64, text: String, style: MessageStyle) {
         if text.is_empty() {
             return;
         }
-        let duration = if blinking {
-            6.
-        } else {
-            4. + (text.chars().filter(|c| *c == '\n').count() as f32).min(4.)
+        let duration = match style {
+            MessageStyle::Blinking | MessageStyle::Chat => 6.,
+            MessageStyle::Transient => {
+                4. + (text.chars().filter(|c| *c == '\n').count() as f32).min(4.)
+            }
         };
         self.messages.push(Message {
             text,
-            blinking,
+            style,
             start: time,
             duration,
             shade: 255,
@@ -298,7 +319,10 @@ impl MessageQueue {
         for i in (0..self.messages.len()).rev() {
             let m = &self.messages[i];
             let newer = self.messages.len() - i - 1;
-            if time >= m.start + f64::from(m.duration) || newer >= 3 || (newer > 0 && !m.blinking) {
+            if time >= m.start + f64::from(m.duration)
+                || newer >= 3
+                || (newer > 0 && m.style == MessageStyle::Transient)
+            {
                 self.messages.remove(i);
             }
         }
@@ -308,12 +332,11 @@ impl MessageQueue {
         for m in &mut self.messages {
             let remain = (m.start + f64::from(m.duration) - time) as f32;
             let elapsed = (time - m.start) as f32;
-            let mut factor = if m.blinking {
-                remain.clamp(0., 1.)
-            } else {
-                (3. * elapsed).min(remain).clamp(0., 1.)
+            let mut factor = match m.style {
+                MessageStyle::Blinking | MessageStyle::Chat => remain.clamp(0., 1.),
+                MessageStyle::Transient => (3. * elapsed).min(remain).clamp(0., 1.),
             };
-            if m.blinking && time - m.start < 0.417 {
+            if m.style == MessageStyle::Blinking && time - m.start < 0.417 {
                 let angle = std::f32::consts::PI * 12. * elapsed;
                 let cosine = f64::from(angle).cos() as f32;
                 factor *= 0.25 + (1. - 0.25) * (0.5 * (1. - cosine));

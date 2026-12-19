@@ -97,7 +97,7 @@ pub fn start(
     app.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
         4 * 1024 * 1024,
     ));
-    crate::client_presentation::install(&mut app, false)?;
+    crate::client_presentation::install(&mut app, false, sc_client::chat::ChatLog::default())?;
     app.run();
     Ok(())
 }

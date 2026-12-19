@@ -686,6 +686,8 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 pub fn verify() -> Result<Report, String> {
+    use sc_client::bridge::MessageStyle;
+
     #[derive(Deserialize)]
     struct Reference {
         cases: Vec<Case>,
@@ -705,7 +707,30 @@ pub fn verify() -> Result<Report, String> {
     #[derive(Deserialize)]
     struct Frame {
         time: f64,
-        messages: Vec<Message>,
+        messages: Vec<ExpectedMessage>,
+    }
+    #[derive(Deserialize)]
+    struct ExpectedMessage {
+        text: String,
+        blinking: bool,
+        start: f64,
+        duration: f32,
+        shade: u8,
+    }
+    impl From<ExpectedMessage> for Message {
+        fn from(expected: ExpectedMessage) -> Self {
+            Self {
+                text: expected.text,
+                style: if expected.blinking {
+                    MessageStyle::Blinking
+                } else {
+                    MessageStyle::Transient
+                },
+                start: expected.start,
+                duration: expected.duration,
+                shade: expected.shade,
+            }
+        }
     }
     let reference: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         sc_core::test_fixtures::include_fixture_bytes!("messages24/reference.json.gz"),
@@ -722,10 +747,11 @@ pub fn verify() -> Result<Report, String> {
             }
             queue.update(f.time);
             report.frames += 1;
-            if queue.messages != f.messages && report.differences.len() < 6 {
+            let expected: Vec<_> = f.messages.into_iter().map(Message::from).collect();
+            if queue.messages != expected && report.differences.len() < 6 {
                 report.differences.push(format!(
                     "message HUD {} {}: {:?} != {:?}",
-                    c.name, f.time, queue.messages, f.messages
+                    c.name, f.time, queue.messages, expected
                 ));
             }
         }

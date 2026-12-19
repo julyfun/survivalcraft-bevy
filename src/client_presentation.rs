@@ -128,7 +128,16 @@ fn clothing_view_active(
     game.started || client.connected || game.page == Page::PlayerSetup || display.is_open()
 }
 
-pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String> {
+pub(super) fn install(
+    app: &mut App,
+    audits_enabled: bool,
+    mut chat_log: sc_client::chat::ChatLog,
+) -> Result<(), String> {
+    let client = app.world().resource::<client::Client>();
+    if client.connected {
+        chat_log.bind(client.world_id, &client.chat_token);
+    }
+    app.insert_resource(chat_log);
     ui::layout_updates::install(app);
     #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
     {

@@ -416,12 +416,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(pack) = presentation_pack {
         asset_pack::install(&mut app, assets.clone(), pack)?;
     }
-    let mut initial_chat = sc_client::chat::ChatLog::with_storage(config_root.join("chat"));
-    if connection.connected {
-        initial_chat.bind(connection.world_id, &connection.chat_token);
-    }
     app.insert_resource(world_ready::Diagnostics(false))
-        .insert_resource(initial_chat)
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(CaptureWindow(false))
@@ -489,7 +484,11 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(lightning_ui::Audit::new(false, false))
         .insert_resource(sky_ui::Audit::new(false, false))
         .insert_resource(stars_ui::Audit::new(false, false));
-    client_presentation::install(&mut app, false)?;
+    client_presentation::install(
+        &mut app,
+        false,
+        sc_client::chat::ChatLog::with_storage(config_root.join("chat")),
+    )?;
     #[cfg(all(target_os = "android", not(feature = "android-profile")))]
     android_scene_scale::install(&mut app, None);
     #[cfg(all(target_os = "android", feature = "android-profile"))]
