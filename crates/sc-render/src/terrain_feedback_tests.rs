@@ -628,6 +628,7 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
             fire_meshes: default(),
             lamp_sources: default(),
             has_lamps: false,
+            horizon: default(),
             jobs: default(),
             last_stream: None,
         })

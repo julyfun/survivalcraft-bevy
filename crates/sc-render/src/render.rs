@@ -31,6 +31,7 @@ mod pumpkin_terrain_acceptance;
 mod terrain_feedback_tests;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod web_mesh;
+pub mod horizon;
 
 const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
     MeshVertexAttribute::new("ScbPackedColor", 988_540_917, VertexFormat::Unorm16x4);
@@ -120,6 +121,7 @@ pub struct Landscape {
     cutout_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
     fire_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
     pub meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
+    horizon: horizon::Horizon,
     jobs: MeshJobs,
     last_stream: Option<StreamState>,
 }
@@ -134,6 +136,7 @@ impl Landscape {
             .flat_map(|m| m.values().copied())
     }
     pub fn reset(&mut self, commands: &mut Commands) {
+        self.horizon.clear(commands);
         self.lamp_sources.clear();
         self.has_lamps = false;
         self.jobs.0.clear();
@@ -183,6 +186,7 @@ pub fn setup(
         cutout_meshes: default(),
         fire_meshes: default(),
         meshes: default(),
+        horizon: default(),
         jobs: default(),
         last_stream: None,
     });

@@ -51,6 +51,13 @@ pub struct Fog {
     pub vertical: f32,
 }
 impl Fog {
+    pub fn extend_to_horizon(&mut self, rain: f32, distance: f32) {
+        let haze = (rain + 30. * self.fog_density).clamp(0., 1.);
+        self.start = lerp(64., 0., haze);
+        self.density = 1. / (lerp(distance, 384., haze) - self.start);
+        self.vertical = lerp(0.55, 1., haze);
+    }
+
     fn integral(&self, y: f32) -> f32 {
         let t = ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.);
         t * t * (3. - 2. * t) * (self.top - self.bottom) + self.bottom

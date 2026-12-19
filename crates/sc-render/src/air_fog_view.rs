@@ -160,7 +160,10 @@ pub fn update(
         *camera.0.forward(),
         (radius * 16) as f32,
     );
-    let fog = air_fog::parameters(&input);
+    let mut fog = air_fog::parameters(&input);
+    if client.seed_lod {
+        fog.extend_to_horizon(input.rain, crate::render::horizon::DISTANCE);
+    }
     let enabled = liquid.active.is_none();
     state.height_enabled = enabled;
     let active = liquid.active.as_ref().map_or_else(

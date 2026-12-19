@@ -19,7 +19,8 @@ pub const LAYER: usize = 4;
 pub fn projection() -> Projection {
     Projection::Perspective(PerspectiveProjection {
         fov: 80f32.to_radians(),
-        far: 2048.,
+        near: 0.1,
+        far: 24_000.,
         ..default()
     })
 }

@@ -274,6 +274,9 @@ pub fn update(
         display.cache = Some(key);
         display.updates += 1;
     }
+    // Keep sky geometry behind distant terrain while preserving angular size.
+    let eye = Vec3::from_array(frame.input.eye);
+    let backdrop = 23_000.;
     for (layer, mut transform, mut visibility) in &mut layers {
         if layer.0 == 1 {
             visibility.set_if_neq(if frame.sky_fog >= 1. {
@@ -284,6 +287,7 @@ pub fn update(
         } else if layer.0 == 5 {
             if let Some(s) = &frame.stars {
                 *transform = Transform::from_matrix(Mat4::from_cols_array_2d(&s.world));
+                transform.scale *= backdrop / 900.;
                 visibility.set_if_neq(if s.visible {
                     Visibility::Visible
                 } else {
@@ -296,11 +300,14 @@ pub fn update(
         } else {
             visibility.set_if_neq(Visibility::Visible);
         }
-        transform.translation = if layer.0 == 0 {
-            Vec3::from_array(frame.input.eye)
-        } else {
-            Vec3::ZERO
-        };
+        if layer.0 == 0 {
+            transform.translation = eye;
+            transform.scale = Vec3::splat(backdrop / 1800.);
+        } else if layer.0 != 1 {
+            let scale = backdrop / 900.;
+            transform.translation = eye * (1. - scale);
+            transform.scale = Vec3::splat(scale);
+        }
     }
     display.frame = Some(frame);
 }

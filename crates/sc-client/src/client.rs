@@ -82,6 +82,7 @@ pub struct Client {
     pub tick: u64,
     pub input: Input,
     pub view_directed_flight: bool,
+    pub seed_lod: bool,
     pub dig_pressed: bool,
     pub can_mount: bool,
     pub riding: Option<sc_world::riding::RidingView>,
@@ -247,6 +248,7 @@ impl Client {
             tick: 0,
             input: Input::default(),
             view_directed_flight: false,
+            seed_lod: false,
             dig_pressed: false,
             can_mount: false,
             riding: None,
@@ -675,6 +677,7 @@ impl Client {
             world_id,
             view_radius_limit,
             view_directed_flight,
+            seed_lod,
             stats,
             rules,
             lightning,
@@ -701,6 +704,7 @@ impl Client {
         sc_world::extensions::require_installed(&rules.extensions)?;
         let mut client = Self::dormant();
         client.view_directed_flight = view_directed_flight;
+        client.seed_lod = seed_lod;
         client.view_radius_limit = view_radius_limit.map(|radius| radius.clamp(3, MAX_VIEW_RADIUS));
         client.stream_radius = VIEW_RADIUS.min(client.view_radius_limit.unwrap_or(VIEW_RADIUS));
         client.remote = io.remote_address().map(|address| RemoteConnection {

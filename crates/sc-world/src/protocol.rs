@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 76;
+pub const VERSION: u32 = 77;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -480,6 +480,7 @@ pub enum ServerMessage {
         view_radius_limit: Option<i32>,
         #[serde(default)]
         view_directed_flight: bool,
+        seed_lod: bool,
         stats: Option<crate::vital_stats::View>,
         rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,

@@ -619,6 +619,7 @@ pub(super) fn install(
                     sun,
                     liquid_fog_ui::update,
                     world_fog_view::sync,
+                    render::horizon::update,
                     air_fog_view::update,
                     air_fog_view::fade_chunks,
                     sky::update,
