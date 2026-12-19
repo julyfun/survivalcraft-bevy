@@ -1,5 +1,5 @@
 //! Browser scheduling and mesh transport. Both clients build with ChunkMesh::build.
-use super::{ChunkMesh, IVec2, Terrain};
+use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, Terrain};
 use sc_world::terrain::mesh_transfer;
 use bevy::{
     asset::RenderAssetUsages,
@@ -134,7 +134,7 @@ fn encode_mesh(mesh: &Mesh) -> Array {
         };
         result.push(&values);
     }
-    let packed_colors = match mesh.attribute(crate::air_fog_view::ATTRIBUTE_PACKED_COLOR) {
+    let packed_colors = match mesh.attribute(ATTRIBUTE_PACKED_COLOR) {
         Some(VertexAttributeValues::Unorm16x4(values)) => {
             Uint16Array::from(values.as_flattened()).into()
         }
@@ -184,7 +184,7 @@ fn decode_mesh(data: Array) -> Mesh {
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect();
         mesh.insert_attribute(
-            crate::air_fog_view::ATTRIBUTE_PACKED_COLOR,
+            ATTRIBUTE_PACKED_COLOR,
             VertexAttributeValues::Unorm16x4(colors),
         );
     }

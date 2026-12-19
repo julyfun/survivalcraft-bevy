@@ -313,6 +313,7 @@ pub(super) fn install(
         })
         .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin)
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
+        .add_plugins(MaterialPlugin::<render::TerrainMaterial>::default())
         .add_plugins(world_ready::ReadyPlugin)
         .init_resource::<PresentationStage>()
         .init_resource::<inventory_skin::Images>()

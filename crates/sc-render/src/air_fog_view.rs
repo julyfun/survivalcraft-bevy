@@ -3,22 +3,21 @@ use sc_client::{
     Player,
     Session,
 };
-use crate::air_fog::{self, Fog, Input};
+use crate::{
+    air_fog::{self, Fog, Input},
+    render::TerrainMaterial,
+};
 use sc_world::terrain::{Terrain, key};
 use bevy::{
-    mesh::{MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat},
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
+    mesh::MeshTag,
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
-        render_resource::{
-            AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
-        },
+        render_resource::{AsBindGroup, ShaderType},
         storage::ShaderBuffer,
     },
     shader::ShaderRef,
 };
-pub const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
-    MeshVertexAttribute::new("ScbPackedColor", 988_540_917, VertexFormat::Unorm16x4);
 pub type FogMaterial = ExtendedMaterial<StandardMaterial, FogExtension>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct Uniform {
@@ -58,7 +57,6 @@ impl Uniform {
 }
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)]
 #[uniform(101, Uniform)]
-#[bind_group_data(bool)]
 pub struct FogExtension {
     pub fog: Uniform,
     #[storage(102, read_only, visibility(fragment))]
@@ -66,78 +64,21 @@ pub struct FogExtension {
     /// Native material probes carry fixed source parameters.
     pub fixed: bool,
     pub model: bool,
-    terrain: bool,
 }
 impl From<&FogExtension> for Uniform {
     fn from(extension: &FogExtension) -> Self {
         extension.fog.material(extension.fixed, extension.model)
     }
 }
-impl From<&FogExtension> for bool {
-    fn from(extension: &FogExtension) -> Self {
-        extension.terrain
-    }
-}
 impl MaterialExtension for FogExtension {
     fn fragment_shader() -> ShaderRef {
         "shaders/air_fog.wesl".into()
-    }
-    fn specialize(
-        _: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        layout: &MeshVertexBufferLayoutRef,
-        key: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        if key.bind_group_data
-            && let Some(fragment) = &mut descriptor.fragment
-        {
-            fragment.shader_defs.push("SCB_TERRAIN".into());
-            #[cfg(all(target_os = "android", feature = "android-profile"))]
-            let unlit = crate::android_profile::unlit_terrain_shader();
-            #[cfg(not(all(target_os = "android", feature = "android-profile")))]
-            let unlit = true;
-            if unlit {
-                fragment.shader_defs.push("SCB_UNLIT_TERRAIN".into());
-            }
-        }
-        if layout.0.contains(ATTRIBUTE_PACKED_COLOR)
-            && !layout.0.contains(Mesh::ATTRIBUTE_COLOR)
-        {
-            let prepass = descriptor
-                .vertex
-                .shader_defs
-                .iter()
-                .any(|def| *def == "PREPASS_PIPELINE".into());
-            let location = if prepass { 7 } else { 5 };
-            if let Ok(packed) = layout
-                .0
-                .get_layout(&[ATTRIBUTE_PACKED_COLOR.at_shader_location(location)])
-                && let Some(attr) = packed.attributes.first()
-                && let Some(buffer) = descriptor.vertex.buffers.first_mut()
-            {
-                buffer.attributes.push(*attr);
-                descriptor.vertex.shader_defs.push("VERTEX_COLORS".into());
-                if let Some(fragment) = &mut descriptor.fragment {
-                    fragment.shader_defs.push("VERTEX_COLORS".into());
-                }
-            }
-        }
-        Ok(())
     }
 }
 pub fn material(base: StandardMaterial) -> FogMaterial {
     FogMaterial {
         base,
         extension: default(),
-    }
-}
-pub fn terrain_material(base: StandardMaterial) -> FogMaterial {
-    FogMaterial {
-        base,
-        extension: FogExtension {
-            terrain: true,
-            ..default()
-        },
     }
 }
 #[derive(Resource, Default)]
@@ -201,11 +142,12 @@ pub fn update(
     (world, game, client, options): FogInput,
     mut liquid: ResMut<sc_client::bridge::LiquidFogPresentation>,
     mut camera: Single<(&Transform, &mut DistanceFog), With<Player>>,
-    surfaces: Res<Assets<FogMaterial>>,
+    terrain: Res<Assets<TerrainMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut state: ResMut<Presentation>,
     mut clear: ResMut<ClearColor>,
 ) {
+    state.terrain_materials = terrain.len();
     if !game.started {
         state.height_enabled = false;
         return;
@@ -241,12 +183,6 @@ pub fn update(
         state.uniform = uniform;
     }
     state.active = Some(active);
-    if surfaces.is_changed() {
-        state.terrain_materials = surfaces
-            .iter()
-            .filter(|(_, m)| m.base.fog_enabled && !m.extension.fixed)
-            .count();
-    }
     if enabled {
         camera.1.color = Color::srgb_u8(fog.color[0], fog.color[1], fog.color[2]);
         camera.1.falloff = FogFalloff::Linear {
@@ -271,7 +207,10 @@ pub fn update(
 pub fn fade_chunks(
     air: Res<Presentation>,
     time: Res<Time<Real>>,
-    mut chunks: Query<(&Transform, &mut MeshTag, &mut Visibility), With<MeshMaterial3d<FogMaterial>>>,
+    mut chunks: Query<
+        (&Transform, &mut MeshTag, &mut Visibility),
+        With<MeshMaterial3d<TerrainMaterial>>,
+    >,
 ) {
     let Some(input) = air.input else { return };
     let eye = Vec3::from_array(input.eye).xz();

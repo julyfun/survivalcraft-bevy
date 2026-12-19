@@ -5,7 +5,10 @@ use sc_client::{
     Session,
     client::Client,
 };
-use crate::{air_fog_view::FogMaterial, render::Landscape};
+use crate::{
+    air_fog_view::FogMaterial,
+    render::{Landscape, TerrainMaterial},
+};
 use sc_world::terrain::Terrain;
 use bevy::{
     asset::{AssetId, UntypedAssetId},
@@ -45,6 +48,19 @@ struct Target {
     mesh: AssetId<Mesh>,
     material: UntypedAssetId,
 }
+
+fn target<M: Material>(
+    entity: Entity,
+    meshes: &Query<(&Mesh3d, &MeshMaterial3d<M>)>,
+) -> Option<Target> {
+    let (mesh, material) = meshes.get(entity).ok()?;
+    Some(Target {
+        entity,
+        mesh: mesh.id(),
+        material: material.id().untyped(),
+    })
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Status {
     pub light_chunks: usize,
@@ -150,7 +166,8 @@ fn request(
     scene: Option<Res<Landscape>>,
     world: Res<Terrain>,
     camera: Option<Single<Entity, With<Player>>>,
-    meshes: Query<(&Mesh3d, &MeshMaterial3d<FogMaterial>)>,
+    chunks: Query<(&Mesh3d, &MeshMaterial3d<TerrainMaterial>)>,
+    models: Query<(&Mesh3d, &MeshMaterial3d<FogMaterial>)>,
     roots: Query<(Entity, &WorldAssetRoot), With<EntryScene>>,
     children: Query<&Children>,
     assets: Res<AssetServer>,
@@ -197,23 +214,16 @@ fn request(
         && images
             .get(&atlas.image)
             .is_some_and(|image| image.texture_descriptor.size.width >= 32);
-    let target = |entity| {
-        let (mesh, material) = meshes.get(entity).ok()?;
-        Some(Target {
-            entity,
-            mesh: mesh.id(),
-            material: material.id().untyped(),
-        })
-    };
+    let chunk = |entity| target(entity, &chunks);
     for z in -1..=1 {
         for x in -1..=1 {
             let k = center + IVec2::new(x, z);
-            if let Some(opaque) = scene.meshes.get(&k).copied().and_then(target) {
+            if let Some(opaque) = scene.meshes.get(&k).copied().and_then(chunk) {
                 targets.push(opaque);
             } else {
                 cpu_ready = false;
             }
-            targets.extend(scene.cutout_entity(k).and_then(target));
+            targets.extend(scene.cutout_entity(k).and_then(chunk));
             // A GPU-ready mesh built before its first light packet is still
             // black. Keep the loading screen until lit geometry is uploaded.
             cpu_ready &=
@@ -229,7 +239,9 @@ fn request(
                 continue;
             }
             let before = targets.len();
-            targets.extend(children.iter_descendants(root).filter_map(target));
+            targets.extend(
+                children.iter_descendants(root).filter_map(|e| target(e, &models)),
+            );
             cpu_ready &= assets.is_loaded_with_dependencies(asset.id()) && targets.len() > before;
         }
     }

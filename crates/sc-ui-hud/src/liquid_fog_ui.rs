@@ -70,7 +70,7 @@ mod tests {
         .init_asset::<Image>()
         .init_asset::<Mesh>()
         .init_asset::<SkyMaterial>()
-        .init_asset::<air_fog_view::FogMaterial>()
+        .init_asset::<sc_render::render::TerrainMaterial>()
         .init_asset::<ShaderBuffer>()
         .init_resource::<ClearColor>()
         .init_resource::<Presentation>()

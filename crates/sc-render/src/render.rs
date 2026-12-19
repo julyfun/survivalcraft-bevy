@@ -6,8 +6,17 @@ use bevy::{
         primitives::{Aabb, MeshAabb},
         visibility::NoAutoAabb,
     },
-    mesh::{Indices, MeshTag, PrimitiveTopology},
+    mesh::{
+        Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology,
+        VertexFormat,
+    },
+    pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
+    render::{
+        render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
+        storage::ShaderBuffer,
+    },
+    shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -19,6 +28,75 @@ mod pumpkin_terrain_acceptance;
 mod terrain_feedback_tests;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod web_mesh;
+
+const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
+    MeshVertexAttribute::new("ScbPackedColor", 988_540_917, VertexFormat::Unorm16x4);
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+#[bind_group_data(bool)]
+pub struct TerrainMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    image: Handle<Image>,
+    #[uniform(2)]
+    alpha_cutoff: f32,
+    #[storage(102, read_only, visibility(fragment))]
+    shared_fog: Handle<ShaderBuffer>,
+    double_sided: bool,
+}
+
+impl From<&TerrainMaterial> for bool {
+    fn from(material: &TerrainMaterial) -> Self {
+        material.double_sided
+    }
+}
+
+impl Material for TerrainMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/terrain.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.alpha_cutoff > 0. {
+            AlphaMode::Mask(self.alpha_cutoff)
+        } else {
+            AlphaMode::Opaque
+        }
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data {
+            descriptor.primitive.cull_mode = None;
+        }
+        // MeshPipeline already handles standard colors and both UV channels.
+        if layout.0.contains(ATTRIBUTE_PACKED_COLOR) && !layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+            let packed = layout
+                .0
+                .get_layout(&[ATTRIBUTE_PACKED_COLOR.at_shader_location(5)])?;
+            descriptor.vertex.buffers[0]
+                .attributes
+                .extend(packed.attributes);
+            descriptor.vertex.shader_defs.push("VERTEX_COLORS".into());
+            if let Some(fragment) = &mut descriptor.fragment {
+                fragment.shader_defs.push("VERTEX_COLORS".into());
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct StreamState {
@@ -33,9 +111,9 @@ struct StreamState {
 pub struct Landscape {
     pub lamp_sources: HashMap<IVec2, Vec<(IVec3, u8, u8)>>,
     pub has_lamps: bool,
-    material: Handle<crate::air_fog_view::FogMaterial>,
-    cutout_material: Handle<crate::air_fog_view::FogMaterial>,
-    fire_material: Handle<crate::air_fog_view::FogMaterial>,
+    material: Handle<TerrainMaterial>,
+    cutout_material: Handle<TerrainMaterial>,
+    fire_material: Handle<TerrainMaterial>,
     cutout_meshes: HashMap<IVec2, Entity>,
     fire_meshes: HashMap<IVec2, Entity>,
     pub meshes: HashMap<IVec2, Entity>,
@@ -69,7 +147,7 @@ pub fn setup(
     assets: Res<AssetServer>,
     atlas: Res<crate::world_texture::WorldAtlas>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
+    mut terrain: ResMut<Assets<TerrainMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -80,32 +158,21 @@ pub fn setup(
         &mut meshes,
         &mut materials,
     );
-    let mut terrain_material = |alpha_mode| {
-        fog_materials.add(crate::air_fog_view::terrain_material(StandardMaterial {
-            base_color_texture: Some(atlas.image.clone()),
-            perceptual_roughness: 1.,
-            reflectance: 0.,
-            // Propagated block light already accounts for terrain occlusion.
-            unlit: true,
-            alpha_mode,
-            ..default()
-        }))
+    let mask = 0.35;
+    let mut material = |image, alpha_cutoff, double_sided| {
+        terrain.add(TerrainMaterial {
+            image,
+            alpha_cutoff,
+            shared_fog: Handle::default(),
+            double_sided,
+        })
     };
-    let material = terrain_material(AlphaMode::Opaque);
-    let cutout_material = terrain_material(AlphaMode::Mask(0.35));
-    let fire_material = fog_materials.add(crate::air_fog_view::terrain_material(StandardMaterial {
-        base_color_texture: Some(fire_texture),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Mask(0.35),
-        ..default()
-    }));
     commands.insert_resource(Landscape {
         lamp_sources: default(),
         has_lamps: false,
-        material,
-        cutout_material,
-        fire_material,
+        material: material(atlas.image.clone(), 0., false),
+        cutout_material: material(atlas.image.clone(), mask, false),
+        fire_material: material(fire_texture, mask, true),
         cutout_meshes: default(),
         fire_meshes: default(),
         meshes: default(),
@@ -587,7 +654,7 @@ impl MeshBuilder {
         .with_inserted_indices(indices);
         if self.compact {
             mesh.insert_attribute(
-                crate::air_fog_view::ATTRIBUTE_PACKED_COLOR,
+                ATTRIBUTE_PACKED_COLOR,
                 bevy::mesh::VertexAttributeValues::Unorm16x4(self.packed_colors),
             );
         } else {

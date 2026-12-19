@@ -3,6 +3,11 @@ import constants::MATERIAL_BIND_GROUP;
 struct AirFog {color:vec4<f32>,haze:vec4<f32>,layer:vec4<f32>}
 @group(MATERIAL_BIND_GROUP) @binding(101) var<uniform> local_fog:AirFog;
 @group(MATERIAL_BIND_GROUP) @binding(102) var<storage,read> shared_fog:AirFog;
+fn tile_uv(uv:vec2<f32>,center:vec2<f32>)->vec2<f32> {
+    if center.x<0.0 {return uv;}
+    let half_tile=vec2<f32>((0.5-0.001)/16.0);
+    return clamp(uv,center-half_tile,center+half_tile);
+}
 fn parameters(base_alpha:f32)->AirFog {
     if local_fog.haze.w!=0.0 {return local_fog;}
     var air=shared_fog;

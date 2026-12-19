@@ -38,16 +38,12 @@ VARIANTS = {
     "fifo2-aa1-fast": (2, "fifo", "plain", "skip", 1),
     "fifo2-aa1-square-terrain": (2, "fifo", "plain", "skip", 1, "square-terrain"),
     "fifo2-aa1-android-default": (2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics"),
-    "fifo2-aa1-android-pbr-terrain": (
-        2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics",
-        "pbr-terrain-shader", "uncached-corner-light",
-    ),
     "fifo2-aa1-android-uncached-light": (
         2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "uncached-corner-light",
     ),
     "fifo2-aa1-android-reference": (
         2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics", "square-terrain",
-        "pbr-terrain-shader", "uncached-corner-light",
+        "uncached-corner-light",
     ),
     "fifo2-aa1-gpu-full": (2, "fifo", "diagnostics", "skip", 1, "full-diagnostics"),
     "fifo2-aa1-gpu-sampled": (2, "fifo", "diagnostics", "skip", 1, "sampled-diagnostics"),
@@ -511,7 +507,6 @@ def run_variants(device, args, digest):
             expected.append(f"buried mesh culling: {str('new-terrain' in options).lower()}")
         if variant.startswith("fifo2-aa1-android-"):
             expected.append(f"radial terrain: {str('square-terrain' not in options).lower()}")
-            expected.append(f"unlit terrain shader: {str('pbr-terrain-shader' not in options).lower()}")
             expected.append(f"cache corner light: {str('uncached-corner-light' not in options).lower()}")
         elif "square-terrain" in options:
             expected.append("radial terrain: false")

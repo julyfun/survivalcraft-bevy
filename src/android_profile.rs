@@ -2,7 +2,7 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_render::android_profile::{self as terrain, cache_corner_light, radial_terrain, unlit_terrain_shader};
+use sc_render::android_profile::{self as terrain, cache_corner_light, radial_terrain};
 use sc_ui_hud::performance_ui;
 use bevy::{
     diagnostic::DiagnosticsStore,
@@ -91,10 +91,6 @@ impl Settings {
                 bevy::log::info!("SCB benchmark android-profile enabled");
                 bevy::log::info!("SCB benchmark player MSAA: {msaa:?}");
                 bevy::log::info!("SCB benchmark radial terrain: {}", radial_terrain());
-                bevy::log::info!(
-                    "SCB benchmark unlit terrain shader: {}",
-                    unlit_terrain_shader()
-                );
                 bevy::log::info!("SCB benchmark cache corner light: {}", cache_corner_light());
             },
         )
