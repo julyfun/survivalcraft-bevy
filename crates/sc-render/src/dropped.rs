@@ -278,7 +278,7 @@ pub fn update(
         t.translation = t.translation.lerp(target.translation, smooth);
         t.rotation = t.rotation.slerp(target.rotation, smooth);
         let age = game.elapsed - item.creation_time;
-        t.scale = target.scale;
+        t.scale = t.scale.lerp(target.scale, smooth);
         let (vis, distance) = visibility(&game, &camera, Vec3::from_array(item.position));
         visibility_comp.set_if_neq(vis);
         if let Some(current) = materials.get(&drop.material) {
