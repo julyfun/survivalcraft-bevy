@@ -71,22 +71,16 @@ fn setup_panorama(
         .load("imported/Textures/Gui/Panorama.png");
     let material = materials.add(Panorama {
         offset: Vec2::ZERO,
-        image: image.clone(),
+        image,
     });
-    // The standard image pipeline covers startup while the panorama shader compiles.
-    commands
-        .spawn((
-            screen(),
-            Backdrop(material.clone()),
-            ImageNode {
-                color: Color::srgb(0.76, 0.76, 0.76),
-                ..ImageNode::new(image)
-            },
-            Visibility::Hidden,
-            GlobalZIndex(49),
-            Pickable::IGNORE,
-        ))
-        .with_child((screen(), MaterialNode(material), Pickable::IGNORE));
+    commands.spawn((
+        screen(),
+        Backdrop(material.clone()),
+        MaterialNode(material),
+        Visibility::Hidden,
+        GlobalZIndex(49),
+        Pickable::IGNORE,
+    ));
 }
 
 fn scroll_panorama(
