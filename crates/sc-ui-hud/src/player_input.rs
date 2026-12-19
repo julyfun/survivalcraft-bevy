@@ -93,7 +93,7 @@ pub fn move_player(
     {
         client.queue(sc_world::protocol::Intent::WakeUp);
     }
-    let control = focused
+    let move_control = focused
         && !sleep_blocked
         && game.playing
         && game.health > 0.
@@ -101,8 +101,10 @@ pub fn move_player(
         && !game.just_entered
         && !stats_modal
         && (touch_mode
-            || (!crate::survival_hud::pointer_requested(&game, &keys)
+            || (!crate::survival_hud::input_blocked()
                 && !gesture.is_some_and(|g| g.mouse_active())));
+    let control =
+        move_control && (touch_mode || !crate::survival_hud::pointer_requested(&game, &keys));
     let touch = touch
         .as_mut()
         .map_or_else(touch_controls::Frame::default, |state| {
@@ -153,10 +155,14 @@ pub fn move_player(
     p.update_camera(pos, &game, &client, &seats, control);
     let dir = |plus, minus| (pressed(plus) as i8 - pressed(minus) as i8) as f32;
     let keyboard_z = dir(action::BACK, action::FORWARD);
-    client.input.axes = if control {
+    client.input.axes = if move_control {
         [
             (dir(action::RIGHT, action::LEFT) + touch.movement.x).clamp(-1., 1.),
-            dir(action::JUMP, action::CROUCH),
+            if control {
+                dir(action::JUMP, action::CROUCH)
+            } else {
+                0.
+            },
             (keyboard_z + touch.movement.y).clamp(-1., 1.),
         ]
     } else {

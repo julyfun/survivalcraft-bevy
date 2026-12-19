@@ -92,15 +92,19 @@ pub fn visible(game: &Session) -> bool {
     ready(game) && game.world_view_visible()
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+pub(crate) use crate::web_error_ui::blocks_input as input_blocked;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+pub(crate) fn input_blocked() -> bool {
+    false
+}
+
 /// Mouse release is shared by desktop HUD controls in every game mode.
 pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if crate::web_error_ui::blocks_input() {
-        return true;
-    }
-    available(game)
-        && game.playing
-        && (keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight))
+    input_blocked()
+        || (available(game)
+            && game.playing
+            && (keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)))
 }
 
 pub(crate) fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl Bundle {

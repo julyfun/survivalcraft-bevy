@@ -171,7 +171,7 @@ fn time_controls_pointer_releases_game_actions_but_keeps_world_active() {
     app.update();
     let input = &app.world().resource::<Client>().input;
     assert!(input.active);
-    assert_eq!(input.axes, [0.; 3]);
+    assert_eq!(input.axes, [0., 0., -1.]);
     assert!(!input.dig && !input.aim && !input.use_item && !input.jump);
     assert_eq!(
         app.world().entity(camera).get::<Player>().unwrap().yaw,
