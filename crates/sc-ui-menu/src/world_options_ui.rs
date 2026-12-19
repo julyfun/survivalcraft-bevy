@@ -2,7 +2,7 @@
 use super::*;
 use crate::{client_options::state_key, option_rows};
 use bevy::ui_widgets::{SliderRange, SliderStep, SliderValue, ValueChange};
-use sc_core::noise::{BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS};
+use sc_core::noise::{BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS, is_flat_terrain, is_island_terrain};
 use sc_ui_hud::ui::pause;
 use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
 
@@ -235,15 +235,19 @@ impl WorldSlider {
         }
     }
 
-    fn enabled(self, browser: &Browser) -> bool {
+    fn applicable(self, form: &Settings) -> bool {
         match self {
-            Self::Days => browser.can_edit_seasons() && browser.form.seasons,
-            Self::Year => browser.can_edit_seasons(),
-            Self::Island(_) => browser.can_edit_terrain() && matches!(browser.form.terrain, 1 | 3),
-            Self::Level | Self::Roughness => {
-                browser.can_edit_terrain() && browser.form.terrain >= 2
-            }
-            Self::Biome => browser.can_edit_terrain() && browser.form.terrain < 2,
+            Self::Days => form.seasons,
+            Self::Island(_) => is_island_terrain(form.terrain),
+            Self::Level | Self::Roughness => is_flat_terrain(form.terrain),
+            Self::Biome => !is_flat_terrain(form.terrain),
+            Self::Year | Self::Temperature | Self::Humidity | Self::SeaLevel => true,
+        }
+    }
+
+    fn editable(self, browser: &Browser) -> bool {
+        match self {
+            Self::Days | Self::Year => browser.can_edit_seasons(),
             _ => browser.can_edit_terrain(),
         }
     }
@@ -256,7 +260,10 @@ impl WorldSlider {
         assets: &AssetServer,
     ) {
         let form = &browser.form;
-        let enabled = self.enabled(browser);
+        if !self.applicable(form) {
+            return;
+        }
+        let enabled = self.editable(browser);
         let indexed = |key, values: &[f32], value| {
             (
                 key,
@@ -345,7 +352,7 @@ fn slide(
     let Ok((&setting, range, displayed)) = sliders.get(event.source) else {
         return;
     };
-    if !setting.enabled(&browser) {
+    if !setting.applicable(&browser.form) || !setting.editable(&browser) {
         return;
     }
     let mut value = range.clamp(event.value);

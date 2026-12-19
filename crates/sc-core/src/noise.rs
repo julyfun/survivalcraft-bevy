@@ -100,6 +100,14 @@ pub const SURFACE_BLOCKS: [i32; 19] = [
 ];
 pub const SEA: i32 = 64;
 
+pub fn is_flat_terrain(terrain: u8) -> bool {
+    terrain >= 2
+}
+
+pub fn is_island_terrain(terrain: u8) -> bool {
+    matches!(terrain, 1 | 3)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Continent {
@@ -134,11 +142,11 @@ impl Default for Continent {
 
 impl Continent {
     pub fn flat(&self) -> bool {
-        self.terrain >= 2
+        is_flat_terrain(self.terrain)
     }
 
     pub fn is_island(&self) -> bool {
-        matches!(self.terrain, 1 | 3)
+        is_island_terrain(self.terrain)
     }
 
     pub fn valid(&self) -> bool {
