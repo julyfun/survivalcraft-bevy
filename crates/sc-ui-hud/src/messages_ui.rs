@@ -71,6 +71,10 @@ impl ChatComposer {
         self.open || self.closed_this_frame || self.opened_this_frame
     }
 
+    pub(crate) fn expanded(&self, game: &Session) -> bool {
+        self.open && panel_visible(game)
+    }
+
     pub fn reset(&mut self, hooks: Option<&PlatformTextHooks>) {
         if self.native_active
             && let Some(hooks) = hooks
@@ -545,17 +549,15 @@ pub fn apply_submit(
     }
 }
 
-type BackdropNodes<'w, 's> = Query<
+type ChatExpansionNodes<'w, 's> = Query<
     'w,
     's,
     &'static mut Node,
-    (With<ChatBackdrop>, Without<Line>, Without<ChatDrawer>, Without<ChatError>),
->;
-type DrawerNodes<'w, 's> = Query<
-    'w,
-    's,
-    &'static mut Node,
-    (With<ChatDrawer>, Without<Line>, Without<ChatBackdrop>, Without<ChatError>),
+    (
+        Or<(With<ChatBackdrop>, With<ChatDrawer>)>,
+        Without<Line>,
+        Without<ChatError>,
+    ),
 >;
 type ErrorLabels<'w, 's> = Query<
     'w,
@@ -595,6 +597,10 @@ fn message_text_layout(justify: Justify) -> TextLayout {
     TextLayout::new(justify, LineBreak::WordOrCharacter)
 }
 
+fn panel_visible(game: &Session) -> bool {
+    game.started && (matches!(game.page, Page::Home | Page::Pause) || game.page.inventory_open())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     mut commands: Commands,
@@ -606,8 +612,7 @@ pub fn update(
     mut composer: ResMut<ChatComposer>,
     mut panel: Single<&mut Visibility, With<Panel>>,
     (mut lines, mut line_avatars, mut line_texts): ToastLines,
-    mut backdrop: BackdropNodes,
-    mut drawer: DrawerNodes,
+    mut expansion_nodes: ChatExpansionNodes,
     mut error_label: ErrorLabels,
     mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<ChatScroll>>,
     messages: Query<(Entity, Option<&Children>), With<ChatMessages>>,
@@ -618,20 +623,13 @@ pub fn update(
         log.update_toasts(now);
         log.tick_flush(now);
     }
-    let show_panel = game.started
-        && (matches!(game.page, Page::Home | Page::Pause) || game.page.inventory_open());
-    **panel = if show_panel {
+    **panel = if panel_visible(&game) {
         Visibility::Visible
     } else {
         Visibility::Hidden
     };
-    let expanded = composer.open && show_panel;
-    for mut node in &mut backdrop {
-        node.reborrow()
-            .map_unchanged(|n| &mut n.display)
-            .set_if_neq(if expanded { Display::Flex } else { Display::None });
-    }
-    for mut node in &mut drawer {
+    let expanded = composer.expanded(&game);
+    for mut node in &mut expansion_nodes {
         node.reborrow()
             .map_unchanged(|n| &mut n.display)
             .set_if_neq(if expanded { Display::Flex } else { Display::None });

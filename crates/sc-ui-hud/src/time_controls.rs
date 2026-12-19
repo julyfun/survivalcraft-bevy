@@ -1,5 +1,5 @@
 //! Creative controls share one mouse/touch path and dispatch intents to the authority.
-use crate::survival_hud;
+use crate::{messages_ui::ChatComposer, survival_hud};
 use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
@@ -207,7 +207,7 @@ pub struct MoreInput<'w> {
     editor: Option<Res<'w, crate::edit_ui::State>>,
     stats: Option<Res<'w, crate::vital_stats_ui::DialogState>>,
     category: Option<Res<'w, crate::creative_ui::CategoryDialog>>,
-    chat: Option<ResMut<'w, crate::messages_ui::ChatComposer>>,
+    chat: Option<ResMut<'w, ChatComposer>>,
 }
 
 impl MoreInput<'_> {
@@ -215,13 +215,10 @@ impl MoreInput<'_> {
         if self.game.page == Page::Pause || !action.visible(&self.game) || self.blocked() {
             return;
         }
-        match action.intent() {
-            Some(intent) => self.client.queue(intent),
-            None => {
-                if let Some(chat) = self.chat.as_deref_mut() {
-                    chat.request_open();
-                }
-            }
+        if let Some(intent) = action.intent() {
+            self.client.queue(intent);
+        } else if let Some(chat) = self.chat.as_deref_mut() {
+            chat.request_open();
         }
     }
 
@@ -240,13 +237,10 @@ impl MoreInput<'_> {
 pub fn activate(
     event: On<Activate>,
     buttons: Query<&MoreAction>,
-    mut more: ResMut<MoreMenu>,
+    more: Res<MoreMenu>,
     mut input: MoreInput,
 ) {
     if more.open && let Ok(&action) = buttons.get(event.entity) {
-        if matches!(action, MoreAction::Chat) {
-            more.open = false;
-        }
         input.dispatch(action);
     }
 }
@@ -260,7 +254,7 @@ pub fn keyboard(
     if !input.game.playing || keys.get_just_pressed().next().is_none() {
         return;
     }
-    if input.chat.as_deref().is_some_and(crate::messages_ui::ChatComposer::blocks) {
+    if input.chat.as_deref().is_some_and(ChatComposer::blocks) {
         return;
     }
     for action in actions(Some(&more)) {
@@ -275,6 +269,7 @@ pub fn keyboard(
 
 pub fn update(
     game: Res<Session>,
+    composer: Res<ChatComposer>,
     mut more: ResMut<MoreMenu>,
     mut rows: Query<&mut Node, (With<MoreContents>, Without<MoreAction>)>,
     mut buttons: Query<(&MoreAction, &mut Node, Has<bevy::ui::Pressed>, &Children)>,
@@ -305,7 +300,11 @@ pub fn update(
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(display);
-        let active = pressed || matches!(action, MoreAction::Fog) && game.weather.fog_started;
+        let active = match action {
+            MoreAction::Chat => composer.expanded(&game),
+            MoreAction::Fog => pressed || game.weather.fog_started,
+            _ => pressed,
+        };
         let rect = action.rect(active);
         for child in children.iter() {
             if let Ok((mut image, chat)) = icons.get_mut(child) {
@@ -313,9 +312,9 @@ pub fn update(
                     image
                         .reborrow()
                         .map_unchanged(|i| &mut i.image)
-                        .clone_from_if_neq(&chat.0[usize::from(pressed)]);
+                        .clone_from_if_neq(&chat.0[usize::from(active)]);
                 } else if rect.is_none() {
-                    let tint = if pressed {
+                    let tint = if active {
                         Color::srgb(0.6, 0.85, 1.)
                     } else {
                         Color::WHITE
@@ -365,6 +364,7 @@ mod tests {
             .insert_resource(game)
             .insert_resource(connected_client())
             .init_resource::<MoreMenu>()
+            .init_resource::<ChatComposer>()
             .init_resource::<Options>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<crate::creative_ui::CategoryDialog>()

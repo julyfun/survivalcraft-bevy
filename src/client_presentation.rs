@@ -485,7 +485,7 @@ pub(super) fn install(
         .add_systems(
             Update,
             time_controls::update
-                .after(client::receive)
+                .after(messages_ui::input)
                 .run_if(world_active),
         )
         .add_systems(
