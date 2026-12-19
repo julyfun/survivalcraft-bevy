@@ -651,6 +651,18 @@ impl Peer {
         });
     }
 
+    fn recheck_neighbors(&mut self, terrain: &sc_world::terrain::Terrain, k: IVec2) {
+        for n in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y].map(|d| k + d) {
+            if self.hidden.get(&n).is_some_and(|sections| {
+                sections.iter().any(|&sy| !terrain.sealed(n, sy))
+            }) {
+                self.hidden.remove(&n);
+                self.known.remove(&n);
+                self.known_lights.remove(&n);
+            }
+        }
+    }
+
     fn retain_sent(&mut self, center: IVec2) {
         let in_range = |k: &IVec2| {
             sc_world::terrain::in_radial_stream_range(center, *k, self.view_radius)
@@ -938,14 +950,7 @@ impl TerrainBatch {
                         continue;
                     };
                     let bytes = peer.io.send_counted(&message)?;
-                    if known.is_some() {
-                        for n in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y].map(|d| k + d) {
-                            if peer.hidden.remove(&n).is_some() {
-                                peer.known.remove(&n);
-                                peer.known_lights.remove(&n);
-                            }
-                        }
-                    }
+                    peer.recheck_neighbors(core.simulation.terrain(), k);
                     peer.known.insert(k, revision);
                     bytes
                 };
@@ -2527,6 +2532,25 @@ mod transport_tests {
             sync.lag.observe(121, 100);
         }
         assert_eq!(sync.lag.finish_window(), None);
+    }
+
+    #[test]
+    fn exposed_neighbor_resends_even_when_the_edited_column_was_forgotten() {
+        use sc_world::terrain::Terrain;
+        let k = IVec2::ZERO;
+        let mut world = Terrain::new(42, true);
+        for n in Terrain::mesh_halo(k) {
+            world.ensure(n);
+        }
+        let mut peer = Peer::new(local_pair().0);
+        peer.known.insert(k, 1);
+        peer.known_lights.insert(k, (2, 1));
+        peer.hidden.insert(k, vec![2]);
+        peer.recheck_neighbors(&world, IVec2::X);
+        assert!(peer.known.contains_key(&k));
+        world.edit(IVec3::new(16, 35, 8), 0);
+        peer.recheck_neighbors(&world, IVec2::X);
+        assert!(peer.known.is_empty() && peer.known_lights.is_empty() && peer.hidden.is_empty());
     }
 
     #[test]

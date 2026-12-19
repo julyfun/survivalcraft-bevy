@@ -97,7 +97,9 @@ impl Chunk {
         self.mesh_version = std::sync::Arc::default();
     }
     pub fn known(&self, y: i32) -> bool {
-        let sy = (y >> 4) as u16;
+        self.known_section((y >> 4) as u16)
+    }
+    pub(crate) fn known_section(&self, sy: u16) -> bool {
         self.band.contains(&sy) && !self.hidden.contains(&sy)
     }
     pub fn mesh_changes(&self, other: &Self) -> MeshChanges {
@@ -523,7 +525,7 @@ impl Terrain {
         chunk
     }
     /// Every exterior face must be covered by a known, opaque neighbor.
-    fn sealed(&self, k: IVec2, sy: u16) -> bool {
+    pub fn sealed(&self, k: IVec2, sy: u16) -> bool {
         let origin = IVec3::new(k.x * 16, i32::from(sy) * 16, k.y * 16);
         let axes = [IVec3::Z, IVec3::X, IVec3::Y];
         for (axis, n) in axes.into_iter().enumerate() {

@@ -68,7 +68,7 @@ pub fn decode_chunk(mut src: &[u8]) -> Result<Chunk, String> {
     }
     for _ in 0..word(&mut src)? {
         let sy = word(&mut src)?;
-        if !c.known(i32::from(sy) * 16) {
+        if !c.known_section(sy) {
             return Err("Invalid hidden section".into());
         }
         c.hidden.push(sy);
@@ -76,7 +76,7 @@ pub fn decode_chunk(mut src: &[u8]) -> Result<Chunk, String> {
     c.climate = take(&mut src)?.map(|b| (b >> 4, b & 15));
     while !src.is_empty() {
         let sy = word(&mut src)?;
-        if !c.known(i32::from(sy) * 16) || c.cells.0.contains_key(&sy) {
+        if !c.known_section(sy) || c.cells.0.contains_key(&sy) {
             return Err("Invalid section".into());
         }
         let n = word(&mut src)? as usize;
@@ -265,6 +265,11 @@ mod tests {
         assert!(!copy.known(160));
         assert!(copy.known(176));
         assert!(decode_chunk(&bytes[..bytes.len() - 1]).is_err());
+        for conflict in [10, 500] {
+            c.hidden.push(conflict);
+            assert!(decode_chunk(&encode_chunk(&c)).is_err());
+            c.hidden.pop();
+        }
         let mut l = LightSections::uniform(15);
         l.set_index(CHUNK_CELLS - 1, 4);
         assert_eq!(decode_light(&encode_light(&l)).unwrap(), l);
