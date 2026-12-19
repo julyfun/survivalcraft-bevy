@@ -282,11 +282,15 @@ pub fn dialog_frame(node: Node) -> impl Bundle {
     )
 }
 
-pub fn avatar_head(assets: &AssetServer, skin_id: &str, size: f32) -> impl Bundle {
+pub fn avatar_head_texture(assets: &AssetServer, skin_id: &str) -> Handle<Image> {
     let path = sc_core::player_profile::skin_texture_by_id(skin_id);
+    assets.load(format!("imported/{path}"))
+}
+
+pub fn avatar_head(image: Handle<Image>, size: f32) -> (ImageNode, Node) {
     (
         ImageNode {
-            image: assets.load(format!("imported/{path}")),
+            image,
             rect: Some(Rect::new(7., 1., 15., 9.)),
             ..default()
         },

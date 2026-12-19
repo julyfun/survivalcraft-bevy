@@ -4,7 +4,7 @@ use bevy::{
     input_focus::InputFocus,
     picking::events::PointerClick,
     prelude::*,
-    text::{EditableText, TextCursorStyle},
+    text::{EditableText, LineBreak, TextCursorStyle},
     ui_widgets::{Activate, Button, ScrollArea, TextInput},
 };
 use sc_client::{
@@ -26,17 +26,25 @@ pub struct Panel;
 #[derive(Component)]
 pub struct Line(usize);
 #[derive(Component)]
+pub struct LineAvatar;
+#[derive(Component)]
+pub struct LineText;
+#[derive(Component)]
 pub struct ChatBackdrop;
 #[derive(Component)]
 pub struct ChatDrawer;
 #[derive(Component)]
 pub struct ChatScroll;
 #[derive(Component)]
+pub struct ChatMessages;
+#[derive(Component)]
 pub struct ChatInput;
 #[derive(Component)]
 pub struct ChatSend;
 #[derive(Component)]
 pub struct ChatError;
+
+const MESSAGE_GAP: f32 = 3.;
 
 #[derive(Resource, Default)]
 pub struct ChatComposer {
@@ -198,20 +206,35 @@ pub fn setup(mut commands: Commands) {
             for i in 0..3 {
                 p.spawn((
                     Line(i),
-                    Text::new(""),
-                    TextFont {
-                        font_size: FontSize::Px(24.),
-                        ..default()
-                    },
-                    TextLayout::justify(Justify::Center),
-                    TextColor(Color::WHITE),
-                    crate::ui::text_effects::TextOutline::with_shadow(),
                     Node {
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.),
                         max_width: Val::Percent(100.),
+                        display: Display::None,
                         ..default()
                     },
                     Pickable::IGNORE,
-                ));
+                ))
+                .with_children(|row| {
+                    let (image, mut node) = frontend::avatar_head(default(), 24.);
+                    node.display = Display::None;
+                    row.spawn((LineAvatar, image, node, Pickable::IGNORE));
+                    row.spawn((
+                        LineText,
+                        Text::new(""),
+                        TextFont::from_font_size(24.),
+                        message_text_layout(Justify::Center),
+                        crate::ui::text_effects::TextOutline::with_shadow(),
+                        Node {
+                            min_width: Val::Px(0.),
+                            flex_shrink: 1.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                });
             }
             p.spawn((
                 ChatDrawer,
@@ -243,14 +266,25 @@ pub fn setup(mut commands: Commands) {
                         let scroll = frontend::scroll_area_with_padding(
                             box_node,
                             UiRect::axes(Val::Px(6.), Val::Px(4.)),
-                            |_| {},
+                            |scroll| {
+                                scroll.spawn((
+                                    ChatMessages,
+                                    Node {
+                                        width: Val::Percent(100.),
+                                        flex_direction: FlexDirection::Column,
+                                        flex_shrink: 0.,
+                                        margin: UiRect::top(Val::Auto),
+                                        row_gap: Val::Px(MESSAGE_GAP),
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                            },
                         );
                         box_node
                             .commands()
                             .entity(scroll)
-                            .insert((ChatScroll, ScrollArea))
-                            .entry::<Node>()
-                            .and_modify(|mut n| n.justify_content = JustifyContent::FlexEndSafe);
+                            .insert((ChatScroll, ScrollArea));
                     });
                 drawer.spawn((
                     ChatError,
@@ -534,6 +568,37 @@ type ErrorLabels<'w, 's> = Query<
     (&'static mut Text, &'static mut Node),
     (With<ChatError>, Without<Line>, Without<ChatBackdrop>, Without<ChatDrawer>),
 >;
+type LineAvatars<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut ImageNode, &'static mut Node),
+    (
+        With<LineAvatar>,
+        Without<Line>,
+        Without<ChatBackdrop>,
+        Without<ChatDrawer>,
+        Without<ChatError>,
+    ),
+>;
+type LineTexts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Text,
+        &'static mut TextColor,
+        &'static mut TextShadow,
+    ),
+    (With<LineText>, Without<ChatError>),
+>;
+type ToastLines<'w, 's> = (
+    Query<'w, 's, (&'static Line, &'static mut Node, &'static Children)>,
+    LineAvatars<'w, 's>,
+    LineTexts<'w, 's>,
+);
+
+fn message_text_layout(justify: Justify) -> TextLayout {
+    TextLayout::new(justify, LineBreak::WordOrCharacter)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn update(
@@ -545,12 +610,13 @@ pub fn update(
     mut chat_log: Option<ResMut<ChatLog>>,
     mut composer: ResMut<ChatComposer>,
     mut panel: Single<&mut Visibility, With<Panel>>,
-    mut lines: Query<(&Line, &mut Text, &mut TextColor, &mut TextShadow, &mut Node)>,
+    (mut lines, mut line_avatars, mut line_texts): ToastLines,
     mut backdrop: BackdropNodes,
     mut drawer: DrawerNodes,
     mut error_label: ErrorLabels,
-    mut scroll: Query<(Entity, &ComputedNode, &mut ScrollPosition, Option<&Children>), With<ChatScroll>>,
-    row_nodes: Query<&ComputedNode, Without<ChatScroll>>,
+    mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<ChatScroll>>,
+    messages: Query<(Entity, Option<&Children>), With<ChatMessages>>,
+    row_nodes: Query<&ComputedNode>,
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(log) = chat_log.as_deref_mut() {
@@ -575,28 +641,48 @@ pub fn update(
             .map_unchanged(|n| &mut n.display)
             .set_if_neq(if expanded { Display::Flex } else { Display::None });
     }
-    for (line, mut text, mut color, mut shadow, mut node) in &mut lines {
-        if !expanded
+    for (line, mut node, children) in &mut lines {
+        let display = if !expanded
             && let Some(log) = chat_log.as_deref()
             && let Some(toast) = log.toasts.get(line.0)
             && let Some(entry) = log.entry(toast.id)
+            && let [avatar, text] = **children
+            && let Ok((mut image, mut avatar_node)) = line_avatars.get_mut(avatar)
+            && let Ok((mut text, mut color, mut shadow)) = line_texts.get_mut(text)
         {
             let label = entry.display_text();
             sc_i18n::native_fonts::set_text(&mut text, &label);
             let alpha = f32::from(toast.shade) / 255.;
-            color.set_if_neq(TextColor(Color::WHITE.with_alpha(alpha)));
+            let foreground = Color::WHITE.with_alpha(alpha);
+            color.set_if_neq(TextColor(foreground));
             shadow
                 .reborrow()
                 .map_unchanged(|shadow| &mut shadow.color)
                 .set_if_neq(Color::BLACK.with_alpha(alpha));
-            node.reborrow()
+            let avatar_display = if let ChatKind::Chat { skin, .. } = &entry.kind {
+                image
+                    .reborrow()
+                    .map_unchanged(|image| &mut image.image)
+                    .set_if_neq(frontend::avatar_head_texture(&assets, skin));
+                image
+                    .reborrow()
+                    .map_unchanged(|image| &mut image.color)
+                    .set_if_neq(foreground);
+                Display::Flex
+            } else {
+                Display::None
+            };
+            avatar_node
+                .reborrow()
                 .map_unchanged(|node| &mut node.display)
-                .set_if_neq(Display::Flex);
+                .set_if_neq(avatar_display);
+            Display::Flex
         } else {
-            node.reborrow()
-                .map_unchanged(|node| &mut node.display)
-                .set_if_neq(Display::None);
-        }
+            Display::None
+        };
+        node.reborrow()
+            .map_unchanged(|node| &mut node.display)
+            .set_if_neq(display);
     }
     for (mut text, mut node) in &mut error_label {
         if expanded
@@ -615,7 +701,8 @@ pub fn update(
     }
     if expanded
         && let Some(log) = chat_log.as_deref()
-        && let Ok((scroll_entity, computed, mut pos, children)) = scroll.single_mut()
+        && let Ok((computed, mut pos)) = scroll.single_mut()
+        && let Ok((messages_entity, children)) = messages.single()
     {
         let scale = computed.inverse_scale_factor();
         let max_y = (computed.content_size().y - computed.size().y).max(0.) * scale;
@@ -628,92 +715,89 @@ pub fn update(
             } else {
                 0
             });
-            let spawn_entry = |p: &mut ChildSpawnerCommands, entry: &sc_client::chat::ChatEntry| {
-                match &entry.kind {
-                    ChatKind::System => {
-                        p.spawn((
-                            Text::new(entry.text.as_str()),
-                            TextFont::from_font_size(18.),
-                            TextColor(Color::srgb_u8(230, 224, 180)),
-                            Node {
-                                flex_shrink: 0.,
-                                max_width: Val::Percent(100.),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ));
-                    }
-                    ChatKind::Chat { skin, scope, .. } => {
-                        let color = if matches!(scope, ChatScope::Whisper { .. }) {
-                            Color::srgb_u8(205, 180, 255)
-                        } else {
-                            Color::WHITE
-                        };
-                        p.spawn((
-                            Node {
-                                width: Val::Percent(100.),
-                                flex_shrink: 0.,
-                                column_gap: Val::Px(6.),
-                                align_items: AlignItems::FlexStart,
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
-                        .with_children(|row| {
-                            row.spawn((
-                                frontend::avatar_head(&assets, skin, 20.),
-                                Pickable::IGNORE,
-                            ));
-                            row.spawn((
-                                Text::new(entry.display_text().into_owned()),
-                                TextFont::from_font_size(18.),
-                                TextColor(color),
-                                Node {
-                                    flex_grow: 1.,
-                                    min_width: Val::Px(0.),
-                                    ..default()
-                                },
-                                Pickable::IGNORE,
-                            ));
-                        });
-                    }
-                }
-            };
-            if rebuild {
-                commands
-                    .entity(scroll_entity)
-                    .despawn_children()
-                    .with_children(|p| {
-                        for entry in &log.entries {
-                            spawn_entry(p, entry);
-                        }
-                    });
+            let start = if rebuild {
+                commands.entity(messages_entity).despawn_children();
+                0
             } else {
-                let existing = children.map_or(0, Children::len);
-                let evicted = (existing + delta).saturating_sub(log.entries.len());
-                if evicted > 0
-                    && let Some(children) = children
-                {
-                    if !near_bottom {
-                        let dropped: f32 = children
-                            .iter()
-                            .take(evicted)
-                            .filter_map(|child| row_nodes.get(child).ok())
-                            .map(|node| node.size().y * node.inverse_scale_factor())
-                            .sum();
-                        pos.y = (pos.y - dropped).max(0.);
+                if let Some(children) = children {
+                    let evicted = (children.len() + delta).saturating_sub(log.entries.len());
+                    if evicted > 0 && !near_bottom {
+                        pos.y = if evicted < children.len() {
+                            let dropped: f32 = children
+                                .iter()
+                                .take(evicted)
+                                .filter_map(|child| row_nodes.get(child).ok())
+                                .map(|node| node.size().y * node.inverse_scale_factor())
+                                .sum();
+                            (pos.y - dropped - MESSAGE_GAP * evicted as f32).max(0.)
+                        } else {
+                            0.
+                        };
                     }
                     for child in children.iter().take(evicted) {
                         commands.entity(child).despawn();
                     }
                 }
-                let start = log.entries.len() - delta;
-                commands.entity(scroll_entity).with_children(|p| {
-                    for entry in &log.entries[start..] {
-                        spawn_entry(p, entry);
+                log.entries.len() - delta
+            };
+            commands.entity(messages_entity).with_children(|p| {
+                for entry in &log.entries[start..] {
+                    let text = (
+                        Text::new(entry.display_text().into_owned()),
+                        TextFont::from_font_size(18.),
+                        message_text_layout(Justify::Left),
+                        Pickable::IGNORE,
+                    );
+                    match &entry.kind {
+                        ChatKind::System => {
+                            p.spawn((
+                                text,
+                                TextColor(Color::srgb_u8(230, 224, 180)),
+                                Node {
+                                    flex_shrink: 0.,
+                                    max_width: Val::Percent(100.),
+                                    ..default()
+                                },
+                            ));
+                        }
+                        ChatKind::Chat { skin, scope, .. } => {
+                            let color = if matches!(scope, ChatScope::Whisper { .. }) {
+                                Color::srgb_u8(205, 180, 255)
+                            } else {
+                                Color::WHITE
+                            };
+                            p.spawn((
+                                Node {
+                                    width: Val::Percent(100.),
+                                    flex_shrink: 0.,
+                                    column_gap: Val::Px(6.),
+                                    align_items: AlignItems::FlexStart,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|row| {
+                                row.spawn((
+                                    frontend::avatar_head(
+                                        frontend::avatar_head_texture(&assets, skin),
+                                        20.,
+                                    ),
+                                    Pickable::IGNORE,
+                                ));
+                                row.spawn((
+                                    text,
+                                    TextColor(color),
+                                    Node {
+                                        flex_grow: 1.,
+                                        min_width: Val::Px(0.),
+                                        ..default()
+                                    },
+                                ));
+                            });
+                        }
                     }
-                });
-            }
+                }
+            });
             composer.rendered_epoch = log.epoch;
             composer.rendered_total = log.total_pushed;
         }
