@@ -37,7 +37,9 @@ pub struct Animation {
     received: f64,
     drawn: Option<f64>,
     pub updates: u64,
+    quads: Vec<Quad>,
     upload: Option<Arc<AtlasPatch>>,
+    spare: Option<Arc<AtlasPatch>>,
 }
 impl Default for Animation {
     fn default() -> Self {
@@ -54,11 +56,19 @@ impl Animation {
             received: 0.,
             drawn: None,
             updates: 0,
+            quads: Vec::new(),
             upload: None,
+            spare: None,
         }
     }
     pub fn quads(&mut self, time: f64, dt: f32) -> Vec<Quad> {
-        let mut out = Vec::with_capacity(36);
+        self.build_quads(time, dt);
+        std::mem::take(&mut self.quads)
+    }
+
+    fn build_quads(&mut self, time: f64, dt: f32) {
+        self.quads.clear();
+        self.quads.reserve(CENTERS.len() * 9 * 2);
         for (index, slot) in CENTERS.into_iter().enumerate() {
             let rate = if index == 0 { 1. } else { 0.5 };
             let t = rate * time;
@@ -103,7 +113,7 @@ impl Animation {
                         (u + 1. + slot[0] as f32 - offset[0]) / 16.,
                         (v + 1. + slot[1] as f32 - offset[1]) / 16.,
                     ];
-                    out.push(Quad {
+                    self.quads.push(Quad {
                         slot: [slot[0] + dx, slot[1] + dy],
                         min,
                         max,
@@ -112,7 +122,6 @@ impl Animation {
                 }
             }
         }
-        out
     }
 }
 
@@ -132,12 +141,24 @@ struct AtlasPatch {
 
 impl AtlasPatch {
     fn new(image: AssetId<Image>, bytes: &[u8], side: usize, levels: u32) -> Self {
-        let mut regions = Vec::with_capacity(levels as usize);
-        let mut data = Vec::with_capacity(bytes.len() / (16 * 16) * (3 * 6));
+        let mut patch = Self {
+            image,
+            side: side as u32,
+            regions: Vec::with_capacity(levels as usize),
+            data: Vec::with_capacity(bytes.len() / (16 * 16) * (3 * 6)),
+        };
+        patch.fill(bytes, levels);
+        patch
+    }
+
+    fn fill(&mut self, bytes: &[u8], levels: u32) {
+        let Self { regions, data, .. } = self;
+        regions.clear();
+        data.clear();
         let mut offset = 0;
         let [cx, cy] = CENTERS[1];
         for level in 0..levels {
-            let width = side >> level;
+            let width = self.side as usize >> level;
             let tile = width / 16;
             let x = (cx as usize - 1) * tile;
             let y = (cy as usize - 1) * tile;
@@ -162,12 +183,6 @@ impl AtlasPatch {
                 range: start_out..data.len(),
             });
             offset += width * width * 4;
-        }
-        Self {
-            image,
-            side: side as u32,
-            regions,
-            data,
         }
     }
 }
@@ -231,44 +246,65 @@ fn upload_patch(
     *uploaded = Some(patch.clone());
 }
 
+fn blend(src: &[[u8; 4]], dst: &mut [[u8; 4]], alpha: u8) {
+    // Keep both alpha factors exact until the final rounding of each layer.
+    const SCALE: u32 = 255 * 255;
+    let weight = u32::from(alpha);
+    for (src, dst) in src.iter().zip(dst) {
+        let inverse = SCALE - u32::from(src[3]) * weight;
+        if inverse == 0 {
+            *dst = *src;
+            continue;
+        }
+        for c in 0..4 {
+            let sum = u32::from(src[c]) * weight * 255 + u32::from(dst[c]) * inverse;
+            dst[c] = ((sum + SCALE / 2) / SCALE).min(255) as u8;
+        }
+    }
+}
+
 pub fn paint(source: &[u8], bytes: &mut [u8], side: usize, quads: &[Quad], levels: u32) {
     let tile = side / 16;
     let sample = |min: f32, max: f32, i: usize| {
         let uv = min + (max - min) * (i as f32 + 0.5) / tile as f32;
         (uv * side as f32).floor().clamp(0., (side - 1) as f32) as usize
     };
-    let mut columns = Vec::with_capacity(tile);
+    let pairs = quads.as_chunks::<2>().0;
+    let source = source.as_chunks::<4>().0;
+    let pixels = bytes.as_chunks_mut::<4>().0;
     // Restore just these regions before applying original premultiplied blends.
-    for pair in quads.chunks_exact(2) {
+    for pair in pairs {
         let q = pair[0];
         let x = q.slot[0] as usize * tile;
         let y = q.slot[1] as usize * tile;
         for row in y..y + tile {
-            let i = (row * side + x) * 4;
-            bytes[i..i + tile * 4].copy_from_slice(&source[i..i + tile * 4]);
+            let i = row * side + x;
+            pixels[i..i + tile].copy_from_slice(&source[i..i + tile]);
         }
         for q in pair {
             if q.alpha == 0 {
                 continue;
             }
-            let weight = f32::from(q.alpha) / 255.;
-            columns.clear();
-            columns.extend((0..tile).map(|i| sample(q.min[0], q.max[0], i)));
-            for j in 0..tile {
-                let from_row = sample(q.min[1], q.max[1], j) * side * 4;
-                let to_row = ((y + j) * side + x) * 4;
-                let src_row = source[from_row..from_row + side * 4].as_chunks::<4>().0;
-                let dst_row = bytes[to_row..to_row + tile * 4].as_chunks_mut::<4>().0;
-                for (&sx, dst) in columns.iter().zip(dst_row) {
-                    let src = src_row[sx];
-                    let inverse = 1. - f32::from(src[3]) / 255. * weight;
-                    for channel in 0..4 {
-                        dst[channel] = (f32::from(src[channel]) * weight
-                            + f32::from(dst[channel]) * inverse)
-                            .round()
-                            .clamp(0., 255.) as u8;
-                    }
+            // Scrolling normally samples a single contiguous span. Split at clamped edges.
+            let column = |i| sample(q.min[0], q.max[0], i);
+            let mut start = 0;
+            while start < tile {
+                let sx = column(start);
+                let mut end = start + 1;
+                while end < tile && column(end) == sx + (end - start) {
+                    end += 1;
                 }
+                let len = end - start;
+                for j in 0..tile {
+                    let from = sample(q.min[1], q.max[1], j) * side + sx;
+                    let to = (y + j) * side + x + start;
+                    blend(
+                        &source[from..from + len],
+                        &mut pixels[to..to + len],
+                        q.alpha,
+                    );
+                }
+                start = end;
             }
         }
     }
@@ -281,7 +317,7 @@ pub fn paint(source: &[u8], bytes: &mut [u8], side: usize, quads: &[Quad], level
         let (prev_slice, rest) = bytes.split_at_mut(next);
         let prev_mip = &prev_slice[previous..];
         let next_mip = &mut rest[..small * small * 4];
-        for pair in quads.chunks_exact(2) {
+        for pair in pairs {
             let x = pair[0].slot[0] as usize * tile;
             let y = pair[0].slot[1] as usize * tile;
             for j in y..y + tile {
@@ -345,15 +381,23 @@ pub fn update(
         return;
     };
     let dt = (t - animation.previous).max(0.) as f32;
-    let quads = animation.quads(t, dt);
+    animation.build_quads(t, dt);
     animation.previous = t;
-    paint(&atlas.source_pixels, bytes, side, &quads, levels);
-    animation.upload = Some(Arc::new(AtlasPatch::new(
-        atlas.image.id(),
-        bytes,
-        side,
-        levels,
-    )));
+    paint(&atlas.source_pixels, bytes, side, &animation.quads, levels);
+    // Keep writing the current buffer until the render world takes a reference.
+    let Animation { upload, spare, .. } = &mut *animation;
+    if upload.as_ref().is_some_and(|p| Arc::strong_count(p) > 1) {
+        std::mem::swap(upload, spare);
+    }
+    let id = atlas.image.id();
+    if let Some(patch) = upload.as_mut().and_then(Arc::get_mut)
+        && patch.image == id
+        && patch.side as usize == side
+    {
+        patch.fill(bytes, levels);
+    } else {
+        *upload = Some(Arc::new(AtlasPatch::new(id, bytes, side, levels)));
+    }
     animation.drawn = Some(t);
     animation.updates += 1;
 }
