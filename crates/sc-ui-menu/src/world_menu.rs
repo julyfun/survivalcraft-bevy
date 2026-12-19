@@ -1534,14 +1534,20 @@ fn entry_error_text(error: &EntryError, locale: &I18n) -> String {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct PlayerCount {
+    text: String,
+    locked: bool,
+}
+
 fn world_details(
     locale: &I18n,
     save: Option<SaveSummary>,
     mode: Mode,
     access: JoinAccess,
     players: Option<(usize, u16)>,
-) -> String {
-    let mut fields = Vec::with_capacity(4);
+) -> (String, Option<PlayerCount>) {
+    let mut fields = Vec::with_capacity(3);
     if let Some(save) = save {
         fields.push(format_size(save.bytes, 3));
         if let Some(saved) = chrono::DateTime::from_timestamp(save.saved_unix_seconds, 0) {
@@ -1553,16 +1559,18 @@ fn world_details(
         }
     }
     fields.push(locale.mode_name(mode));
-    if access != JoinAccess::NotAllowed && let Some((players, max_players)) = players {
-        fields.push(format!("{players}/{max_players}"));
-    }
-    fields.join(" | ")
+    let count = players
+        .filter(|_| access != JoinAccess::NotAllowed)
+        .map(|(online, max)| PlayerCount {
+            text: format!("{online}/{max}"),
+            locked: access == JoinAccess::PasswordRequired,
+        });
+    (fields.join(" | "), count)
 }
 
 fn server_details(
     locale: &I18n,
     name: &str,
-    mut details: String,
     group: Option<&str>,
     address: SocketAddr,
     version: Option<u32>,
@@ -1577,31 +1585,27 @@ fn server_details(
     if let Some(version) = version {
         endpoint.push(version_text(locale, "ui-server-version", version));
     }
-    if !details.is_empty() && !endpoint.is_empty() {
-        details.push_str(" | ");
-    }
-    details.push_str(&endpoint.join(", "));
-    (title, details)
+    (title, endpoint.join(", "))
 }
 
-fn lock_icon(p: &mut ChildSpawnerCommands) {
-    let brass = Color::srgb_u8(242, 206, 119);
+fn lock_icon(p: &mut ChildSpawnerCommands, color: Color) {
     p.spawn((Node {
-        width: px(16.), height: px(20.), flex_shrink: 0.,
+        width: px(12.), height: px(15.), flex_shrink: 0.,
+        margin: UiRect::right(px(4.)),
         flex_direction: FlexDirection::Column, align_items: AlignItems::Center,
         ..default()
     }, Pickable::IGNORE)).with_children(|p| {
         p.spawn((Node {
-            width: px(12.), height: px(9.),
+            width: px(10.), height: px(7.),
             border: UiRect::new(px(2.), px(2.), px(2.), px(0.)),
-            border_radius: BorderRadius::top(px(6.)),
+            border_radius: BorderRadius::top(px(5.)),
             ..default()
-        }, BorderColor::all(brass), Pickable::IGNORE));
+        }, BorderColor::all(color), Pickable::IGNORE));
         p.spawn((Node {
-            width: px(16.), height: px(11.),
+            width: px(12.), height: px(8.),
             border_radius: BorderRadius::all(px(2.)),
             ..default()
-        }, BackgroundColor(brass), Pickable::IGNORE));
+        }, BackgroundColor(color), Pickable::IGNORE));
     });
 }
 
@@ -1625,8 +1629,8 @@ fn world_row(
     assets: &AssetServer,
     action: Action,
     selected: bool,
-    (name, locked): (&str, bool),
-    details: &str,
+    name: &str,
+    (summary, players, endpoint): (&str, Option<PlayerCount>, &str),
     detail_color: Color,
 ) {
     p.spawn((
@@ -1671,22 +1675,39 @@ fn world_row(
         })
         .with_children(|p| {
             p.spawn(Node {
+                min_width: px(0.),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_child((text(name, 24.), TextLayout::no_wrap()));
+            p.spawn(Node {
                 align_items: AlignItems::Center,
-                column_gap: px(8.),
+                flex_wrap: FlexWrap::Wrap,
                 ..default()
             })
             .with_children(|p| {
-                p.spawn(Node {
-                    min_width: px(0.),
-                    overflow: Overflow::clip(),
-                    ..default()
-                })
-                .with_child((text(name, 24.), TextLayout::no_wrap()));
-                if locked {
-                    lock_icon(p);
+                let detail = |p: &mut ChildSpawnerCommands, s: &str| {
+                    p.spawn((text(s, 18.), TextColor(detail_color)));
+                };
+                if !summary.is_empty() {
+                    detail(p, summary);
+                }
+                if let Some(count) = players {
+                    p.spawn(Node { align_items: AlignItems::Center, flex_shrink: 0., ..default() })
+                        .with_children(|p| {
+                            detail(p, " | ");
+                            if count.locked {
+                                lock_icon(p, detail_color);
+                            }
+                            detail(p, &count.text);
+                        });
+                }
+                if summary.is_empty() {
+                    detail(p, endpoint);
+                } else if !endpoint.is_empty() {
+                    detail(p, &format!(" | {endpoint}"));
                 }
             });
-            p.spawn((text(details, 18.), TextColor(detail_color)));
         });
     })
     .observe(activate);
@@ -1780,25 +1801,25 @@ fn server_list(
         let green = Color::srgb_u8(124, 197, 114);
         let red = Color::srgb_u8(224, 108, 108);
         let incompatible = locale.text("ui-server-version-incompatible");
-        let mut row = |address, group, version, (name, locked): (&str, bool), details, color| {
-            let (title, details) = server_details(locale, name, details, group, address, version);
+        let mut row = |address, group, version, name: &str, (summary, players): (String, _), color| {
+            let (title, endpoint) = server_details(locale, name, group, address, version);
             world_row(
                 p, assets, Action::SelectServer(address), directory.selected == Some(address),
-                (&title, locked), &details, color,
+                &title, (&summary, players, &endpoint), color,
             );
         };
         #[cfg(not(target_arch = "wasm32"))]
         if !managing {
             for (&address, beacon) in &directory.lan {
-                let access = beacon.join_access;
                 let (details, color) = if beacon.version == sc_world::protocol::VERSION {
-                    (world_details(locale, beacon.save, beacon.mode, access, Some((beacon.players, beacon.max_players))), green)
+                    let players = Some((beacon.players, beacon.max_players));
+                    (world_details(locale, beacon.save, beacon.mode, beacon.join_access, players), green)
                 } else {
-                    (incompatible.clone(), red)
+                    ((incompatible.clone(), None), red)
                 };
                 row(
                     address, Some("ui-server-lan"), Some(beacon.version),
-                    (&beacon.name, access == JoinAccess::PasswordRequired), details, color,
+                    &beacon.name, details, color,
                 );
             }
         }
@@ -1808,13 +1829,12 @@ fn server_list(
                 Some(Inspection::Compatible(status)) => {
                     let version = Some(status.version);
                     if let Some(world) = &status.world {
-                        let access = world.rules.join_access;
                         let details = world_details(
-                            locale, world.save, world.rules.mode, access, Some((world.players, world.rules.max_players)),
+                            locale, world.save, world.rules.mode, world.rules.join_access,
+                            Some((world.players, world.rules.max_players)),
                         );
                         return row(
-                            address, group, version,
-                            (&world.rules.name, access == JoinAccess::PasswordRequired), details,
+                            address, group, version, &world.rules.name, details,
                             if world.character.is_some() { green } else { Color::srgb_u8(217, 181, 108) },
                         );
                     }
@@ -1824,7 +1844,7 @@ fn server_list(
                 Some(Inspection::LegacyIncompatible) => (None, incompatible.clone(), red),
                 None => (None, String::new(), Color::srgb_u8(160, 160, 160)),
             };
-            row(address, group, version, ("", false), details, color);
+            row(address, group, version, "", (details, None), color);
         };
         if managing {
             for &address in directory.addresses() {
@@ -2366,8 +2386,8 @@ pub fn draw(
                             list_hint(p, "ui-world-empty");
                         }
                         for (index, entry) in browser.entries.iter().enumerate() {
-                            let details = match &entry.error {
-                                Some(error) => entry_error_text(error, &locale),
+                            let (summary, players) = match &entry.error {
+                                Some(error) => (entry_error_text(error, &locale), None),
                                 None => world_details(
                                     &locale, Some(entry.summary()), entry.mode, entry.join_access,
                                     (!browser.is_web_local_world()).then_some((0, entry.max_players)),
@@ -2378,8 +2398,8 @@ pub fn draw(
                                 &assets,
                                 Action::Select(index),
                                 browser.selected == Some(index),
-                                (&entry.name, entry.join_access == JoinAccess::PasswordRequired),
-                                &details,
+                                &entry.name,
+                                (&summary, players, ""),
                                 Color::srgb_u8(160, 160, 160),
                             );
                         }
@@ -3622,19 +3642,24 @@ mod loading_tests {
         let details = |access, players| {
             world_details(&locale, Some(save), Mode::Survival, access, players)
         };
-        assert_eq!(details(JoinAccess::NotAllowed, Some((0, 16))), "2KB | Survival");
-        assert_eq!(details(JoinAccess::Allowed, None), "2KB | Survival");
-        assert_eq!(details(JoinAccess::Allowed, Some((0, 16))), "2KB | Survival | 0/16");
+        assert_eq!(details(JoinAccess::NotAllowed, Some((0, 16))), ("2KB | Survival".into(), None));
+        assert_eq!(details(JoinAccess::Allowed, None), ("2KB | Survival".into(), None));
+        assert_eq!(
+            details(JoinAccess::Allowed, Some((0, 16))),
+            ("2KB | Survival".into(), Some(PlayerCount { text: "0/16".into(), locked: false }))
+        );
         let address = "127.0.0.1:40100".parse().unwrap();
-        let summary = world_details(&locale, None, Mode::Survival, JoinAccess::PasswordRequired, Some((3, 32)));
+        let (summary, players) = world_details(&locale, None, Mode::Survival, JoinAccess::PasswordRequired, Some((3, 32)));
+        assert_eq!(summary, "Survival");
+        assert_eq!(players, Some(PlayerCount { text: "3/32".into(), locked: true }));
         for (group, label) in [(None, ""), (Some("ui-server-lan"), "LAN, ")] {
-            let (_, text) = server_details(&locale, "World", summary.clone(), group, address, Some(68));
+            let (_, text) = server_details(&locale, "World", group, address, Some(68));
             assert_eq!(
                 sc_i18n::i18n::without_isolation(&text),
-                format!("Survival | 3/32 | {label}{address}, Protocol v68")
+                format!("{label}{address}, Protocol v68")
             );
         }
-        let (title, text) = server_details(&locale, "", String::new(), None, address, None);
+        let (title, text) = server_details(&locale, "", None, address, None);
         assert_eq!(title, address.to_string());
         assert!(text.is_empty());
     }
