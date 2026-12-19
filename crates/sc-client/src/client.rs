@@ -1244,6 +1244,7 @@ pub fn receive(
         messages = partition_tcp_messages(messages, &mut client.deferred_terrain);
     }
     coalesce_snapshots(&mut messages, client.id);
+    let mut sound_random = sc_core::noise::Random::new(notices.time.elapsed().as_nanos() as u32);
     let mut messages = messages.into_iter();
     let mut applied_terrain = false;
     loop {
@@ -1778,31 +1779,25 @@ pub fn receive(
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }
             }
-            ServerMessage::Effect(kind) if game.sound && kind == "experience" => {
-                crate::player::sound_with_gain(
-                    &mut commands,
-                    &assets,
-                    "imported/Audio/ExperienceCollected.wav",
-                    0.2,
-                );
-            }
             ServerMessage::Effect(kind) if game.sound => {
-                let path = match kind.as_str() {
-                    "crushed" => "imported/Audio/Crushed.wav",
-                    "water_splash" => "imported/Audio/Splashes/Splash1.wav",
-                    "magma_splash" | "sizzle" => "imported/Audio/Sizzles/Sizzle1.wav",
-                    _ => "imported/Audio/BlockPlaced.wav",
+                let standard = |path| (path, 1., 1.);
+                let (path, gain, speed) = match kind.as_str() {
+                    "experience" => {
+                        let pitch = -0.1 + 0.5 * sound_random.unit();
+                        let speed = sc_world::material_audio::pitch_multiplier(pitch);
+                        ("imported/Audio/ExperienceCollected.wav", 0.2, speed)
+                    }
+                    "crushed" => standard("imported/Audio/Crushed.wav"),
+                    "water_splash" => standard("imported/Audio/Splashes/Splash1.wav"),
+                    "magma_splash" | "sizzle" => standard("imported/Audio/Sizzles/Sizzle1.wav"),
+                    _ => standard("imported/Audio/BlockPlaced.wav"),
                 };
+                let volume = sc_audio::sound_settings::device_volume(gain);
                 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-                if sc_core::web_bridge::play_effect(
-                    path,
-                    sc_audio::sound_settings::DEFAULT_VOLUME,
-                    1.,
-                    true,
-                ) {
+                if sc_core::web_bridge::play_effect(path, volume, speed, true) {
                     continue;
                 }
-                sound(&mut commands, &assets, path);
+                crate::player::play_sound(&mut commands, &assets, path, volume, speed);
             }
             ServerMessage::Error(e) => {
                 game.notice = e;

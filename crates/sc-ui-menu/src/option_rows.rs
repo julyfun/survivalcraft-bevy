@@ -79,13 +79,18 @@ pub struct SliderFeedback<'w, 's> {
 
 impl SliderFeedback<'_, '_> {
     pub fn set(&mut self, source: Entity, displayed: f32, value: f32) -> bool {
+        let changed = self.set_silently(source, displayed, value);
+        if changed && self.game.sound {
+            frontend::click(&mut self.commands, &self.assets);
+        }
+        changed
+    }
+
+    pub fn set_silently(&mut self, source: Entity, displayed: f32, value: f32) -> bool {
         if displayed == value {
             return false;
         }
         self.commands.entity(source).insert(SliderValue(value));
-        if self.game.sound {
-            frontend::click(&mut self.commands, &self.assets);
-        }
         true
     }
 }

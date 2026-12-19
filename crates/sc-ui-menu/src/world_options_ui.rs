@@ -348,13 +348,14 @@ fn slide(
     if !setting.enabled(&browser) {
         return;
     }
-    let value = range.clamp(event.value);
-    let value = if setting == WorldSlider::Year {
-        value
+    let mut value = range.clamp(event.value);
+    let changed = if setting == WorldSlider::Year {
+        feedback.set_silently(event.source, displayed.0, value)
     } else {
-        value.round()
+        value = value.round();
+        feedback.set(event.source, displayed.0, value)
     };
-    if !feedback.set(event.source, displayed.0, value) {
+    if !changed {
         return;
     }
     match setting {

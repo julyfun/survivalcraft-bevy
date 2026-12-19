@@ -128,19 +128,20 @@ impl Player {
 }
 
 pub fn sound(commands: &mut Commands, assets: &AssetServer, path: &'static str) {
-    sound_with_gain(commands, assets, path, 1.);
+    play_sound(commands, assets, path, sc_audio::sound_settings::DEFAULT_VOLUME, 1.);
 }
 
-pub fn sound_with_gain(
+pub(crate) fn play_sound(
     commands: &mut Commands,
     assets: &AssetServer,
     path: &'static str,
-    gain: f32,
+    volume: f32,
+    speed: f32,
 ) {
     commands.spawn((
         AudioPlayer::new(assets.load(path)),
-        PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(
-            sc_audio::sound_settings::device_volume(gain),
-        )),
+        PlaybackSettings::DESPAWN
+            .with_volume(bevy::audio::Volume::Linear(volume))
+            .with_speed(speed),
     ));
 }
