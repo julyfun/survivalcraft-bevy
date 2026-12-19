@@ -191,6 +191,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 flu: t.flu,
                 female: t.female,
                 digging: t.digging,
+                exertion_multiplier: 1.,
             };
             let effects = state.update(&mut food, &context, factors);
             let mut messages = Vec::new();
