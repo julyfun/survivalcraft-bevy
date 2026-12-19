@@ -3,11 +3,12 @@ use crate::render::{CORNERS, tile};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::{
     asset::RenderAssetUsages,
-    camera::{RenderTarget, visibility::RenderLayers},
+    camera::{CameraOutputMode, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
+    window::WindowRef,
 };
 use sc_client::{Player, Session, client::Client};
 use sc_world::{catalog::Catalog, creature_roaming::normalize_angle, riding::RidingView};
@@ -137,9 +138,17 @@ fn spawn_camera_attachments(
 pub fn sync_overlay_camera(
     main: Option<
         Single<
-            (Ref<Camera>, Ref<RenderTarget>, Ref<Projection>, Ref<Msaa>),
+            (&mut Camera, Ref<RenderTarget>, Ref<Projection>, Ref<Msaa>),
             (With<Player>, Without<FirstPersonCamera>),
         >,
+    >,
+    ui: Query<
+        (&Camera, &RenderTarget, &Msaa),
+        (
+            With<IsDefaultUiCamera>,
+            Without<Player>,
+            Without<FirstPersonCamera>,
+        ),
     >,
     mut overlay: Query<(
         &mut Camera,
@@ -154,7 +163,26 @@ pub fn sync_overlay_camera(
     let Some(main) = main else {
         return;
     };
-    let (main_cam, main_target, main_proj, main_msaa) = main.into_inner();
+    let (mut main_cam, main_target, main_proj, main_msaa) = main.into_inner();
+    // Only the final UI camera needs to present the shared window texture.
+    let primary =
+        |target: &RenderTarget| matches!(target, RenderTarget::Window(WindowRef::Primary));
+    let shared = *main_msaa == Msaa::Off
+        && primary(&main_target)
+        && ui.single().is_ok_and(|(camera, target, msaa)| {
+            camera.is_active
+                && camera.order > 1
+                && primary(target)
+                && *msaa == Msaa::Off
+                && matches!(camera.output_mode, CameraOutputMode::Write { .. })
+        });
+    if shared != matches!(main_cam.output_mode, CameraOutputMode::Skip) {
+        main_cam.output_mode = if shared {
+            CameraOutputMode::Skip
+        } else {
+            default()
+        };
+    }
     let visible = hand.iter().any(|v| *v != Visibility::Hidden)
         || held.iter().any(|v| *v != Visibility::Hidden);
     let active = main_cam.is_active && visible;
@@ -165,6 +193,7 @@ pub fn sync_overlay_camera(
         }
         if added || main_cam.is_changed() {
             cam.viewport.clone_from(&main_cam.viewport);
+            cam.output_mode = main_cam.output_mode;
         }
         if added || main_target.is_changed() {
             *target = (*main_target).clone();

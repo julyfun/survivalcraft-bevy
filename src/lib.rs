@@ -552,6 +552,10 @@ pub(crate) fn spawn_world_camera(commands: &mut Commands, position: Vec3, body: 
     commands.spawn((
         body,
         Camera3d::default(),
+        Camera {
+            output_mode: bevy::camera::CameraOutputMode::Skip,
+            ..default()
+        },
         Msaa::Off,
         bevy::light::cluster::ClusterConfig::Single,
         Visibility::Visible,
