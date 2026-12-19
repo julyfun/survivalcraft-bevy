@@ -226,7 +226,7 @@ fn caves(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushe
                 for cell in brush {
                     let p = center + cell.offset;
                     if !(0..16).contains(&p.x)
-                        || !(0..255).contains(&p.y)
+                        || !(0..crate::generation::GENERATION_HEIGHT - 1).contains(&p.y)
                         || !(0..16).contains(&p.z)
                     {
                         continue;

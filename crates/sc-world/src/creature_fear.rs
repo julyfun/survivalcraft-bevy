@@ -119,7 +119,7 @@ pub fn find_safe_place(
     for _ in 0..30 {
         let x = (position.x + crate::combat::float(random, -25., 25.)).floor() as i32;
         let z = (position.z + crate::combat::float(random, -25., 25.)).floor() as i32;
-        for y in (0..=255).rev() {
+        for y in (0..=world.top_height(x, z)).rev() {
             let contents = world.get(IVec3::new(x, y, z));
             if world.collidable[contents as usize] || contents == 18 {
                 let point = Vec3::new(x as f32 + 0.5, y as f32 + 1.1, z as f32 + 0.5);

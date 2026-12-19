@@ -187,7 +187,7 @@ impl Set {
         let length = offset.as_vec3().dot(axis);
         let target = (length + travel(self.target)).round();
         let current = length + travel(self.position);
-        (0..256).contains(&base[1])
+        sc_core::is_valid_y(base[1])
             && base.iter().all(|v| v.unsigned_abs() < 8_000_000)
             && self.acceleration == 0.
             && self.drag == 0.
@@ -223,7 +223,7 @@ impl Set {
             && self.target[2] == self.start[2]
             && self.start.iter().all(|v| v.fract() == 0.)
             && self.start[1] > 0.
-            && self.start[1] + self.blocks.len() as f32 <= 256.
+            && self.start[1] + self.blocks.len() as f32 <= sc_core::WORLD_HEIGHT as f32
             && self.position[1] <= self.start[1]
             && self.position[1] >= self.target[1]
             && self.target[1] == -(self.blocks.len() as f32) - 1.
@@ -311,7 +311,10 @@ impl State {
                 .sets
                 .iter()
                 .all(|s| s.valid() && s.id <= self.next && seen.insert(s.id))
-            && self.pending.iter().all(|p| (1..256).contains(&p[1]))
+            && self
+                .pending
+                .iter()
+                .all(|p| (1..sc_core::WORLD_HEIGHT).contains(&p[1]))
     }
 }
 
@@ -372,7 +375,7 @@ mod tests {
     fn moving_piston_rejects_invalid_motion_and_oversized_payloads() {
         let mut set = motion(2);
         for (base, smoothness) in [
-            ([0, 256, 0], [0.; 2]),
+            ([0, sc_core::WORLD_HEIGHT, 0], [0.; 2]),
             ([0, 70, 0], [0., -1.]),
             ([0, 70, 0], [f32::NAN, 0.]),
         ] {

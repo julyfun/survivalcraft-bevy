@@ -28,7 +28,7 @@ impl State {
         let free: std::collections::BTreeSet<_> = self.free.iter().copied().collect();
         unique.len() == self.cells().count()
             && self.cells().all(|m| {
-                (0..256).contains(&m.point[1])
+                crate::is_valid_y(m.point[1])
                     && m.point[0].unsigned_abs() <= 1_000_000
                     && m.point[2].unsigned_abs() <= 1_000_000
             })

@@ -56,11 +56,7 @@ pub fn configure(app: &mut App) {
 struct TerrainView<'a>(&'a Terrain);
 impl ReadWorld for TerrainView<'_> {
     fn read(&self, cell: kernel::Point) -> u32 {
-        let p = IVec3::from_array(cell);
-        if !(0..256).contains(&p.y) || !self.0.chunks.contains_key(&sc_world::terrain::key(p)) {
-            return 0;
-        }
-        self.0.value(p)
+        self.0.value(IVec3::from_array(cell))
     }
     fn is_loaded(&self, cell: kernel::Point) -> bool {
         self.0

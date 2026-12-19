@@ -47,7 +47,7 @@ pub fn mesh(world: &Terrain, set: &Set, anchor: IVec3) -> Option<Mesh> {
             |face| read(cell + NORMALS[face]),
             |delta, face| {
                 crate::vertex_light::corner(cell + delta, face, |q| {
-                    if (0..256).contains(&q.y)
+                    if sc_core::is_valid_y(q.y)
                         && world.chunks.get(&key(q)).is_none_or(|c| c.light.is_none())
                     {
                         known = false;
@@ -78,7 +78,7 @@ fn landed(world: &Terrain, set: &Set) -> bool {
     let origin = Vec3::from(set.position).round().as_ivec3();
     set.blocks.iter().all(|b| {
         let p = origin + IVec3::from(b.offset);
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             return true;
         }
         if world.mesh_pending(key(p)) {

@@ -56,13 +56,7 @@ impl World for Grid {
         let k = sc_world::terrain::key(IVec3::new(x, 0, z));
         let c = self.terrain.chunks.get(&k)?;
         let (t, h) = c.climate[((x & 15) + 16 * (z & 15)) as usize];
-        let top = self.top.unwrap_or_else(|| {
-            self.terrain
-                .column(k, x & 15, z & 15)
-                .iter()
-                .rposition(|v| *v != 0)
-                .unwrap_or(0) as i32
-        });
+        let top = self.top.unwrap_or_else(|| self.terrain.top_height(x, z));
         Some(Column {
             temperature: t as f32,
             humidity: h as f32,

@@ -170,25 +170,11 @@ fn milking_authority_competing_clients_drink_return_bucket_dry_save_actual_resta
             let cell = IVec3::new(0, 66, 2);
             h.wait(|h| h.peers[winner].chunks.contains_key(&key(cell)))
                 .unwrap();
-            let chunk = &h.peers[winner].chunks[&key(cell)];
-            let mut index =
-                cell.y as u32 + 256 * ((cell.x & 15) as u32 + 16 * (cell.z & 15) as u32);
-            let mut value = None;
-            for (count, word) in sc_world::terrain_wire::decode_chunk(&chunk.data).unwrap().network_runs() {
-                if index < count {
-                    value = Some(word);
-                    break;
-                }
-                index -= count;
-            }
+            let target = observed(&h, winner, cell).unwrap();
             let eye = Vec3::from_array(h.peers[winner].you.as_ref().unwrap().position);
             let d = cell.as_vec3() + Vec3::splat(0.5) - eye;
             let attempt = Input {
-                target: Some(Target {
-                    cell: cell.to_array(),
-                    value: value.unwrap(),
-                    revision: chunk.revision,
-                }),
+                target: Some(target),
                 active: true,
                 use_item: true,
                 yaw: (-d.x).atan2(-d.z),

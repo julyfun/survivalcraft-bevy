@@ -2,6 +2,9 @@ use sc_core::noise::{Geography, Random, noise3};
 use crate::terrain::Chunk;
 use bevy::math::IVec2;
 
+// The continent density lattice spans only the original terrain band.
+pub(crate) const GENERATION_HEIGHT: i32 = 256;
+
 pub fn flat(geo: &Geography, k: IVec2) -> Chunk {
     let settings = geo.continent();
     let mut out = Chunk::empty();
@@ -11,7 +14,7 @@ pub fn flat(geo: &Geography, k: IVec2) -> Chunk {
     let surface = settings.terrain_block as u16;
     let fill = if surface == 8 { 2 } else { surface };
     let level = settings.terrain_level;
-    let ocean = settings.ocean_level().min(255);
+    let ocean = settings.ocean_level().min(sc_core::WORLD_HEIGHT - 1);
     let fluid = settings.ocean_block as u16;
     for z in 0..16 {
         for x in 0..16 {
@@ -65,7 +68,7 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
 // independent lerps change rounding and can flip the sign at rock/air boundaries.
 fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
     let origin = k * 16;
-    let mut density = [[[0.; 33]; 3]; 5];
+    let mut density = [[[0.; GENERATION_HEIGHT as usize / 8 + 1]; 3]; 5];
     for (gx, plane) in density.iter_mut().enumerate() {
         for (gz, column) in plane.iter_mut().enumerate() {
             let x = (origin.x + gx as i32 * 4) as f32;
@@ -90,7 +93,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
     }
     for gx in 0..4 {
         for gz in 0..2 {
-            for gy in 0..32 {
+            for gy in 0..GENERATION_HEIGHT as usize / 8 {
                 let mut a = density[gx][gz][gy];
                 let mut b = density[gx][gz][gy + 1];
                 let mut c = density[gx][gz + 1][gy];
@@ -152,7 +155,10 @@ fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     for x in 0..16 {
         for z in 0..16 {
-            let Some(high) = (0..255).rev().find(|&y| !matches!(out.id(x, y, z), 0 | 18)) else {
+            let Some(high) = (0..GENERATION_HEIGHT - 1)
+                .rev()
+                .find(|&y| !matches!(out.id(x, y, z), 0 | 18))
+            else {
                 continue;
             };
             let (temp, humidity) = out.climate[(x + 16 * z) as usize];
@@ -191,7 +197,7 @@ fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
                 }
             }
             let mut above = 0;
-            for y in (0..256).rev() {
+            for y in (0..GENERATION_HEIGHT).rev() {
                 let mut id = out.id(x, y, z);
                 if id == 0 && matches!(above, 18 | 92) {
                     out.set(x, y, z, above);

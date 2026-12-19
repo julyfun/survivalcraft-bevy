@@ -46,7 +46,7 @@ fn light_world_at(level: u8) -> Terrain {
                 .light
                 .as_mut()
                 .unwrap()
-                .set_index((64 + 256 * ((x & 15) + 16 * (z & 15))) as usize, 0);
+                .set_index(sc_world::lighting::index(x, 64, z), 0);
         }
     }
     for y in 70..=72 {
@@ -56,7 +56,7 @@ fn light_world_at(level: u8) -> Terrain {
             .light
             .as_mut()
             .unwrap()
-            .set_index(y, 0);
+            .set_index(sc_world::lighting::index(0, y, 0), 0);
     }
     w
 }
@@ -109,8 +109,8 @@ fn pickable_light_interpolates_only_in_the_top_quarter_and_retains_missing_data(
         .light
         .as_mut()
         .unwrap();
-    light.set_index(80, 0);
-    light.set_index(81, 15);
+    light.set_index(sc_world::lighting::index(0, 80, 0), 0);
+    light.set_index(sc_world::lighting::index(0, 81, 0), 15);
     for (fraction, expected) in [(0., 0), (0.74, 0), (0.75, 0), (0.875, 7), (0.99, 14)] {
         assert_eq!(
             sc_render::item_lighting::sample(&world, p.as_vec3() + Vec3::Y * fraction, 11),

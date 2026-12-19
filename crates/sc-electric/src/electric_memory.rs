@@ -70,7 +70,7 @@ impl Store {
         let mut store = Self::default();
         store.activate();
         for (p, v) in rows {
-            if !(0..256).contains(&p[1])
+            if !sc_core::is_valid_y(p[1])
                 || p[0].unsigned_abs() > 1_000_000
                 || p[2].unsigned_abs() > 1_000_000
                 || !v.is_finite()

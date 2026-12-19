@@ -203,7 +203,10 @@ fn place(context: Context, mut players: Query<PlayerData>) {
                 && (sc_world::shapes::intersects(placed, destination, bounds.min, bounds.max)
                     || door && sc_world::shapes::intersects(placed, above, bounds.min, bounds.max))
         };
-        if !(1..255).contains(&destination.y) || overlaps(&own) || peers.iter().any(overlaps) {
+        if !(1..sc_core::WORLD_HEIGHT).contains(&destination.y)
+            || overlaps(&own)
+            || peers.iter().any(overlaps)
+        {
             return Ok(None);
         }
         if !catalog

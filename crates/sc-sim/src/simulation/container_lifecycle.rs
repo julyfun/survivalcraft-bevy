@@ -67,7 +67,7 @@ pub(super) fn reconcile(
         }
         let result = (|| -> Result<(), String> {
             let cell = IVec3::from_array(change.cell);
-            if !(0..256).contains(&cell.y) {
+            if !sc_core::is_valid_y(cell.y) {
                 return Err("Container change is outside the world".into());
             }
             let content = resources.terrain.get(cell);

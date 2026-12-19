@@ -65,7 +65,8 @@ pub fn apply(
         && let Some(hit) = interaction
     {
         let destination = hit.adjacent;
-        if (1..255).contains(&destination.y) && inventory.item(slot) == Some(item) {
+        if (1..sc_core::WORLD_HEIGHT).contains(&destination.y) && inventory.item(slot) == Some(item)
+        {
             state.destroy(world, catalog, destination, if id == 91 { 18 } else { 92 });
             replace_active(inventory, slot, item, (item & !1023) | 90);
             out.handled = true;

@@ -678,102 +678,112 @@ fn terrain_mesh(
     let mut output = BlockMesher::new(world, compact, split);
     let visible = |id| !matches!(id, 0 | 104 | 120 | sc_world::treasure::GENERATOR);
     let shaft = |coordinate: Option<i32>| coordinate.map_or(0..16, |n| (n & 15)..(n & 15) + 1);
-    let y = if let Some(p) = cell {
-        p.y as usize..p.y as usize + 1
-    } else {
-        let mask = world.chunks[&k].section_mask(visible);
-        if mask == 0 {
-            return output.finish();
-        }
-        let start = mask.trailing_zeros() as usize * 16;
-        let end = (16 - mask.leading_zeros() as usize) * 16;
-        start..end
-    };
+    let sections = world.chunks[&k]
+        .matching_sections(visible)
+        .filter(|&sy| cell.is_none_or(|p| p.y >> 4 == sy));
     let common_opaque_cube = |id| matches!(id, 1..=4 | 6..=8);
     // Adjacent faces share corner samples. Every face touches only its two Z planes.
-    const LIGHT_PLANE: usize = 17 * 257 * 6;
+    const LIGHT_PLANE: usize = 17 * 17 * 6;
     let mut corner_light = cache_light.then(|| vec![u8::MAX; 2 * LIGHT_PLANE]);
-    let corner_level = |cache: &mut Option<Vec<u8>>, x: usize, y: usize, z: usize, face: usize| {
-        let read = || {
-            crate::vertex_light::level(
-                world,
-                IVec3::new(k.x * 16 + x as i32, y as i32, k.y * 16 + z as i32),
-                face,
-            )
-        };
-        if let Some(light) = cache {
-            let cached = &mut light[(z % 2) * LIGHT_PLANE + (x * 257 + y) * 6 + face];
-            if *cached == u8::MAX {
-                *cached = read();
-            }
-            *cached
-        } else {
-            read()
-        }
-    };
-    for z in shaft(cell.map(|p| p.z)) {
+    for sy in sections {
+        let base = (sy * 16) as usize;
         if let Some(light) = &mut corner_light {
-            light[((z as usize + 1) % 2) * LIGHT_PLANE..][..LIGHT_PLANE].fill(u8::MAX);
+            light.fill(u8::MAX);
         }
-        for x in shaft(cell.map(|p| p.x)) {
-            let col = world.column(k, x, z);
-            // Borrow the neighboring columns once per shaft; the mesher has a one-chunk halo.
-            let neighbors: [[u16; 256]; 4] = std::array::from_fn(|i| {
-                let d = NORMALS[i];
-                let p = IVec3::new(k.x * 16 + x + d.x, 0, k.y * 16 + z + d.z);
-                world.column(key(p), p.x & 15, p.z & 15)
-            });
-            for (y, &id) in col.iter().enumerate().skip(y.start).take(y.len()) {
-                if !visible(id) {
-                    continue;
-                }
-                if common_opaque_cube(id)
-                    && (1..255).contains(&y)
-                    && common_opaque_cube(col[y - 1])
-                    && common_opaque_cube(col[y + 1])
-                    && neighbors.iter().all(|column| common_opaque_cube(column[y]))
-                {
-                    continue;
-                }
-                let data = world.chunks[&k].data(x, y as i32, z);
-                let value = u32::from(id) | (data << 14);
-
-                let local = IVec3::new(x, y as i32, z);
-                let cell = local + IVec3::new(k.x * 16, 0, k.y * 16);
-                let neighbor = |face: usize| {
-                    let next = match face {
-                        4 => *col.get(y + 1).unwrap_or(&0),
-                        5 if y == 0 => 1,
-                        5 => col[y - 1],
-                        i => neighbors[i][y],
-                    };
-                    if sc_world::shapes::block(next).is_some()
-                        || sc_world::fluids::max_level(next).is_some()
-                        || crate::leaves::supported(u32::from(next))
-                        || next == 86
-                    {
-                        world.value(cell + NORMALS[face])
-                    } else {
-                        u32::from(next)
-                    }
+        let corner_level =
+            |cache: &mut Option<Vec<u8>>, x: usize, y: usize, z: usize, face: usize| {
+                let read = || {
+                    crate::vertex_light::level(
+                        world,
+                        IVec3::new(k.x * 16 + x as i32, y as i32, k.y * 16 + z as i32),
+                        face,
+                    )
                 };
-                output.emit(
-                    cell,
-                    local.as_vec3(),
-                    value,
-                    |p| world.value(p),
-                    neighbor,
-                    |delta, face| {
-                        let p = local + delta;
-                        corner_level(
-                            &mut corner_light,
-                            p.x as usize,
-                            p.y as usize,
-                            p.z as usize,
-                            face,
-                        )
-                    },
-                );
+                if let Some(light) = cache {
+                    let cached = &mut light[(z % 2) * LIGHT_PLANE + (x * 17 + y - base) * 6 + face];
+                    if *cached == u8::MAX {
+                        *cached = read();
+                    }
+                    *cached
+                } else {
+                    read()
+                }
+            };
+        for z in shaft(cell.map(|p| p.z)) {
+            if let Some(light) = &mut corner_light {
+                light[((z as usize + 1) % 2) * LIGHT_PLANE..][..LIGHT_PLANE].fill(u8::MAX);
+            }
+            for x in shaft(cell.map(|p| p.x)) {
+                let col = world.chunks[&k].section_column(sy, x, z);
+                // Borrow the neighboring columns once per shaft; the mesher has a one-chunk halo.
+                let neighbors: [[u16; 16]; 4] = std::array::from_fn(|i| {
+                    let d = NORMALS[i];
+                    let p = IVec3::new(k.x * 16 + x + d.x, 0, k.y * 16 + z + d.z);
+                    world
+                        .chunks
+                        .get(&key(p))
+                        .map_or([0; 16], |c| c.section_column(sy, p.x, p.z))
+                });
+                for (ly, &id) in col.iter().enumerate() {
+                    let y = base + ly;
+                    if cell.is_some_and(|p| p.y as usize != y) {
+                        continue;
+                    }
+                    if !visible(id) {
+                        continue;
+                    }
+                    if common_opaque_cube(id)
+                        && (1..15).contains(&ly)
+                        && common_opaque_cube(col[ly - 1])
+                        && common_opaque_cube(col[ly + 1])
+                        && neighbors
+                            .iter()
+                            .all(|column| common_opaque_cube(column[ly]))
+                    {
+                        continue;
+                    }
+                    let data = world.chunks[&k].data(x, y as i32, z);
+                    let value = u32::from(id) | (data << 14);
+
+                    let local = IVec3::new(x, y as i32, z);
+                    let cell = local + IVec3::new(k.x * 16, 0, k.y * 16);
+                    let neighbor = |face: usize| {
+                        let next = match face {
+                            4 if ly == 15 => world.get(cell + IVec3::Y),
+                            4 => col[ly + 1],
+                            5 if y == 0 => 1,
+                            5 if ly == 0 => world.get(cell - IVec3::Y),
+                            5 => col[ly - 1],
+                            i => neighbors[i][ly],
+                        };
+                        if sc_world::shapes::block(next).is_some()
+                            || sc_world::fluids::max_level(next).is_some()
+                            || crate::leaves::supported(u32::from(next))
+                            || next == 86
+                        {
+                            world.value(cell + NORMALS[face])
+                        } else {
+                            u32::from(next)
+                        }
+                    };
+                    output.emit(
+                        cell,
+                        local.as_vec3(),
+                        value,
+                        |p| world.value(p),
+                        neighbor,
+                        |delta, face| {
+                            let p = local + delta;
+                            corner_level(
+                                &mut corner_light,
+                                p.x as usize,
+                                p.y as usize,
+                                p.z as usize,
+                                face,
+                            )
+                        },
+                    );
+                }
             }
         }
     }

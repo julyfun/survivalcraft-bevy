@@ -236,11 +236,7 @@ pub fn column(world: &crate::terrain::Terrain, x: i32, z: i32) -> Shaft {
         };
     };
     let (t, h) = chunk.climate[((x & 15) + 16 * (z & 15)) as usize];
-    let height = world
-        .column(key, x & 15, z & 15)
-        .iter()
-        .rposition(|v| *v != 0)
-        .unwrap_or(0) as i32;
+    let height = world.top_height(x, z);
     shaft(
         i32::from(t),
         i32::from(h),

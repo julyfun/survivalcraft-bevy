@@ -668,7 +668,7 @@ fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
     let mut result = Vec::new();
     for x in lo.x..=hi.x {
         for z in lo.z..=hi.z {
-            for y in lo.y.max(0)..=hi.y.min(255) {
+            for y in lo.y.max(0)..=hi.y.min(sc_core::WORLD_HEIGHT - 1) {
                 let p = IVec3::new(x, y, z);
                 let id = world.get(p);
                 if id != 0 && world.collidable[id as usize] {
@@ -899,4 +899,59 @@ fn handle_smooth_rise(
         return Some(value);
     }
     None
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn high_blocks_collide_and_survive_region_roundtrip() {
+    use crate::{
+        region_store::{Index, Store, directory},
+        terrain::key,
+    };
+    let save = std::env::temp_dir().join(format!("sc-height-{}", std::process::id()));
+    let mut world = Terrain::new(1, true);
+    world.storage_mut().bind(&save).unwrap();
+    let cells = [8000, sc_core::WORLD_HEIGHT - 1].map(|y| IVec3::new(-1, y, 3));
+    let k = key(cells[0]);
+    assert_eq!(world.loaded_value(cells[0]), None);
+    world.ensure(k);
+    for y in [-1, sc_core::WORLD_HEIGHT] {
+        let p = cells[0].with_y(y);
+        world.edit(p, 3);
+        assert_eq!(world.get(p), 0);
+        assert!(world.storage().pending.is_empty());
+    }
+    for (i, p) in cells.into_iter().enumerate() {
+        assert_eq!(world.loaded_value(p), Some(0));
+        world.edit(p, 3 | ((i as u32 + 1) << 14));
+    }
+    let index = world.storage().stage().unwrap();
+    world.chunks.clear();
+    *world.storage_mut() = Store::open(&save, index).unwrap();
+    world.ensure(k);
+    assert_eq!(world.top_height(-1, 3), sc_core::WORLD_HEIGHT - 1);
+    for (i, p) in cells.into_iter().enumerate().rev() {
+        assert_eq!(world.value(p), 3 | ((i as u32 + 1) << 14));
+        let center = p.as_vec3() + Vec3::splat(0.5);
+        let bounds = body_box(center, Vec3::ZERO, Vec3::splat(0.25));
+        assert_eq!(
+            world
+                .ray_hit(center + Vec3::X * 2., Vec3::NEG_X)
+                .unwrap()
+                .cell,
+            p
+        );
+        assert_eq!(terrain_boxes(&world, bounds).len(), 1);
+        world.edit(p, 0);
+        assert!(terrain_boxes(&world, bounds).is_empty());
+        assert_eq!(world.value(p), 0);
+    }
+    let index = world.storage().stage().unwrap();
+    world.chunks.clear();
+    *world.storage_mut() = Store::open(&save, index).unwrap();
+    world.ensure(k);
+    assert!(cells.iter().all(|&p| world.value(p) == 0));
+    let store = world.storage();
+    store.remove_unused(&store.index, &Index::default(), &Index::default());
+    std::fs::remove_dir(directory(&save)).unwrap();
 }

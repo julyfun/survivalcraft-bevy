@@ -26,7 +26,7 @@ pub mod edit;
 #[path = "tick_server.rs"]
 mod tick_driver;
 
-pub const SAVE_VERSION: u32 = 19;
+pub const SAVE_VERSION: u32 = 20;
 
 pub fn validate_save_version(version: u32) -> Result<(), String> {
     if version == SAVE_VERSION {
@@ -762,7 +762,7 @@ impl Core {
             for (position, mut table) in saved.tables {
                 if !table.valid()
                     || table.size != 3
-                    || !(1..255).contains(&position[1])
+                    || !(1..sc_core::WORLD_HEIGHT).contains(&position[1])
                     || core.simulation.table(&position).is_some()
                 {
                     return Err("Invalid saved workbench".into());
@@ -779,7 +779,7 @@ impl Core {
             for (position, chest) in saved.chests {
                 let p = IVec3::from_array(position);
                 if !chest.valid()
-                    || !(0..256).contains(&p.y)
+                    || !sc_core::is_valid_y(p.y)
                     || p.x.unsigned_abs() > 1_000_000
                     || p.z.unsigned_abs() > 1_000_000
                     || core.simulation.chest(&position).is_some()
@@ -796,7 +796,7 @@ impl Core {
                 let furnace = sc_world::furnace::Furnace::load(saved_furnace);
                 if !furnace.valid()
                     || furnace.size != 2
-                    || !(0..256).contains(&position[1])
+                    || !sc_core::is_valid_y(position[1])
                     || position[0].unsigned_abs() > 1_000_000
                     || position[2].unsigned_abs() > 1_000_000
                     || core.simulation.furnace(&position).is_some()
@@ -1466,7 +1466,7 @@ impl Core {
         k: IVec2,
         base_revision: u64,
         target_revision: u64,
-    ) -> Option<Vec<(u16, u32)>> {
+    ) -> Option<Vec<(u32, u32)>> {
         self.simulation
             .chunk_delta(k, base_revision, target_revision)
     }

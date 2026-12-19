@@ -65,7 +65,7 @@ impl Spread {
             .chain(std::iter::once(&self.modified))
             .all(|v| {
                 let set: BTreeSet<_> = v.iter().collect();
-                set.len() == v.len() && v.iter().all(|p| (0..256).contains(&p[1]))
+                set.len() == v.len() && v.iter().all(|p| sc_core::is_valid_y(p[1]))
             })
             && self.drops.iter().all(|d| {
                 d.value & 1023 != 0 && d.count > 0 && d.position.iter().all(|v| v.is_finite())
@@ -90,7 +90,7 @@ impl Spread {
         }
     }
     fn top(&mut self, world: &mut Terrain, p: IVec3) {
-        if p.y < 255 && world.chunks.contains_key(&key(p)) {
+        if p.y + 1 < sc_core::WORLD_HEIGHT && world.chunks.contains_key(&key(p)) {
             let value = world.value(p);
             let id = (value & 1023) as u16;
             let top = !fluids::same_family(id, world.get(p + IVec3::Y));
@@ -109,7 +109,7 @@ impl Spread {
     pub fn change(&mut self, world: &mut Terrain, p: IVec3, value: u32) {
         let value = value & !0x3c00;
         let old = world.value(p);
-        if !(0..256).contains(&p.y) || old == value {
+        if !sc_core::is_valid_y(p.y) || old == value {
             return;
         }
         if matches!(old & 1023, 237 | 238) && old & 1023 != value & 1023 {

@@ -15,7 +15,7 @@ pub fn find(
                 let delta = std::array::from_fn::<_, 3, _>(|i| p[i] as f32 - desired[i]);
                 let squared = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
                 let mut score = -0.01 * (f64::from(squared).sqrt() as f32);
-                if p[1] < 1 || p[1] >= 255 {
+                if p[1] < 1 || p[1] >= crate::WORLD_HEIGHT - 1 {
                     score -= 100.;
                 }
                 let ground = block([p[0], p[1] - 1, p[2]]);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 #[derive(Resource, Default)]
 struct ChunkRevisions(HashMap<IVec2, u64>);
 #[derive(Resource, Default)]
-struct ChunkEditHistory(HashMap<IVec2, std::collections::VecDeque<(u64, u64, u16, u32)>>);
+struct ChunkEditHistory(HashMap<IVec2, std::collections::VecDeque<(u64, u64, u32, u32)>>);
 const MAX_CHUNK_EDIT_HISTORY: usize = 64;
 const MAX_CHUNK_DELTA_EDITS: usize = 32;
 #[derive(Default, Resource)]
@@ -270,7 +270,7 @@ pub(super) fn flush(
             .0
             .insert(chunk_key, revision)
             .unwrap_or(0);
-        let local_idx = sc_world::terrain_wire::cell_index(cell.x, cell.y, cell.z);
+        let local_idx = sc_world::sections::cell_index(cell.x, cell.y, cell.z);
         let mut edit_history = world.resource_mut::<ChunkEditHistory>();
         let history = edit_history.0.entry(chunk_key).or_default();
         if history.len() == MAX_CHUNK_EDIT_HISTORY {
@@ -308,7 +308,7 @@ pub(super) fn drop_values(
 }
 
 pub(super) fn stage_edit(world: &mut World, cell: IVec3, value: u32) -> bool {
-    if !(0..256).contains(&cell.y) || world.resource::<Terrain>().value(cell) == value {
+    if !sc_core::is_valid_y(cell.y) || world.resource::<Terrain>().value(cell) == value {
         return false;
     }
     world
@@ -537,7 +537,7 @@ impl AuthorityWorld {
         key: IVec2,
         base_revision: u64,
         target_revision: u64,
-    ) -> Option<Vec<(u16, u32)>> {
+    ) -> Option<Vec<(u32, u32)>> {
         if base_revision >= target_revision {
             return None;
         }
@@ -546,7 +546,7 @@ impl AuthorityWorld {
             .iter()
             .position(|(prev, _, _, _)| *prev == base_revision)?;
         let mut expected = base_revision;
-        let mut edits: Vec<(u16, u32)> = Vec::new();
+        let mut edits: Vec<(u32, u32)> = Vec::new();
         for &(prev, next, idx, value) in history.iter().skip(start) {
             if prev != expected {
                 return None;

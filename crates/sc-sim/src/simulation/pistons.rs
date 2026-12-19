@@ -100,7 +100,7 @@ fn start_motion(
     if extending {
         let next = base + normal * (end + 1);
         if is_blocking(env.terrain.value(next))
-            || !(0..256).contains(&(base + normal * (end + target - length)).y)
+            || !sc_core::is_valid_y((base + normal * (end + target - length)).y)
         {
             return false;
         }

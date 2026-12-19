@@ -9,11 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAGIC: &[u8; 4] = b"SCB1";
+const MAGIC: &[u8; 4] = b"SCB2";
 const SLOTS: usize = 256;
 pub const HEADER: usize = 4 + SLOTS * 8;
-pub const RECORD: usize = 6;
-const MAX_PAYLOAD: usize = 65536 * RECORD;
+pub const RECORD: usize = 8;
+const MAX_PAYLOAD: usize = crate::sections::CHUNK_CELLS * RECORD;
 // The high bit of the size field distinguishes compressed payloads from raw records.
 const COMPRESSED: u32 = 1 << 31;
 
@@ -96,10 +96,6 @@ pub fn locate(chunk: IVec2) -> (IVec2, usize) {
     (chunk >> 4, ((chunk.x & 15) + 16 * (chunk.y & 15)) as usize)
 }
 
-pub fn local_index(cell: IVec3) -> u16 {
-    ((cell.x & 15) << 8 | (cell.z & 15) << 12 | cell.y) as u16
-}
-
 impl Store {
     pub fn open(save: &Path, index: Index) -> Result<Self, String> {
         index.validate()?;
@@ -121,7 +117,7 @@ impl Store {
         Ok(())
     }
 
-    fn stored_cells(&self, key: IVec2) -> Result<BTreeMap<u16, u32>, String> {
+    fn stored_cells(&self, key: IVec2) -> Result<BTreeMap<u32, u32>, String> {
         let (region, slot) = locate(key);
         let Some(location) = self.index.location(&region_name(region)) else {
             return Ok(BTreeMap::new());
@@ -141,12 +137,8 @@ impl Store {
         chunk: &mut crate::terrain::Chunk,
     ) -> Result<(), String> {
         for (cell, value) in self.stored_cells(key)? {
-            chunk.set_value(
-                i32::from(cell >> 8 & 15),
-                i32::from(cell & 255),
-                i32::from(cell >> 12),
-                value,
-            );
+            let (x, y, z) = crate::sections::cell_coords(cell);
+            chunk.set_value(x, y, z, value);
         }
         if let Some(pending) = self.pending.get(&key) {
             for (&p, &value) in pending {
@@ -318,11 +310,9 @@ impl Plan {
                 } else {
                     BTreeMap::new()
                 };
-                cells.extend(
-                    edits
-                        .iter()
-                        .map(|(&cell, &value)| (local_index(cell), value)),
-                );
+                cells.extend(edits.iter().map(|(&cell, &value)| {
+                    (crate::sections::cell_index(cell.x, cell.y, cell.z), value)
+                }));
                 let mut bytes = Vec::with_capacity(cells.len() * RECORD);
                 for (cell, value) in cells {
                     bytes.extend_from_slice(&cell.to_le_bytes());
@@ -375,7 +365,7 @@ impl File {
         Entry::decode(&self.read(location.table + slot as u32 * 8, 8)?)?.check_bounds(location)
     }
 
-    pub fn cells(&mut self, entry: Entry) -> Result<BTreeMap<u16, u32>, String> {
+    pub fn cells(&mut self, entry: Entry) -> Result<BTreeMap<u32, u32>, String> {
         let mut cells = BTreeMap::new();
         if entry.size != 0 {
             let mut bytes = self.read(entry.offset, entry.size)?;
@@ -398,10 +388,13 @@ impl File {
             if !tail.is_empty() {
                 return Err("Invalid terrain chunk record length".into());
             }
-            for &[a, b, c, d, e, f] in records {
-                let cell = u16::from_le_bytes([a, b]);
-                let value = u32::from_le_bytes([c, d, e, f]);
-                if value & 0x3c00 != 0 || cells.insert(cell, value).is_some() {
+            for &[a, b, c, d, e, f, g, h] in records {
+                let cell = u32::from_le_bytes([a, b, c, d]);
+                let value = u32::from_le_bytes([e, f, g, h]);
+                if cell as usize >= crate::sections::CHUNK_CELLS
+                    || value & 0x3c00 != 0
+                    || cells.insert(cell, value).is_some()
+                {
                     return Err("Invalid terrain cell record".into());
                 }
             }

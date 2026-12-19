@@ -179,7 +179,7 @@ pub fn import_world(path: &std::path::Path) -> Result<Vec<([i32; 3], Chest)>, St
         let cell: [i32; 3] = coordinates
             .try_into()
             .map_err(|_| "Invalid source chest coordinates")?;
-        if !(0..256).contains(&cell[1])
+        if !sc_core::is_valid_y(cell[1])
             || cell[0].unsigned_abs() > 1_000_000
             || cell[2].unsigned_abs() > 1_000_000
         {

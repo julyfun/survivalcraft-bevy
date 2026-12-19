@@ -118,7 +118,7 @@ impl rules::Terrain for HabitatWorld<'_, '_, '_> {
             .light
             .chunks
             .get(&key.to_array())
-            .map_or(0, |c| (c.shafts[index] & 255) as i32);
+            .map_or(0, |c| i32::from(c.shafts[index].top));
         rules::Habitat {
             shore: self.terrain.shore_distance(p[0], p[2]),
             sky: self.policy.intensity,

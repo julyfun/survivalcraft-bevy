@@ -115,14 +115,22 @@ pub trait World {
     fn id(&self, p: [i32; 3]) -> u16 {
         (self.value(p) & 1023) as u16
     }
-    fn column_ids(&self, k: [i32; 2], x: usize, z: usize) -> [u16; 256] {
-        let px = k[0] * 16 + x as i32;
-        let pz = k[1] * 16 + z as i32;
-        std::array::from_fn(|y| self.id([px, y as i32, pz]))
+    fn top(&self, x: i32, z: i32) -> i32 {
+        (0..sc_core::WORLD_HEIGHT)
+            .rev()
+            .find(|&y| self.id([x, y, z]) != 0)
+            .unwrap_or(0)
     }
-    fn emissive_section_mask(&self, _k: [i32; 2]) -> u16 {
-        u16::MAX
+    fn emissive_sections(&self, _k: [i32; 2]) -> Vec<i32> {
+        (0..crate::sections::MAX_SECTIONS as i32).collect()
     }
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Shaft {
+    pub top: u16,
+    pub bottom: u16,
+    pub sun: u16,
+    pub climate: u8,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -134,7 +142,7 @@ pub enum Phase {
 #[derive(Clone)]
 pub struct Chunk {
     pub light: LightSections,
-    pub shafts: Box<[u32]>,
+    pub shafts: Box<[Shaft]>,
     pub phase: Phase,
     pub revision: u64,
 }
@@ -142,21 +150,18 @@ impl Default for Chunk {
     fn default() -> Self {
         Self {
             light: LightSections::uniform(0),
-            shafts: vec![0; 256].into_boxed_slice(),
+            shafts: vec![Shaft::default(); crate::sections::COLUMN_AREA].into_boxed_slice(),
             phase: Phase::Sunlight,
             revision: 0,
         }
     }
 }
 pub fn index(x: i32, y: i32, z: i32) -> usize {
-    (y + 256 * (x + 16 * z)) as usize
+    crate::sections::cell_index(x, y, z) as usize
 }
 pub fn point(k: [i32; 2], i: usize) -> [i32; 3] {
-    [
-        k[0] * 16 + ((i >> 8) & 15) as i32,
-        (i & 255) as i32,
-        k[1] * 16 + (i >> 12) as i32,
-    ]
+    let (x, y, z) = crate::sections::cell_coords(i as u32);
+    [k[0] * 16 + x, y, k[1] * 16 + z]
 }
 pub fn key(p: [i32; 3]) -> [i32; 2] {
     [p[0] >> 4, p[2] >> 4]
@@ -230,12 +235,13 @@ impl State {
         }
     }
     pub fn level(&self, p: [i32; 3]) -> u8 {
-        if !(0..256).contains(&p[1]) {
+        if !sc_core::is_valid_y(p[1]) {
             return 0;
         }
-        self.chunks
-            .get(&key(p))
-            .map_or(0, |c| c.light.get((p[0] & 15) as usize, p[1], (p[2] & 15) as usize))
+        self.chunks.get(&key(p)).map_or(0, |c| {
+            c.light
+                .get((p[0] & 15) as usize, p[1], (p[2] & 15) as usize)
+        })
     }
     pub fn ready(&self, k: [i32; 2]) -> bool {
         self.error.is_none()
@@ -297,75 +303,54 @@ impl State {
             level,
         );
     }
-    fn shaft(&self, x: i32, z: i32) -> u32 {
+    fn shaft(&self, x: i32, z: i32) -> Shaft {
         self.chunks[&[x >> 4, z >> 4]].shafts[((x & 15) + 16 * (z & 15)) as usize]
     }
     pub fn sunlight(&mut self, w: &impl World, k: [i32; 2], sky: u8) -> Result<(), &'static str> {
         assert!(sky <= 15);
         let items = items();
         let c = self.chunks.get_mut(&k).ok_or("Missing light chunk")?;
-        let mut cols = [[0u8; 256]; 256];
-        for x in 0..16usize {
-            for z in 0..16usize {
-                let col_idx = x + 16 * z;
-                let ids = w.column_ids(k, x, z);
-                let out = &mut cols[col_idx];
-                let mut top = 0i32;
-                let mut y = 255i32;
-                while y >= 0 {
-                    if ids[y as usize] & 1023 != 0 {
-                        top = y;
-                        break;
-                    }
-                    out[y as usize] = sky;
-                    y -= 1;
-                }
-                let mut bottom = 255i32;
-                y = 0;
-                while y <= top + 1 {
-                    let raw = if let Some(&id) = ids.get(y as usize) {
-                        id
-                    } else if col_idx + 1 < 256 {
-                        // Flat index arithmetic wraps into y=0 of the next column.
-                        let next = col_idx + 1;
-                        w.id([k[0] * 16 + (next & 15) as i32, 0, k[1] * 16 + (next >> 4) as i32])
-                    } else {
-                        c.light.set_from_columns(&cols);
-                        return Err("Original sunlight cell index out of range");
-                    };
-                    if items.get(usize::from(raw & 1023)).is_some_and(|p| p.transparent) {
-                        bottom = y;
-                        break;
-                    }
-                    y += 1;
-                }
+        c.light.fill(sky);
+        for x in 0..16 {
+            for z in 0..16 {
+                let px = k[0] * 16 + x;
+                let pz = k[1] * 16 + z;
+                let top = w.top(px, pz);
+                let bottom = (0..=top)
+                    .find(|&y| {
+                        items
+                            .get(usize::from(w.id([px, y, pz])))
+                            .is_some_and(|p| p.transparent)
+                    })
+                    .unwrap_or(top + 1);
                 let mut level = i32::from(sky);
-                y = top;
-                if level > 0 {
-                    while y >= bottom {
-                        let id = usize::from(ids[y as usize] & 1023);
+                let mut sun = top + 1;
+                for y in (0..=top).rev() {
+                    if level > 0 && y >= bottom {
+                        let id = w.id([px, y, pz]);
                         if id != 0 {
-                            let Some(p) = items.get(id) else {
-                                break;
-                            };
-                            if !p.transparent || p.attenuation >= level {
-                                break;
-                            }
-                            level -= p.attenuation;
+                            level = items
+                                .get(usize::from(id))
+                                .filter(|p| p.transparent)
+                                .map_or(0, |p| (level - p.attenuation).max(0));
                         }
-                        out[y as usize] = level as u8;
-                        y -= 1;
+                        if level > 0 {
+                            sun = y;
+                        }
+                    } else {
+                        level = 0;
+                    }
+                    if level != i32::from(sky) {
+                        c.light.set_index(index(x, y, z), level as u8);
                     }
                 }
-                let sun = y + 1;
-                let shaft = &mut c.shafts[col_idx];
-                *shaft = (*shaft & 0xff00)
-                    | (top as u32)
-                    | ((bottom as u32) << 16)
-                    | ((sun as u32) << 24);
+                let shaft = &mut c.shafts[(x + 16 * z) as usize];
+                shaft.top = top as u16;
+                shaft.bottom = bottom as u16;
+                shaft.sun = sun as u16;
             }
         }
-        c.light.set_from_columns(&cols);
+        c.light.compact();
         c.phase = Phase::Propagate;
         self.changed.insert(k);
         self.work.sunlight += 1;
@@ -373,14 +358,14 @@ impl State {
     }
     pub fn generate_sources(&mut self, w: &impl World, k: [i32; 2]) {
         let items = items();
-        let emissive_mask = w.emissive_section_mask(k);
+        let emissive = w.emissive_sections(k);
         let mut pending = Vec::new();
         for x in 0..16 {
             for z in 0..16 {
                 let col_idx = (x + 16 * z) as usize;
                 let shaft = self.chunks[&k].shafts[col_idx];
-                let top = (shaft & 255) as i32;
-                let bottom = ((shaft >> 16) & 255) as i32;
+                let top = i32::from(shaft.top);
+                let bottom = i32::from(shaft.bottom);
                 let px = k[0] * 16 + x;
                 let pz = k[1] * 16 + z;
                 let neighbors = [[px - 1, pz], [px + 1, pz], [px, pz - 1], [px, pz + 1]];
@@ -390,23 +375,14 @@ impl State {
                 let min = if has_neighbors {
                     neighbors
                         .iter()
-                        .map(|p| self.shaft(p[0], p[1]) >> 24)
-                        .fold(u32::MAX, u32::min) as i32
+                        .map(|p| i32::from(self.shaft(p[0], p[1]).sun))
+                        .fold(i32::MAX, i32::min)
                 } else {
                     i32::MAX
                 };
-                let need_emissive = emissive_mask != 0 && bottom <= top;
-                let need_lateral = has_neighbors && min <= top;
-                if !need_emissive && !need_lateral {
-                    continue;
-                }
-                let ids = w.column_ids(k, x as usize, z as usize);
-                if need_emissive {
-                    for y in bottom..=top {
-                        if (emissive_mask & (1u16 << (y >> 4))) == 0 {
-                            continue;
-                        }
-                        let id = usize::from(ids[y as usize] & 1023);
+                for &sy in &emissive {
+                    for y in bottom.max(sy * 16)..=top.min(sy * 16 + 15) {
+                        let id = usize::from(w.id([px, y, pz]));
                         if items.get(id).is_some_and(|p| p.emission > 0) {
                             let p = [px, y, pz];
                             let light = emitted(w.value(p));
@@ -419,7 +395,7 @@ impl State {
                         }
                     }
                 }
-                if !need_lateral {
+                if min > top {
                     continue;
                 }
                 {
@@ -432,7 +408,7 @@ impl State {
                         )
                     });
                     for y in min..=top {
-                        let id = usize::from(ids[y as usize] & 1023);
+                        let id = usize::from(w.id([px, y, pz]));
                         let Some(prop) = items.get(id) else {
                             continue;
                         };
@@ -476,12 +452,12 @@ impl State {
                 _ => (0, t, 15, t),
             };
             let shaft = self.chunks[&k].shafts[(x + 16 * z) as usize];
-            let bottom = ((shaft >> 16) & 255) as i32;
-            let ids = w.column_ids(k, x as usize, z as usize);
+            let bottom = i32::from(shaft.bottom);
+
             let cur = &self.chunks[&k].light;
             let n_light = &self.chunks[&n].light;
-            for y in bottom..256 {
-                let id = usize::from(ids[y as usize] & 1023);
+            for y in bottom..cur.active_end().max(n_light.active_end()) {
+                let id = usize::from(w.id([k[0] * 16 + x, y, k[1] * 16 + z]));
                 if !items.get(id).is_some_and(|p| p.transparent) {
                     continue;
                 }
@@ -528,7 +504,7 @@ impl State {
             if y > 0 {
                 self.propagate_one(w, items, [x, y - 1, z], light);
             }
-            if y < 255 {
+            if y + 1 < sc_core::WORLD_HEIGHT {
                 self.propagate_one(w, items, [x, y + 1, z], light);
             }
             i += 1;
@@ -613,8 +589,11 @@ impl State {
                 continue;
             };
             if root_phase == Phase::Propagate
-                && let Some(n) = neighbors_3x3(root)
-                    .find(|p| self.chunks.get(p).is_some_and(|c| c.phase == Phase::Sunlight))
+                && let Some(n) = neighbors_3x3(root).find(|p| {
+                    self.chunks
+                        .get(p)
+                        .is_some_and(|c| c.phase == Phase::Sunlight)
+                })
             {
                 k = n;
             }
@@ -661,7 +640,6 @@ impl State {
     }
 }
 
-
 impl World for crate::terrain::Terrain {
     fn value(&self, p: [i32; 3]) -> u32 {
         self.value(bevy::math::IVec3::from_array(p))
@@ -669,16 +647,18 @@ impl World for crate::terrain::Terrain {
     fn id(&self, p: [i32; 3]) -> u16 {
         self.get(bevy::math::IVec3::from_array(p))
     }
-    fn column_ids(&self, k: [i32; 2], x: usize, z: usize) -> [u16; 256] {
-        self.column(bevy::math::IVec2::from_array(k), x as i32, z as i32)
+    fn top(&self, x: i32, z: i32) -> i32 {
+        self.top_height(x, z)
     }
-    fn emissive_section_mask(&self, k: [i32; 2]) -> u16 {
+    fn emissive_sections(&self, k: [i32; 2]) -> Vec<i32> {
         let items = items();
         self.chunks
             .get(&bevy::math::IVec2::from_array(k))
-            .map_or(0, |c| {
-                c.section_mask(|id| items.get(usize::from(id & 1023)).is_some_and(|p| p.emission > 0))
+            .into_iter()
+            .flat_map(|c| {
+                c.matching_sections(|id| items.get(usize::from(id)).is_some_and(|p| p.emission > 0))
             })
+            .collect()
     }
 }
 

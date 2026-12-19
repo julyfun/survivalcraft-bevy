@@ -67,22 +67,6 @@ fn setup_with(
     inventory_command(&mut h, other, Intent::Input(Input::default()), true).unwrap();
     (h, who, other)
 }
-fn observed(h: &Harness, who: usize, p: IVec3) -> Option<Target> {
-    let chunk = h.peers[who].chunks.get(&key(p))?;
-    let index = (p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as u32;
-    let mut at = 0;
-    for (count, value) in sc_world::terrain_wire::decode_chunk(&chunk.data).unwrap().network_runs() {
-        if index < at + count {
-            return Some(Target {
-                cell: p.to_array(),
-                value,
-                revision: chunk.revision,
-            });
-        }
-        at += count
-    }
-    None
-}
 fn value(h: &Harness, who: usize, p: IVec3) -> u32 {
     observed(h, who, p).unwrap().value
 }

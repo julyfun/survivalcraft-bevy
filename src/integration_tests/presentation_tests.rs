@@ -215,7 +215,7 @@ fn original_corner_lights_shadows_and_chunk_seams() {
                 .as_mut()
                 .unwrap()
                 .set_index(
-                    (q.y + 256 * ((q.x & 15) + 16 * (q.z & 15))) as usize,
+                    sc_world::lighting::index(q.x, q.y, q.z),
                     (value >> 10 & 15) as u8,
                 );
         }

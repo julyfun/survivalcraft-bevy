@@ -1,7 +1,7 @@
 //! Ordered terrain generation pass 4 (surface decoration). RNG streams are separate per step.
 use crate::{
     brush::{Brushes, paint},
-    generation::frozen,
+    generation::{GENERATION_HEIGHT, frozen},
     terrain::Chunk,
 };
 use sc_core::noise::{Geography, Random, hash, oct};
@@ -34,7 +34,7 @@ fn random(seed: u32, k: IVec2, multiplier: i32) -> Random {
     Random::new(seed.wrapping_add(k.x.wrapping_add(multiplier.wrapping_mul(k.y)) as u32))
 }
 fn top(c: &Chunk, x: i32, z: i32) -> i32 {
-    (0..256).rev().find(|&y| c.id(x, y, z) != 0).unwrap_or(0)
+    c.top_y(x, z).unwrap_or(0)
 }
 fn adjustment(y: i32) -> i32 {
     (if y > 64 {
@@ -309,7 +309,7 @@ fn pumpkins(seed: u32, k: IVec2, c: &mut Chunk) {
         for _ in 0..5 {
             let px = x + rng.range(-1, 1);
             let pz = z + rng.range(-1, 1);
-            let y = (0..255).rev().find(|&y| c.id(px, y, pz) != 0).unwrap_or(0);
+            let y = top(c, px, pz);
             if c.id(px, y, pz) == 8 {
                 c.set(px, y + 1, pz, if rng.unit() < 0.25 { 244 } else { 131 });
             }
@@ -343,7 +343,7 @@ fn kelp(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
             let px = x + rng.range(-2, 2);
             let pz = z + rng.range(-2, 2);
             let mut depth = 0;
-            for y in (0..255).rev() {
+            for y in (0..GENERATION_HEIGHT - 1).rev() {
                 let id = c.id(px, y, pz);
                 if id == 0 {
                     continue;
@@ -381,7 +381,7 @@ fn seagrass(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
             let px = x + rng.range(-1, 1);
             let pz = z + rng.range(-1, 1);
             let mut depth = 0;
-            for y in (0..255).rev() {
+            for y in (0..GENERATION_HEIGHT - 1).rev() {
                 let id = c.id(px, y, pz);
                 if id == 0 {
                     continue;
@@ -421,7 +421,7 @@ fn bottom_suckers(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
                 continue;
             }
             let mut depth = 0;
-            for y in (0..255).rev() {
+            for y in (0..GENERATION_HEIGHT - 1).rev() {
                 if c.id(x, y, z) != 18 {
                     depth = 0;
                     continue;
@@ -429,7 +429,10 @@ fn bottom_suckers(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
                 depth += 1;
                 let face = rng.range(0, 5) as usize;
                 let q = IVec3::new(x, y, z) + FACES[face];
-                if !(0..16).contains(&q.x) || !(0..254).contains(&q.y) || !(0..16).contains(&q.z) {
+                if !(0..16).contains(&q.x)
+                    || !(0..GENERATION_HEIGHT - 2).contains(&q.y)
+                    || !(0..16).contains(&q.z)
+                {
                     continue;
                 }
                 let id = c.id(q.x, q.y, q.z);
@@ -524,7 +527,7 @@ fn ivy(seed: u32, k: IVec2, c: &mut Chunk) {
         let height = top(c, x, z);
         for _ in 0..100 {
             let px = x + rng.range(-3, 3);
-            let y = (height + rng.range(-12, 1)).clamp(1, 255);
+            let y = (height + rng.range(-12, 1)).clamp(1, GENERATION_HEIGHT - 1);
             let pz = z + rng.range(-3, 3);
             if !matches!(c.id(px, y, pz), 2 | 3 | 8 | 9 | 12 | 66 | 67) {
                 continue;
@@ -760,14 +763,15 @@ fn cairns(c: &mut Chunk) {
             if c.id(x, height, z) == 0 {
                 continue;
             }
-            if let Some(y) = (height + 1..256).find(|&y| c.id(x, y, z) == 0) {
+            if let Some(y) = (height + 1..GENERATION_HEIGHT).find(|&y| c.id(x, y, z) == 0) {
                 height = y;
                 px = x;
                 pz = z;
             }
         }
     }
-    if (190..=255).contains(&height) && (1..15).contains(&px) && (1..15).contains(&pz) {
+    if (190..GENERATION_HEIGHT).contains(&height) && (1..15).contains(&px) && (1..15).contains(&pz)
+    {
         let data = (4. * ((height - 190) as f32 / 66.).clamp(0., 1.)) as u32;
         c.set_value(px, height, pz, 258 | (data.min(3) << 14));
     }
@@ -776,7 +780,10 @@ fn cairns(c: &mut Chunk) {
 fn snow(geo: &Geography, k: IVec2, c: &mut Chunk) {
     for x in 0..16 {
         for z in 0..16 {
-            let Some(y) = (0..255).rev().find(|&y| c.id(x, y, z) != 0) else {
+            let Some(y) = (0..GENERATION_HEIGHT - 1)
+                .rev()
+                .find(|&y| c.id(x, y, z) != 0)
+            else {
                 continue;
             };
             let id = c.id(x, y, z);
@@ -817,7 +824,10 @@ fn grass(seed: u32, k: IVec2, c: &mut Chunk) {
     let mut rng = random(seed, k, 3943);
     for x in 0..16 {
         for z in 0..16 {
-            let Some(y) = (0..255).rev().find(|&y| c.id(x, y, z) != 0) else {
+            let Some(y) = (0..GENERATION_HEIGHT - 1)
+                .rev()
+                .find(|&y| c.id(x, y, z) != 0)
+            else {
                 continue;
             };
             let ground = c.id(x, y, z);
@@ -881,9 +891,9 @@ fn finish(k: IVec2, c: &mut Chunk) {
             for y in 0..depth {
                 c.set(x, y, z, 1);
             }
-            c.set(x, 255, z, 0);
+            c.set(x, GENERATION_HEIGHT - 1, z, 0);
             let mut above = 0;
-            for y in (0..256).rev() {
+            for y in (0..=top(c, x, z)).rev() {
                 let id = c.id(x, y, z);
                 if id != above && fluid(id) && !fluid(above) {
                     c.set_value(x, y, z, u32::from(id) | ((c.data(x, y, z) | 16) << 14));

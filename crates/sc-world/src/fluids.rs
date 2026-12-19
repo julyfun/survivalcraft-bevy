@@ -144,10 +144,10 @@ pub fn surface_shape(values: [u32; 9]) -> Option<SurfaceShape> {
     })
 }
 pub fn surface(world: &Terrain, mut p: IVec3) -> Option<(f32, u16)> {
-    if !(0..255).contains(&p.y) {
+    if !(0..sc_core::WORLD_HEIGHT - 1).contains(&p.y) {
         return None;
     }
-    while p.y < 255 {
+    while p.y + 1 < sc_core::WORLD_HEIGHT {
         if max_level(world.get(p + IVec3::Y)).is_none() {
             let value = world.value(p);
             return level_height(value).map(|h| (p.y as f32 + h, (value & 1023) as u16));

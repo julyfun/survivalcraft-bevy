@@ -19,7 +19,10 @@ fn fixture() -> App {
         let chunk = light.chunks.get_mut(&key.to_array()).unwrap();
         chunk.phase = sc_world::lighting::Phase::Ready;
         chunk.light.fill(15);
-        chunk.shafts.fill(64);
+        chunk.shafts.fill(sc_world::lighting::Shaft {
+            top: 64,
+            ..Default::default()
+        });
         app.world_mut()
             .resource_mut::<Terrain>()
             .chunks
@@ -481,7 +484,7 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
     let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let light = app.world_mut().remove_resource::<LogicalLight>().unwrap();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
-    let light_chunk = light.0.chunks[&[0, 0]].light.identity_ptr();
+    let light_chunk = light.0.chunks[&[0, 0]].shafts.as_ptr();
     let state = app.world_mut().resource_mut::<Population>().0.take();
     let mut authority = AuthorityWorld::new().unwrap();
     authority.set_terrain(terrain);
@@ -529,7 +532,7 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
         chunk
     );
     assert_eq!(
-        authority.lighting().chunks[&[0, 0]].light.identity_ptr(),
+        authority.lighting().chunks[&[0, 0]].shafts.as_ptr(),
         light_chunk
     );
     assert_eq!(authority.next_creature(), Some(10));
@@ -690,7 +693,10 @@ fn ecs_population_replays_original_shared_queue_shuffles_density_and_same_frame_
                 let light = lighting.chunks.get_mut(&key.to_array()).unwrap();
                 light.phase = sc_world::lighting::Phase::Ready;
                 light.light.fill(15);
-                light.shafts.fill(64);
+                light.shafts.fill(sc_world::lighting::Shaft {
+                    top: 64,
+                    ..Default::default()
+                });
             }
         }
         app.world_mut().insert_resource(LogicalLight(lighting));

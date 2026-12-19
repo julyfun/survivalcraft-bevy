@@ -74,7 +74,7 @@ pub fn paint(
     for cell in brush {
         let p = center + cell.offset;
         if (0..16).contains(&p.x)
-            && (0..256).contains(&p.y)
+            && sc_core::is_valid_y(p.y)
             && (0..16).contains(&p.z)
             && only.is_none_or(|id| chunk.id(p.x, p.y, p.z) == id && chunk.data(p.x, p.y, p.z) == 0)
         {

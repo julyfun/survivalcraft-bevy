@@ -63,7 +63,7 @@ pub(super) fn update_logical_lighting(
             if !state.chunks.contains_key(&k.to_array()) {
                 let c = state.ensure(k.to_array());
                 for (s, &(t, h)) in c.shafts.iter_mut().zip(&terrain.climate) {
-                    *s = (u32::from(t) << 8) | (u32::from(h) << 12);
+                    s.climate = t | (h << 4);
                 }
                 added.insert(k);
             }

@@ -59,11 +59,16 @@ struct ColumnWorld<'a> {
     sky: u8,
 }
 impl Terrain for ColumnWorld<'_> {
+    const HEIGHT: i32 = 256;
     fn ready(&self, key: [i32; 2]) -> bool {
         self.ready && !self.c.missing && key == [self.c.x >> 4, self.c.z >> 4]
     }
     fn cell(&self, p: [i32; 3]) -> u32 {
-        if self.c.missing || !(0..256).contains(&p[1]) || p[0] != self.c.x || p[2] != self.c.z {
+        if self.c.missing
+            || !(0..Self::HEIGHT).contains(&p[1])
+            || p[0] != self.c.x
+            || p[2] != self.c.z
+        {
             0
         } else {
             self.c.cells[p[1] as usize]

@@ -241,7 +241,7 @@ impl World for crate::terrain::Terrain {
 
 impl crate::creature_escape::World for crate::terrain::Terrain {
     fn perch(&self, x: i32, z: i32) -> Option<f32> {
-        (0..=255)
+        (0..=self.top_height(x, z))
             .rev()
             .find(|&y| {
                 let v = self.get(bevy::math::IVec3::new(x, y, z));

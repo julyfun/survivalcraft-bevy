@@ -449,7 +449,6 @@ mod tests {
     fn save_summary_preserves_bytes_and_floors_unix_seconds() {
         use std::time::Duration;
 
-        assert_eq!(VERSION, 72);
         for (time, seconds) in [
             (SystemTime::UNIX_EPOCH - Duration::from_millis(1), -1),
             (SystemTime::UNIX_EPOCH + Duration::from_millis(1999), 1),

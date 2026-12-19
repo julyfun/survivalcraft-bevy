@@ -116,7 +116,7 @@ impl State {
     pub fn valid(&self) -> bool {
         let unique: std::collections::BTreeSet<_> = self.cells().collect();
         unique.len() == self.cells().count()
-            && self.cells().all(|p| (0..256).contains(&p[1]))
+            && self.cells().all(|p| sc_core::is_valid_y(p[1]))
             && self.volume.is_finite()
             && self.volume >= 0.
             && self

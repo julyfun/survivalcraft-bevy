@@ -420,7 +420,7 @@ impl explosions::World for Environment<'_> {
         self.terrain().value(p)
     }
     fn change(&mut self, p: IVec3, value: u32) {
-        if !(0..256).contains(&p.y)
+        if !sc_core::is_valid_y(p.y)
             || !self.terrain().chunks.contains_key(&key(p))
             || self.value(p) == value
         {

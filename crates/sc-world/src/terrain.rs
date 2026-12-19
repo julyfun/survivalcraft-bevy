@@ -1,10 +1,7 @@
-use crate::sections::{BlockSections, LightSections};
-use sc_core::noise::{Continent, Geography};
+use crate::sections::{BlockSections, COLUMN_AREA, LightSections, cell_index};
 use bevy::prelude::*;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use sc_core::noise::{Continent, Geography};
+use std::collections::{HashMap, HashSet};
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod mesh_transfer;
@@ -32,13 +29,10 @@ pub struct LightMeta {
 #[derive(Clone, Debug)]
 pub struct Chunk {
     cells: BlockSections,
-    variants: Arc<HashMap<usize, u32>>,
-    pub climate: [(u8, u8); 256],
+    pub climate: [(u8, u8); COLUMN_AREA],
     /// Decoded, authoritative replica light. Never inferred from daytime.
     pub light: Option<LightSections>,
     pub light_revision: u64,
-    /// One-hop visual continuity for newly excavated air until matching light arrives.
-    pub light_preview: HashMap<usize, u8>,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     mesh_version: std::sync::Arc<()>,
 }
@@ -48,38 +42,42 @@ impl Chunk {
             .map(|(point, _)| point)
             .collect()
     }
-    pub fn section_mask(&self, matches: impl Fn(u16) -> bool) -> u16 {
-        self.cells.section_mask(matches)
+    pub fn matching_sections<'a>(
+        &'a self,
+        matches: impl Fn(u16) -> bool + 'a,
+    ) -> impl Iterator<Item = i32> + 'a {
+        self.cells.matching(matches)
     }
     pub fn positions_matching<'a>(
         &'a self,
         matches: impl Fn(u16) -> bool + Copy + 'a,
     ) -> impl Iterator<Item = (IVec3, u16)> + 'a {
-        let mask = self.cells.section_mask(matches);
-        // Block behavior notifications enumerate X, then Z, then Y.
-        let x_range = if mask == 0 { 0..0 } else { 0..16 };
-        x_range.flat_map(move |x| {
-            (0..16).flat_map(move |z| {
-                (0..16i32)
-                    .filter(move |sec| (mask & (1u16 << sec)) != 0)
-                    .flat_map(move |sec| {
-                        let base_y = sec * 16;
-                        (base_y..base_y + 16).filter_map(move |y| {
-                            let id = self.cells.get(x, y, z);
-                            matches(id).then_some((IVec3::new(x as i32, y, z as i32), id))
-                        })
-                    })
+        let sections: Vec<_> = self.matching_sections(matches).collect();
+        let count = sections.len();
+        (0..COLUMN_AREA * count).flat_map(move |n| {
+            let col = n / count;
+            let (x, z) = (col / 16, col % 16);
+            let base = sections[n % count] * 16;
+            (base..base + 16).filter_map(move |y| {
+                let id = self.cells.get(x, y, z);
+                matches(id).then_some((IVec3::new(x as i32, y, z as i32), id))
             })
         })
     }
+    pub fn top_y(&self, x: i32, z: i32) -> Option<i32> {
+        self.cells
+            .top_nonzero_y((x & 15) as usize, (z & 15) as usize)
+            .map(|y| y as i32)
+    }
+    pub fn section_column(&self, sy: i32, x: i32, z: i32) -> [u16; 16] {
+        self.cells.column(sy, x, z)
+    }
     pub fn empty() -> Self {
         Self {
-            variants: Arc::new(HashMap::new()),
-            cells: BlockSections::empty(),
-            climate: [(12, 12); 256],
+            cells: BlockSections::default(),
+            climate: [(12, 12); COLUMN_AREA],
             light: None,
             light_revision: 0,
-            light_preview: HashMap::new(),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             mesh_version: std::sync::Arc::default(),
         }
@@ -97,120 +95,45 @@ impl Chunk {
     pub fn from_runs(runs: Vec<(u32, u32)>) -> Self {
         let mut chunk = Self::empty();
         let mut start = 0;
-        let variants = Arc::make_mut(&mut chunk.variants);
-        // The packet decoder has already validated the lengths and total size.
         for (len, value) in runs {
             let end = start + len as usize;
-            let contents = (value & 1023) as u16;
-            if contents != 0 {
-                chunk.cells.fill_range(start, end, contents);
-            }
-            let variant = value >> 14;
-            if variant != 0 {
-                variants.extend((start..end).map(|i| (i, variant)));
+            if value != 0 {
+                for i in start..end {
+                    chunk.cells.set_value(i, value);
+                }
             }
             start = end;
         }
-        chunk.cells.compact();
+        chunk.compact();
         chunk
     }
     pub fn network_runs(&self) -> Vec<(u32, u32)> {
-        fn encode(values: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
-            let mut runs: Vec<(u32, u32)> = Vec::new();
-            for value in values {
-                if let Some((length, last)) = runs.last_mut()
-                    && *last == value
-                {
-                    *length += 1;
-                } else {
-                    runs.push((1, value));
-                }
-            }
-            runs
-        }
-
-        // Dense block data costs less to look up than to sort.
-        if self.variants.len() > 65536 / 8 {
-            return encode(self.cells.iter_flat().enumerate().map(|(index, contents)| {
-                u32::from(contents) | (self.variants.get(&index).copied().unwrap_or(0) << 14)
-            }));
-        }
-        // Chunk storage and the wire both enumerate Z, then X, then Y.
-        // Walk sparse block data in that order instead of hashing every cell.
-        let mut variants: Vec<_> = self
-            .variants
-            .iter()
-            .map(|(&index, &data)| (index, data))
-            .collect();
-        variants.sort_unstable_by_key(|&(index, _)| index);
-        let mut variants = variants.into_iter().peekable();
-        encode(self.cells.iter_flat().enumerate().map(|(index, contents)| {
-            let mut value = u32::from(contents);
-            if let Some(&(position, data)) = variants.peek()
-                && position == index
-            {
-                value |= data << 14;
-                variants.next();
-            }
-            value
-        }))
+        self.cells.runs()
     }
-    pub fn column_at(&self, column: usize) -> [u16; 256] {
-        let mut out = [0u16; 256];
-        self.cells.column_into(column, &mut out);
-        out
-    }
-    pub fn changed_columns(&self, previous: &Self) -> [bool; 256] {
-        let mut changed = std::array::from_fn(|i| {
-            self.climate[i] != previous.climate[i] || !self.cells.column_eq(&previous.cells, i)
-        });
-        if !Arc::ptr_eq(&self.variants, &previous.variants) {
-            for (new, old) in [
-                (self.variants.as_ref(), previous.variants.as_ref()),
-                (previous.variants.as_ref(), self.variants.as_ref()),
-            ] {
-                for (&index, variant) in new {
-                    let column = index / 256;
-                    changed[column] |= old.get(&index) != Some(variant);
-                }
-            }
-        }
+    pub fn changed_columns(&self, previous: &Self) -> [bool; COLUMN_AREA] {
+        let mut changed = std::array::from_fn(|i| self.climate[i] != previous.climate[i]);
+        self.cells.mark_changes(&previous.cells, &mut changed);
+        previous.cells.mark_changes(&self.cells, &mut changed);
         changed
     }
-    fn index(x: i32, y: i32, z: i32) -> usize {
-        (y + 256 * (x + 16 * z)) as usize
-    }
     pub fn set(&mut self, x: i32, y: i32, z: i32, id: u16) {
-        let index = Self::index(x, y, z);
-        self.cells.set(x as usize, y, z as usize, id);
-        // Replacing a packed value with a plain contents ID clears its old state.
-        if self.variants.contains_key(&index) {
-            Arc::make_mut(&mut self.variants).remove(&index);
-        }
+        self.set_value(x, y, z, u32::from(id));
     }
     pub fn set_value(&mut self, x: i32, y: i32, z: i32, value: u32) {
-        let index = Self::index(x, y, z);
-        self.cells
-            .set(x as usize, y, z as usize, (value & 1023) as u16);
-        let data = value >> 14;
-        if data == 0 {
-            if self.variants.contains_key(&index) {
-                Arc::make_mut(&mut self.variants).remove(&index);
-            }
-        } else if self.variants.get(&index).copied() != Some(data) {
-            Arc::make_mut(&mut self.variants).insert(index, data);
+        if sc_core::is_valid_y(y) {
+            self.cells.set_value(cell_index(x, y, z) as usize, value);
         }
     }
-    pub fn data(&self, x: i32, y: i32, z: i32) -> u32 {
-        self.variants
-            .get(&Self::index(x, y, z))
-            .copied()
-            .unwrap_or(0)
-    }
-    pub fn id(&self, x: i32, y: i32, z: i32) -> u16 {
-        if !(0..256).contains(&y) {
+    pub fn value(&self, x: i32, y: i32, z: i32) -> u32 {
+        if !sc_core::is_valid_y(y) {
             return 0;
         }
+        self.cells.value(cell_index(x, y, z) as usize)
+    }
+    pub fn data(&self, x: i32, y: i32, z: i32) -> u32 {
+        self.value(x, y, z) >> 14
+    }
+    pub fn id(&self, x: i32, y: i32, z: i32) -> u16 {
         self.cells.get(x as usize, y, z as usize)
     }
     pub fn tint(&self, x: i32, y: i32, z: i32, id: u16, top: bool) -> [f32; 4] {
@@ -290,7 +213,7 @@ pub fn in_radial_stream_range(center: IVec2, key: IVec2, radius: i32) -> bool {
 
 /// Mesh sampling crosses a chunk edge only when the changed column sits on
 /// that edge. At a corner, vertex lighting can also reach the diagonal mesh.
-pub fn dirty_mesh_columns(dirty: &mut HashSet<IVec2>, k: IVec2, columns: [bool; 256]) {
+pub fn dirty_mesh_columns(dirty: &mut HashSet<IVec2>, k: IVec2, columns: [bool; COLUMN_AREA]) {
     for (i, changed) in columns.into_iter().enumerate() {
         if !changed {
             continue;
@@ -432,7 +355,7 @@ impl Terrain {
         self.try_light_at(p).unwrap_or(0)
     }
     pub fn try_light_at(&self, p: IVec3) -> Option<u8> {
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             return None;
         }
         self.chunks
@@ -445,28 +368,23 @@ impl Terrain {
     }
     /// Fetch both inputs for a vertex sample with one chunk lookup.
     pub fn display_sample(&self, p: IVec3) -> (u32, u8) {
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             return (0, 0);
         }
         let Some(c) = self.chunks.get(&key(p)) else {
             return (0, 0);
         };
-        let index = Chunk::index(p.x & 15, p.y, p.z & 15);
-        let value = u32::from(c.cells.get((p.x & 15) as usize, p.y, (p.z & 15) as usize))
-            | (c.variants.get(&index).copied().unwrap_or(0) << 14);
-        let light = c
-            .light_preview
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| c.light.as_ref().map_or(0, |l| l.get_index(index)));
+        let index = cell_index(p.x, p.y, p.z) as usize;
+        let value = c.cells.value(index);
+        let light = c.light.as_ref().map_or(0, |l| l.get_index(index));
         (value, light)
     }
     /// Current loaded shaft, including edits and water; never generated height.
     pub fn top_height(&self, x: i32, z: i32) -> i32 {
         self.chunks
             .get(&key(IVec3::new(x, 0, z)))
-            .and_then(|chunk| chunk.cells.top_nonzero_y((x & 15) as usize, (z & 15) as usize))
-            .map_or(0, |y| y as i32)
+            .and_then(|chunk| chunk.top_y(x, z))
+            .unwrap_or(0)
     }
     /// The same coast boundary used by this terrain generator, independent of rendering.
     pub fn shore_distance(&self, x: i32, z: i32) -> f32 {
@@ -502,9 +420,8 @@ impl Terrain {
             for dz in (-30..=30).step_by(2) {
                 let p = IVec3::new(x + dx, 0, z + dz);
                 self.ensure(key(p));
-                let column = self.column(key(p), p.x & 15, p.z & 15);
-                let h = column.iter().rposition(|&id| id != 0).unwrap_or(0);
-                let top = column[h];
+                let h = self.top_height(p.x, p.z);
+                let top = self.get(p.with_y(h));
                 let climate = self.chunks[&key(p)].climate[((p.x & 15) + 16 * (p.z & 15)) as usize];
                 let score = -0.01 * ((dx * dx + dz * dz) as f32).sqrt()
                     - if (64..=85).contains(&h) { 0. } else { 5. }
@@ -570,49 +487,33 @@ impl Terrain {
         }
     }
     pub fn get(&self, p: IVec3) -> u16 {
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             return 0;
         }
-        self.chunks
-            .get(&key(p))
-            .map_or(0, |c| c.cells.get((p.x & 15) as usize, p.y, (p.z & 15) as usize))
+        self.chunks.get(&key(p)).map_or(0, |c| {
+            c.cells.get((p.x & 15) as usize, p.y, (p.z & 15) as usize)
+        })
     }
     pub fn furnace_cells(&self, k: IVec2) -> Vec<IVec3> {
         let Some(c) = self.chunks.get(&k) else {
             return Vec::new();
         };
-        let mask = c.cells.section_mask(|id| matches!(id, 64 | 65));
-        if mask == 0 {
-            return Vec::new();
+        let origin = IVec3::new(k.x * 16, 0, k.y * 16);
+        c.positions_matching(|id| matches!(id, 64 | 65))
+            .map(|(p, _)| origin + p)
+            .collect()
+    }
+    pub fn loaded_value(&self, p: IVec3) -> Option<u32> {
+        if !sc_core::is_valid_y(p.y) {
+            return None;
         }
-        let mut out = Vec::new();
-        for z in 0..16 {
-            for x in 0..16 {
-                for sec in 0..16 {
-                    if (mask & (1u16 << sec)) == 0 {
-                        continue;
-                    }
-                    let base_y = sec * 16;
-                    for y in base_y..base_y + 16 {
-                        if matches!(c.cells.get(x, y, z), 64 | 65) {
-                            out.push(IVec3::new(k.x * 16 + x as i32, y, k.y * 16 + z as i32));
-                        }
-                    }
-                }
-            }
-        }
-        out
+        self.chunks.get(&key(p)).map(|c| c.value(p.x, p.y, p.z))
     }
     pub fn value(&self, p: IVec3) -> u32 {
-        if !(0..256).contains(&p.y) {
-            return 0;
-        }
-        self.chunks.get(&key(p)).map_or(0, |c| {
-            u32::from(c.id(p.x & 15, p.y, p.z & 15)) | (c.data(p.x & 15, p.y, p.z & 15) << 14)
-        })
+        self.loaded_value(p).unwrap_or(0)
     }
     pub fn edit(&mut self, p: IVec3, id: u32) {
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             return;
         }
         let k = key(p);
@@ -641,11 +542,6 @@ impl Terrain {
             }
         }
     }
-    pub fn column(&self, k: IVec2, x: i32, z: i32) -> [u16; 256] {
-        self.chunks
-            .get(&k)
-            .map_or([0; 256], |chunk| chunk.column_at((x + 16 * z) as usize))
-    }
     pub fn ray_hit(&self, start: Vec3, dir: Vec3) -> Option<RayHit> {
         crate::raycast::cast(self, start, dir, crate::raycast::Mode::Interaction, 6.)
     }
@@ -655,7 +551,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn network_runs_preserve_variants_and_merge_across_columns() {
+    fn network_runs_preserve_variants() {
         let mut chunk = Chunk::empty();
         let first = 8 | (1 << 14);
         let second = 8 | (2 << 14);
@@ -664,12 +560,11 @@ mod tests {
         chunk.set_value(1, 0, 0, first);
         chunk.set_value(0, 255, 0, first);
 
-        assert_eq!(
-            chunk.network_runs(),
-            [(255, 0), (2, first), (1, second), (65_277, 0), (1, second)]
-        );
-        let dense = Chunk::from_runs(vec![(65_536, first)]);
-        assert_eq!(dense.network_runs(), [(65_536, first)]);
+        let runs = chunk.network_runs();
+        let copy = Chunk::from_runs(runs.clone());
+        assert_eq!(copy.network_runs(), runs);
+        assert_eq!(copy.value(15, 255, 15), second);
+        assert_eq!(copy.value(1, 0, 0), first);
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl FireWorld for Environment<'_> {
         self.terrain.value(p)
     }
     fn change(&mut self, p: IVec3, value: u32) -> bool {
-        if !(0..256).contains(&p.y)
+        if !sc_core::is_valid_y(p.y)
             || !self.terrain.chunks.contains_key(&sc_world::terrain::key(p))
             || self.terrain.value(p) == value
         {

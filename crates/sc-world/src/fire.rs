@@ -155,7 +155,7 @@ impl State {
             && empty == self.free.iter().copied().collect()
             && empty.len() == self.free.len()
             && self.cells().all(|f| {
-                (0..256).contains(&f.point[1])
+                sc_core::is_valid_y(f.point[1])
                     && f.times.iter().all(|t| t.is_finite())
                     && f.expand.is_finite()
                     && f.expand >= 0.

@@ -79,7 +79,7 @@ pub fn blocked(world: &Terrain, search: &Search, min: Vec3, max: Vec3) -> bool {
             if !world.chunks.contains_key(&key(IVec3::new(x, 0, z))) {
                 continue;
             }
-            for y in low.y.max(0)..=high.y.min(255) {
+            for y in low.y.max(0)..=high.y.min(sc_core::WORLD_HEIGHT - 1) {
                 let cell = IVec3::new(x, y, z);
                 let value = world.value(cell);
                 if value & 1023 == 0 {

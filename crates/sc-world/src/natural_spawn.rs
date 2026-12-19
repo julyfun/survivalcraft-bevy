@@ -212,15 +212,16 @@ pub fn weight(kind: usize, h: Habitat) -> f32 {
 }
 /// Logical terrain contract shared by source replay and the authority adapter.
 pub trait Terrain {
+    const HEIGHT: i32 = sc_core::WORLD_HEIGHT;
     fn ready(&self, key: [i32; 2]) -> bool;
     fn cell(&self, p: [i32; 3]) -> u32;
     fn light(&self, p: [i32; 3]) -> u8;
     fn sky_value(&self) -> u8;
     fn habitat(&self, p: [i32; 3]) -> Habitat;
 }
-pub fn test_point(w: &impl Terrain, p: [i32; 3], location: u8) -> bool {
+pub fn test_point<T: Terrain>(w: &T, p: [i32; 3], location: u8) -> bool {
     let [x, y, z] = p;
-    if y <= 3 || y >= 253 {
+    if y <= 3 || y >= T::HEIGHT - 3 {
         return false;
     }
     let material = |p| material(w.cell(p));
@@ -247,9 +248,9 @@ pub fn test_point(w: &impl Terrain, p: [i32; 3], location: u8) -> bool {
         _ => panic!("Unknown original spawn location"),
     }
 }
-pub fn process_point(w: &impl Terrain, p: [i32; 3], location: u8) -> Option<[i32; 3]> {
+pub fn process_point<T: Terrain>(w: &T, p: [i32; 3], location: u8) -> Option<[i32; 3]> {
     let [x, y, z] = p;
-    let y = y.clamp(1, 254);
+    let y = y.clamp(1, T::HEIGHT - 2);
     if !w.ready([x >> 4, z >> 4]) {
         return None;
     }
@@ -309,8 +310,8 @@ pub fn chunk_point(
     }
     None
 }
-pub fn camera_point(
-    w: &impl Terrain,
+pub fn camera_point<T: Terrain>(
+    w: &T,
     random: &mut sc_core::noise::Random,
     camera: [f32; 3],
     location: u8,
@@ -318,7 +319,8 @@ pub fn camera_point(
     for _ in 0..10 {
         let x = (camera[0].floor() as i32)
             .wrapping_add((random.integer() as i32 % 2 * 2 - 1) * random.range(24, 48));
-        let y = ((camera[1].floor() as i32).wrapping_add(random.range(-30, 30))).clamp(2, 254);
+        let y = ((camera[1].floor() as i32).wrapping_add(random.range(-30, 30)))
+            .clamp(2, T::HEIGHT - 2);
         let z = (camera[2].floor() as i32)
             .wrapping_add((random.integer() as i32 % 2 * 2 - 1) * random.range(24, 48));
         if let Some(p) = process_point(w, [x, y, z], location) {

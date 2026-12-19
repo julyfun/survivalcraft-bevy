@@ -1011,20 +1011,16 @@ pub fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), String> {
     apply_chunk_replica(world, k, chunk);
     Ok(())
 }
-fn apply_chunk_delta(
-    world: &mut Terrain,
-    k: IVec2,
-    edits: &[(u16, u32)],
-) -> Result<(), String> {
+fn apply_chunk_delta(world: &mut Terrain, k: IVec2, edits: &[(u32, u32)]) -> Result<(), String> {
     let Some(previous) = world.chunks.get(&k) else {
         return Err("Missing base chunk".into());
     };
     let mut chunk = previous.clone();
     for &(idx, value) in edits {
-        if value & 0x3c00 != 0 {
+        if idx as usize >= sc_world::sections::CHUNK_CELLS || value & 0x3c00 != 0 {
             return Err("Invalid chunk edit".into());
         }
-        let (x, y, z) = sc_world::terrain_wire::cell_coords(idx);
+        let (x, y, z) = sc_world::sections::cell_coords(idx);
         chunk.set_value(x, y, z, value);
     }
     apply_chunk_replica(world, k, chunk);
@@ -1037,56 +1033,6 @@ fn apply_chunk_replica(world: &mut Terrain, k: IVec2, mut chunk: Chunk) {
     // below; only a matching new revision can replace this presentation cache.
     if let Some(previous) = world.chunks.get(&k) {
         let changed = chunk.changed_columns(previous);
-        let mut preview = HashMap::new();
-        for (&i, &light) in &previous.light_preview {
-            if chunk.id(((i >> 8) & 15) as i32, (i & 255) as i32, (i >> 12) as i32) == 0 {
-                preview.insert(i, light);
-            }
-        }
-        // Only changed solid->air cells receive an estimate. Read the immutable
-        // previous authority cache, never another estimate: no client flood fill,
-        // invented sunlight, terrain/gameplay writes or propagation chains.
-        for (column, changed) in changed.into_iter().enumerate() {
-            if !changed {
-                continue;
-            }
-            let x = k.x * 16 + (column % 16) as i32;
-            let z = k.y * 16 + (column / 16) as i32;
-            for (y, (&id, &old)) in chunk
-                .column_at(column)
-                .iter()
-                .zip(previous.column_at(column).iter())
-                .enumerate()
-            {
-                if id != 0 || old == 0 {
-                    continue;
-                }
-                let p = IVec3::new(x, y as i32, z);
-                let light = [
-                    IVec3::X,
-                    IVec3::NEG_X,
-                    IVec3::Y,
-                    IVec3::NEG_Y,
-                    IVec3::Z,
-                    IVec3::NEG_Z,
-                ]
-                .into_iter()
-                .map(|d| {
-                    let q = p + d;
-                    if sc_world::lighting::block(world.value(q)).transparent {
-                        world.light_at(q).saturating_sub(1)
-                    } else {
-                        0
-                    }
-                })
-                .max()
-                .unwrap_or(0);
-                if light > world.light_at(p) {
-                    preview.insert(column * 256 + y, light);
-                }
-            }
-        }
-        chunk.light_preview = preview;
         dirty_mesh_columns(&mut world.dirty, k, changed);
     } else {
         dirty_mesh_columns(&mut world.dirty, k, [true; 256]);
@@ -1146,11 +1092,7 @@ fn apply_light_replica(
         terrain_revision,
         hash,
     };
-    if chunk.light_preview.is_empty()
-        && world
-            .lights
-            .get(&k)
-            .is_some_and(|old| old.hash == hash)
+    if world.lights.get(&k).is_some_and(|old| old.hash == hash)
         && chunk.light.as_ref().is_some_and(|prev| prev == &levels)
     {
         chunk.light_revision = revision;
@@ -1160,10 +1102,7 @@ fn apply_light_replica(
     let first_light = chunk.light.is_none();
     let zero = sc_world::sections::LightSections::uniform(0);
     let previous = chunk.light.as_ref().unwrap_or(&zero);
-    let mut changed = std::array::from_fn(|i| !previous.column_eq(&levels, i));
-    for (i, preview) in chunk.light_preview.drain() {
-        changed[i / 256] |= preview != levels.get_index(i);
-    }
+    let changed = std::array::from_fn(|i| !previous.column_eq(&levels, i));
     chunk.light = Some(levels);
     chunk.light_revision = revision;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]

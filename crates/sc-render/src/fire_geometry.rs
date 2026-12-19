@@ -99,7 +99,7 @@ pub fn verify() -> Result<Report, String> {
             104 | (c.data << 14),
             reference.slot,
             |p| {
-                if !(0..256).contains(&p.y) {
+                if !sc_core::is_valid_y(p.y) {
                     0
                 } else {
                     c.neighbors

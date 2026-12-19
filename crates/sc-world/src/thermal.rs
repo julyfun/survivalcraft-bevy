@@ -131,7 +131,7 @@ pub fn calculate(world: &impl World, point: IVec3, meter: f32, insulation: f32) 
         let Some(col) = world.column(p.x, p.z) else {
             continue;
         };
-        if !(0..256).contains(&p.y) {
+        if !sc_core::is_valid_y(p.y) {
             continue;
         }
         let value = world.value(p);
@@ -213,7 +213,7 @@ pub fn calculate(world: &impl World, point: IVec3, meter: f32, insulation: f32) 
                     continue;
                 }
                 let p = point + IVec3::new(dx, dy, dz);
-                if !(0..256).contains(&p.y) {
+                if !sc_core::is_valid_y(p.y) {
                     continue;
                 }
                 let heat = heat(world.value(p));
@@ -294,12 +294,7 @@ impl World for TerrainWorld<'_> {
         let k = crate::terrain::key(IVec3::new(x, 0, z));
         let c = self.world.chunks.get(&k)?;
         let (t, h) = c.climate[((x & 15) + 16 * (z & 15)) as usize];
-        let top = self
-            .world
-            .column(k, x & 15, z & 15)
-            .iter()
-            .rposition(|v| *v != 0)
-            .unwrap_or(0) as i32;
+        let top = self.world.top_height(x, z);
         Some(Column {
             temperature: t as f32,
             humidity: h as f32,

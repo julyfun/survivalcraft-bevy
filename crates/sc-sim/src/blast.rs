@@ -143,9 +143,9 @@ impl State {
             || state
                 .imported_fuses
                 .iter()
-                .any(|f| !f.remaining.is_finite() || !(0..256).contains(&f.cell[1]))
+                .any(|f| !f.remaining.is_finite() || !sc_core::is_valid_y(f.cell[1]))
             || state.imported_explosions.queued.iter().any(|r| {
-                !r.pressure.is_finite() || r.pressure <= 0. || !(0..256).contains(&r.cell[1])
+                !r.pressure.is_finite() || r.pressure <= 0. || !sc_core::is_valid_y(r.cell[1])
             })
         {
             return Err("Invalid saved explosion/projectile state".into());

@@ -9,7 +9,13 @@ fn cached_corner_light_matches_uncached_chunk_colors() {
         let raw: Vec<u8> = (0..65536)
             .map(|i| ((i + i / 256 + i / 4096 + phase) % 15 + 1) as u8)
             .collect();
-        chunk.light = Some(sc_world::sections::LightSections::from_flat(&raw));
+        chunk.light = Some({
+            let mut light = sc_world::sections::LightSections::default();
+            for (i, v) in raw.into_iter().enumerate() {
+                light.set_index(i, v);
+            }
+            light
+        });
     }
     for z in 0..16 {
         for x in 0..16 {
@@ -18,7 +24,7 @@ fn cached_corner_light_matches_uncached_chunk_colors() {
             world.edit(IVec3::new(x, y - 1, z), 3);
         }
     }
-    world.edit(IVec3::new(15, 255, 15), 3);
+    world.edit(IVec3::new(15, sc_core::WORLD_HEIGHT - 1, 15), 3);
     let reference = terrain_mesh(&world, IVec2::ZERO, None, false, false, false).0;
     let cached = terrain_mesh(&world, IVec2::ZERO, None, true, false, false).0;
     let colors = |mesh: Mesh| match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
@@ -181,7 +187,10 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
             key: [0, 0],
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
+            data: sc_world::terrain_wire::encode_light(&[(
+                sc_world::sections::CHUNK_CELLS as u32,
+                15,
+            )]),
         },
     )
     .unwrap();
@@ -194,7 +203,10 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 2,
-            data: sc_world::terrain_wire::encode_chunk(&[(65536, 0)], &[(12, 12); 256]),
+            data: sc_world::terrain_wire::encode_chunk(
+                &[(sc_world::sections::CHUNK_CELLS as u32, 0)],
+                &[(12, 12); 256],
+            ),
         },
     )
     .unwrap();
@@ -209,21 +221,7 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
     );
 }
 fn packet(world: &Terrain, k: IVec2) -> sc_world::protocol::ChunkData {
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    for z in 0..16 {
-        for x in 0..16 {
-            for y in 0..256 {
-                let value = world.value(IVec3::new(k.x * 16 + x, y, k.y * 16 + z));
-                if let Some((count, v)) = runs.last_mut()
-                    && *v == value
-                {
-                    *count += 1;
-                } else {
-                    runs.push((1, value));
-                }
-            }
-        }
-    }
+    let runs = world.chunks[&k].network_runs();
     sc_world::protocol::ChunkData {
         key: k.to_array(),
         revision: 2,
@@ -247,7 +245,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
         key: k.to_array(),
         revision: 1,
         terrain_revision: 2,
-        data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
+        data: sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 15)]),
     };
     apply_light(&mut replica, Some(2), light.clone()).unwrap();
     replica.dirty.clear();
@@ -278,9 +276,13 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
     assert_eq!(replica.dirty, affected, "packed variant at a corner");
     replica.dirty.clear();
 
-    let index = (corner.y + 256 * corner.x) as u32;
+    let index = sc_world::sections::cell_index(corner.x, corner.y, corner.z);
     light.revision = 4;
-    light.data = sc_world::terrain_wire::encode_light(&[(index, 15), (1, 14), (65536 - index - 1, 15)]);
+    light.data = sc_world::terrain_wire::encode_light(&[
+        (index, 15),
+        (1, 14),
+        (sc_world::sections::CHUNK_CELLS as u32 - index - 1, 15),
+    ]);
     apply_light(&mut replica, Some(2), light).unwrap();
     assert_eq!(replica.light_at(corner), 14);
     assert_eq!(replica.dirty, affected, "changed light at a corner");
@@ -373,7 +375,10 @@ fn mesh_jobs_wait_for_initial_light() {
             key: key.to_array(),
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
+            data: sc_world::terrain_wire::encode_light(&[(
+                sc_world::sections::CHUNK_CELLS as u32,
+                15,
+            )]),
         },
     )
     .unwrap();
@@ -383,68 +388,15 @@ fn mesh_jobs_wait_for_initial_light() {
 }
 
 #[test]
-fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
+fn excavation_retains_authoritative_light_until_update() {
     let mut world = empty();
     let p = IVec3::new(0, 90, 0);
     world.edit(p, 3);
-    world.edit(p - IVec3::Y, 3);
-    let mut changed = empty();
-    changed.edit(p - IVec3::Y, 3);
-    let data = packet(&changed, IVec2::ZERO);
-    let index = |p: IVec3| (p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as usize;
     world.chunks.get_mut(&IVec2::ZERO).unwrap().light =
         Some(sc_world::sections::LightSections::uniform(0));
-    world
-        .chunks
-        .get_mut(&IVec2::ZERO)
-        .unwrap()
-        .light
-        .as_mut()
-        .unwrap()
-        .set_index(index(p + IVec3::Y), 15);
-    sc_client::client::apply_chunk(&mut world, data).unwrap();
-    assert_eq!(
-        world.light_at(p),
-        0,
-        "Never overwrite server light with the visual estimate"
-    );
-    assert_eq!(world.display_light_at(p), 14);
-    assert!(
-        world.dirty.contains(&IVec2::new(-1, -1)),
-        "Corner sampling also invalidates diagonal meshes"
-    );
-    assert!(
-        crate::vertex_light::level(&world, p, 4) >= 13,
-        "First exposed face cannot flash black"
-    );
-    world.dirty.clear();
-    let above = index(p + IVec3::Y) as u32;
-    sc_client::client::apply_light(
-        &mut world,
-        Some(2),
-        sc_world::lighting_wire::Packet {
-            key: [0, 0],
-            revision: 2,
-            terrain_revision: 2,
-            data: sc_world::terrain_wire::encode_light(&[(above, 0), (1, 15), (65536 - above - 1, 0)]),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        world.display_light_at(p),
-        0,
-        "Matching server light completely replaces the estimate"
-    );
-    assert!(world.chunks[&IVec2::ZERO].light_preview.is_empty());
+    sc_client::client::apply_chunk(&mut world, packet(&empty(), IVec2::ZERO)).unwrap();
+    assert_eq!(world.display_light_at(p), 0);
     assert!(world.dirty.contains(&IVec2::new(-1, -1)));
-    let mut dark = empty();
-    dark.edit(p, 3);
-    sc_client::client::apply_chunk(&mut dark, packet(&empty(), IVec2::ZERO)).unwrap();
-    assert_eq!(
-        dark.display_light_at(p),
-        0,
-        "Excavation cannot invent sunlight in a dark cave"
-    );
 }
 #[test]
 fn cube_face_interpolates_corner_light_with_identical_shared_vertices() {
@@ -453,7 +405,7 @@ fn cube_face_interpolates_corner_light_with_identical_shared_vertices() {
     world.edit(IVec3::new(9, 90, 8), 3);
     let chunk = world.chunks.get_mut(&IVec2::ZERO).unwrap();
     let mut light = sc_world::sections::LightSections::uniform(0);
-    light.set_index(91 + 256 * (7 + 16 * 7), 15);
+    light.set_index(sc_world::lighting::index(7, 91, 7), 15);
     chunk.light = Some(light);
     let (mesh, _) = chunk_mesh(&world, IVec2::ZERO);
     let VertexAttributeValues::Float32x3(pos) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
@@ -657,7 +609,9 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
     let published = IVec2::new(sc_world::protocol::VIEW_RADIUS, 0);
     let stale = published + IVec2::X;
     for key in [available, published, stale] {
-        terrain.chunks.insert(key, sc_world::terrain::Chunk::empty());
+        terrain
+            .chunks
+            .insert(key, sc_world::terrain::Chunk::empty());
     }
     terrain.edit(IVec3::new(available.x * 16, 70, 0), 7);
     terrain.replica = true;
@@ -694,7 +648,12 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
         assert!(!terrain.chunks.contains_key(&stale));
         assert!(!terrain.dirty.contains(&available));
         assert!(!terrain.meshing.contains(&available));
-        assert!(!app.world().resource::<Landscape>().meshes.contains_key(&available));
+        assert!(
+            !app.world()
+                .resource::<Landscape>()
+                .meshes
+                .contains_key(&available)
+        );
     }
 
     // Even an all-zero first light packet (moonless night) unlocks initial meshing.
@@ -705,7 +664,10 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
             key: available.to_array(),
             revision: 1,
             terrain_revision: 1,
-            data: sc_world::terrain_wire::encode_light(&[(65536, 0)]),
+            data: sc_world::terrain_wire::encode_light(&[(
+                sc_world::sections::CHUNK_CELLS as u32,
+                0,
+            )]),
         },
     )
     .unwrap();

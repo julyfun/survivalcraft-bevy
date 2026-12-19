@@ -1,6 +1,6 @@
 //! Typed arrays copied out of Wasm memory for transfer to the mesh worker.
 use super::{Chunk, IVec2, Terrain};
-use js_sys::{Array, Int32Array, Uint8Array, Uint16Array, Uint32Array};
+use js_sys::{Array, Int32Array, Uint8Array, Uint32Array};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -36,31 +36,22 @@ pub fn encode(world: &Terrain, key: IVec2) -> Array {
         {
             continue;
         }
-        let flat_cells = chunk.cells.to_flat();
-        entry.push(&Uint16Array::from(flat_cells.as_ref()));
+        let cells: Vec<_> = chunk
+            .network_runs()
+            .into_iter()
+            .flat_map(|(n, v)| [n, v])
+            .collect();
+        entry.push(&Uint32Array::from(cells.as_slice()));
         let climate: Vec<_> = chunk.climate.iter().flat_map(|&(t, h)| [t, h]).collect();
         entry.push(&Uint8Array::from(climate.as_slice()));
-        entry.push(
-            &chunk
-                .light
-                .as_ref()
-                .map_or(JsValue::NULL, |light| {
-                    let flat = light.to_flat();
-                    Uint8Array::from(flat.as_ref()).into()
-                }),
-        );
-        let variants: Vec<_> = chunk
-            .variants
-            .iter()
-            .flat_map(|(&i, &v)| [i as u32, v])
-            .collect();
-        entry.push(&Uint32Array::from(variants.as_slice()));
-        let preview: Vec<_> = chunk
-            .light_preview
-            .iter()
-            .flat_map(|(&i, &v)| [i as u32, u32::from(v)])
-            .collect();
-        entry.push(&Uint32Array::from(preview.as_slice()));
+        entry.push(&chunk.light.as_ref().map_or(JsValue::NULL, |light| {
+            let runs: Vec<_> = light
+                .to_runs()
+                .into_iter()
+                .flat_map(|(n, v)| [n, u32::from(v)])
+                .collect();
+            Uint32Array::from(runs.as_slice()).into()
+        }));
     }
     SENT.set(sent);
     request
@@ -87,40 +78,15 @@ pub fn decode(request: Array, world: &mut Terrain) -> IVec2 {
         }
         let climate = entry.get(2).unchecked_into::<Uint8Array>().to_vec();
         let light = entry.get(3);
-        let variants = entry.get(4).unchecked_into::<Uint32Array>().to_vec();
-        let preview = entry.get(5).unchecked_into::<Uint32Array>().to_vec();
-        let flat_cells = entry.get(1).unchecked_into::<Uint16Array>().to_vec();
-        let mut cells = crate::sections::BlockSections::empty();
-        for (i, id) in flat_cells.into_iter().enumerate() {
-            if id != 0 {
-                cells.set_index(i, id);
-            }
+        let cells = entry.get(1).unchecked_into::<Uint32Array>().to_vec();
+        let mut chunk = Chunk::from_runs(cells.chunks_exact(2).map(|r| (r[0], r[1])).collect());
+        chunk.climate = std::array::from_fn(|i| (climate[2 * i], climate[2 * i + 1]));
+        if !light.is_null() {
+            let light = light.unchecked_into::<Uint32Array>().to_vec();
+            let runs: Vec<_> = light.chunks_exact(2).map(|r| (r[0], r[1] as u8)).collect();
+            chunk.light = Some(crate::sections::LightSections::from_runs(&runs));
         }
-        cells.compact();
-        world.chunks.insert(
-            key,
-            Chunk {
-                cells,
-                climate: std::array::from_fn(|i| (climate[2 * i], climate[2 * i + 1])),
-                light: (!light.is_null()).then(|| {
-                    crate::sections::LightSections::from_flat(
-                        &light.unchecked_into::<Uint8Array>().to_vec(),
-                    )
-                }),
-                light_revision: 0,
-                variants: Arc::new(
-                    variants
-                        .chunks_exact(2)
-                        .map(|pair| (pair[0] as usize, pair[1]))
-                        .collect(),
-                ),
-                light_preview: preview
-                    .chunks_exact(2)
-                    .map(|pair| (pair[0] as usize, pair[1] as u8))
-                    .collect(),
-                mesh_version: Arc::default(),
-            },
-        );
+        world.chunks.insert(key, chunk);
     }
     world.chunks.retain(|k, _| halo.contains(k));
     key

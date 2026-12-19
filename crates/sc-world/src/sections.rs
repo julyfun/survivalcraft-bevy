@@ -1,33 +1,58 @@
 //! Dynamic vertical 16×16×16 section storage with palette/nibble compression and COW sharing.
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 pub const SECTION_HEIGHT: usize = 16;
-pub const SECTION_CELLS: usize = 16 * 16 * 16;
-pub const DEFAULT_SECTIONS: usize = 16;
+pub const COLUMN_AREA: usize = 16 * 16;
+pub const SECTION_CELLS: usize = COLUMN_AREA * SECTION_HEIGHT;
+pub const MAX_SECTIONS: usize = sc_core::WORLD_HEIGHT as usize / SECTION_HEIGHT;
+pub const CHUNK_CELLS: usize = SECTION_CELLS * MAX_SECTIONS;
 
+/// Section number followed by 12 local bits (Z, X, Y).
 #[inline]
-fn local_index(x: usize, local_y: usize, z: usize) -> usize {
-    local_y + ((x + 16 * z) << 4)
+pub fn cell_index(x: i32, y: i32, z: i32) -> u32 {
+    debug_assert!(sc_core::is_valid_y(y));
+    (((y >> 4) << 12) | ((z & 15) << 8) | ((x & 15) << 4) | (y & 15)) as u32
 }
 
-#[inline]
-fn split_flat(index: usize) -> (usize, usize) {
-    let col = index >> 8;
-    let y = index & 255;
-    (y >> 4, (y & 15) + (col << 4))
+pub fn cell_coords(i: u32) -> (i32, i32, i32) {
+    let i = i as i32;
+    ((i >> 4) & 15, ((i >> 12) << 4) | (i & 15), (i >> 8) & 15)
 }
 
-fn air_section() -> Arc<BlockSection> {
-    static AIR: OnceLock<Arc<BlockSection>> = OnceLock::new();
-    Arc::clone(AIR.get_or_init(|| Arc::new(BlockSection::Uniform(0))))
+fn split(i: usize) -> (u16, usize) {
+    ((i / SECTION_CELLS) as u16, i % SECTION_CELLS)
 }
 
-fn uniform_light_section(level: u8) -> Arc<LightSection> {
-    static LEVELS: OnceLock<[Arc<LightSection>; 16]> = OnceLock::new();
-    let table = LEVELS.get_or_init(|| {
-        std::array::from_fn(|v| Arc::new(LightSection::Uniform(v as u8)))
-    });
-    Arc::clone(&table[usize::from(level.min(15))])
+fn runs<T: Copy + Eq, S>(
+    sections: &BTreeMap<u16, Arc<S>>,
+    empty: T,
+    get: impl Fn(&S, usize) -> T,
+) -> Vec<(u32, T)> {
+    let mut out: Vec<(u32, T)> = Vec::new();
+    let mut append = |len: usize, value| {
+        if len == 0 {
+            return;
+        }
+        if let Some((n, _)) = out.last_mut().filter(|(_, v)| *v == value) {
+            *n += len as u32;
+        } else {
+            out.push((len as u32, value));
+        }
+    };
+    let mut end = 0;
+    for (&sy, section) in sections {
+        let start = sy as usize * SECTION_CELLS;
+        append(start - end, empty);
+        for i in 0..SECTION_CELLS {
+            append(1, get(section, i));
+        }
+        end = start + SECTION_CELLS;
+    }
+    append(CHUNK_CELLS - end, empty);
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +76,11 @@ impl BlockSection {
             Self::Uniform(id) => *id,
             Self::Palette4 { palette, data } => {
                 let byte = data[local >> 1];
-                let slot = if local & 1 == 0 { byte & 0x0f } else { byte >> 4 };
+                let slot = if local & 1 == 0 {
+                    byte & 0x0f
+                } else {
+                    byte >> 4
+                };
                 palette[usize::from(slot)]
             }
             Self::Palette8 { palette, data } => palette[usize::from(data[local])],
@@ -133,11 +162,15 @@ impl BlockSection {
             Self::Palette4 { palette, data } => {
                 let first = read_nibble(data, 0);
                 let byte = first | (first << 4);
-                data.iter().all(|&b| b == byte).then(|| palette[usize::from(first)])
+                data.iter()
+                    .all(|&b| b == byte)
+                    .then(|| palette[usize::from(first)])
             }
             Self::Palette8 { palette, data } => {
                 let first = data[0];
-                data.iter().all(|&b| b == first).then(|| palette[usize::from(first)])
+                data.iter()
+                    .all(|&b| b == first)
+                    .then(|| palette[usize::from(first)])
             }
             Self::Dense(cells) => {
                 let first = cells[0];
@@ -147,184 +180,127 @@ impl BlockSection {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockSections {
-    pub min_section_y: i16,
-    sections: Vec<Arc<BlockSection>>,
+#[derive(Clone, Debug)]
+struct Section {
+    blocks: BlockSection,
+    variants: HashMap<u16, u32>,
+    occupied: u16,
 }
 
+impl Section {
+    fn value(&self, i: usize) -> u32 {
+        u32::from(self.blocks.get(i)) | (self.variants.get(&(i as u16)).copied().unwrap_or(0) << 14)
+    }
+}
+
+/// Absent entries in a resident chunk are known air.
+#[derive(Clone, Debug, Default)]
+pub struct BlockSections(BTreeMap<u16, Arc<Section>>);
+
 impl BlockSections {
-    pub fn empty() -> Self {
-        Self {
-            min_section_y: 0,
-            sections: vec![air_section(); DEFAULT_SECTIONS],
-        }
+    pub fn matching<'a>(
+        &'a self,
+        matches: impl Fn(u16) -> bool + 'a,
+    ) -> impl DoubleEndedIterator<Item = i32> + 'a {
+        self.0
+            .iter()
+            .filter_map(move |(&sy, s)| s.blocks.may_contain(&matches).then_some(i32::from(sy)))
     }
 
-    #[inline]
-    fn section_slot(&self, y: i32) -> Option<(usize, usize)> {
-        let sec = (y >> 4) - i32::from(self.min_section_y);
-        if sec < 0 || sec as usize >= self.sections.len() {
-            return None;
-        }
-        Some((sec as usize, (y & 15) as usize))
-    }
-
-    #[inline]
-    pub fn section_mask(&self, matches: impl Fn(u16) -> bool) -> u16 {
-        let mut mask = 0u16;
-        for sec in 0..16i32 {
-            let hit = if let Some((slot, _)) = self.section_slot(sec * 16) {
-                self.sections[slot].may_contain(&matches)
-            } else {
-                matches(0)
-            };
-            if hit {
-                mask |= 1u16 << sec;
-            }
-        }
-        mask
-    }
-
-    #[inline]
     pub fn get(&self, x: usize, y: i32, z: usize) -> u16 {
-        let Some((sec, ly)) = self.section_slot(y) else {
+        if !sc_core::is_valid_y(y) {
             return 0;
-        };
-        self.sections[sec].get(local_index(x, ly, z))
+        }
+        let (sy, i) = split(cell_index(x as i32, y, z as i32) as usize);
+        self.0.get(&sy).map_or(0, |s| s.blocks.get(i))
     }
 
-    #[inline]
-    pub fn get_index(&self, index: usize) -> u16 {
-        let (sec, local) = split_flat(index);
-        self.sections
-            .get(sec)
-            .map_or(0, |section| section.get(local))
+    pub fn column(&self, sy: i32, x: i32, z: i32) -> [u16; 16] {
+        let Some(s) = self.0.get(&(sy as u16)) else {
+            return [0; 16];
+        };
+        let base = (((z & 15) * 16 + (x & 15)) * 16) as usize;
+        std::array::from_fn(|i| s.blocks.get(base + i))
     }
 
-    #[inline]
-    pub fn set(&mut self, x: usize, y: i32, z: usize, id: u16) {
-        let Some((sec, ly)) = self.section_slot(y) else {
-            return;
-        };
-        let local = local_index(x, ly, z);
-        if self.sections[sec].get(local) == id {
+    pub fn value(&self, index: usize) -> u32 {
+        let (sy, i) = split(index);
+        self.0.get(&sy).map_or(0, |s| s.value(i))
+    }
+
+    pub(crate) fn set_value(&mut self, index: usize, value: u32) {
+        debug_assert!(index < CHUNK_CELLS);
+        let (sy, i) = split(index);
+        let value = value & !0x3c00;
+        let old = self.value(index);
+        if old == value {
             return;
         }
-        Arc::make_mut(&mut self.sections[sec]).set(local, id);
-    }
-
-    #[inline]
-    pub fn set_index(&mut self, index: usize, id: u16) {
-        let (sec, local) = split_flat(index);
-        if let Some(section) = self.sections.get_mut(sec)
-            && section.get(local) != id
-        {
-            Arc::make_mut(section).set(local, id);
+        let section = Arc::make_mut(self.0.entry(sy).or_insert_with(|| {
+            Arc::new(Section {
+                blocks: BlockSection::Uniform(0),
+                variants: HashMap::new(),
+                occupied: 0,
+            })
+        }));
+        if value == 0 {
+            section.occupied -= 1;
+            if section.occupied == 0 {
+                self.0.remove(&sy);
+                return;
+            }
+        } else if old == 0 {
+            section.occupied += 1;
         }
-    }
-
-    pub fn fill_range(&mut self, start: usize, end: usize, id: u16) {
-        for index in start..end {
-            self.set_index(index, id);
+        section.blocks.set(i, (value & 1023) as u16);
+        if value >> 14 == 0 {
+            section.variants.remove(&(i as u16));
+        } else {
+            section.variants.insert(i as u16, value >> 14);
         }
     }
 
     pub fn compact(&mut self) {
-        for section in &mut self.sections {
-            if let Some(v) = section.uniform_value() {
-                if v == 0 {
-                    *section = air_section();
-                } else if !matches!(section.as_ref(), BlockSection::Uniform(_)) {
-                    *section = Arc::new(BlockSection::Uniform(v));
-                }
-            }
-        }
-    }
-
-    pub fn column_into(&self, column: usize, out: &mut [u16; 256]) {
-        let base = column << 4;
-        for (sec_idx, section) in self.sections.iter().take(DEFAULT_SECTIONS).enumerate() {
-            let dst = &mut out[sec_idx * 16..(sec_idx + 1) * 16];
-            match section.as_ref() {
-                BlockSection::Uniform(id) => dst.fill(*id),
-                BlockSection::Palette4 { palette, data } => {
-                    for (ly, slot) in dst.iter_mut().enumerate() {
-                        *slot = palette[usize::from(read_nibble(data, base + ly))];
-                    }
-                }
-                BlockSection::Palette8 { palette, data } => {
-                    for (ly, slot) in dst.iter_mut().enumerate() {
-                        *slot = palette[usize::from(data[base + ly])];
-                    }
-                }
-                BlockSection::Dense(cells) => {
-                    dst.copy_from_slice(&cells[base..base + 16]);
-                }
-            }
-        }
-    }
-
-    pub fn column_eq(&self, other: &Self, column: usize) -> bool {
-        let base = column << 4;
-        for sec_idx in 0..DEFAULT_SECTIONS {
-            let a = &self.sections[sec_idx];
-            let b = &other.sections[sec_idx];
-            if Arc::ptr_eq(a, b) {
-                continue;
-            }
-            if let (BlockSection::Uniform(va), BlockSection::Uniform(vb)) =
-                (a.as_ref(), b.as_ref())
+        for s in self.0.values_mut() {
+            if !matches!(s.blocks, BlockSection::Uniform(_))
+                && let Some(v) = s.blocks.uniform_value()
             {
-                if va != vb {
-                    return false;
-                }
-                continue;
-            }
-            for ly in 0..16 {
-                if a.get(base + ly) != b.get(base + ly) {
-                    return false;
-                }
+                Arc::make_mut(s).blocks = BlockSection::Uniform(v);
             }
         }
-        true
     }
 
     pub fn top_nonzero_y(&self, x: usize, z: usize) -> Option<usize> {
-        let base = (x + 16 * z) << 4;
-        for sec_idx in (0..DEFAULT_SECTIONS).rev() {
-            let section = &self.sections[sec_idx];
-            match section.as_ref() {
-                BlockSection::Uniform(0) => continue,
-                BlockSection::Uniform(_) => return Some(sec_idx * 16 + 15),
-                _ => {
-                    for ly in (0..16).rev() {
-                        if section.get(base + ly) != 0 {
-                            return Some(sec_idx * 16 + ly);
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    pub fn iter_flat(&self) -> impl Iterator<Item = u16> + '_ {
-        (0..256usize).flat_map(move |col| {
-            let base = col << 4;
-            (0..DEFAULT_SECTIONS).flat_map(move |sec| {
-                let section = &self.sections[sec];
-                (0..16usize).map(move |ly| section.get(base + ly))
-            })
+        let base = (x + 16 * z) * 16;
+        self.0.iter().rev().find_map(|(&sy, s)| {
+            (0..16)
+                .rev()
+                .find(|&ly| s.blocks.get(base + ly) != 0)
+                .map(|ly| sy as usize * 16 + ly)
         })
     }
 
-    pub fn to_flat(&self) -> Box<[u16]> {
-        self.iter_flat().collect::<Vec<_>>().into_boxed_slice()
+    pub fn mark_changes(&self, other: &Self, changed: &mut [bool; COLUMN_AREA]) {
+        for (&sy, s) in &self.0 {
+            let old = other.0.get(&sy);
+            if old.is_some_and(|o| Arc::ptr_eq(s, o)) {
+                continue;
+            }
+            for (col, dirty) in changed.iter_mut().enumerate() {
+                if !*dirty {
+                    *dirty = (col * 16..col * 16 + 16)
+                        .any(|i| s.value(i) != old.map_or(0, |o| o.value(i)));
+                }
+            }
+        }
+    }
+
+    pub fn runs(&self) -> Vec<(u32, u32)> {
+        runs(&self.0, 0, Section::value)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LightSection {
     Uniform(u8),
     Nibbles(Box<[u8; SECTION_CELLS / 2]>),
@@ -375,204 +351,98 @@ impl LightSection {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LightSections {
-    pub min_section_y: i16,
-    sections: Vec<Arc<LightSection>>,
-}
-
-impl Default for LightSections {
-    fn default() -> Self {
-        Self::uniform(0)
-    }
+    sky: u8,
+    sections: BTreeMap<u16, Arc<LightSection>>,
 }
 
 impl LightSections {
     pub fn uniform(level: u8) -> Self {
         Self {
-            min_section_y: 0,
-            sections: vec![uniform_light_section(level); DEFAULT_SECTIONS],
+            sky: level.min(15),
+            sections: BTreeMap::new(),
         }
     }
-
     pub fn fill(&mut self, level: u8) {
-        let section = uniform_light_section(level);
-        for slot in &mut self.sections {
-            *slot = Arc::clone(&section);
-        }
+        *self = Self::uniform(level);
     }
-
-    pub fn set_from_columns(&mut self, cols: &[[u8; 256]; 256]) {
-        for sec in 0..DEFAULT_SECTIONS {
-            let y0 = sec * 16;
-            let first = cols[0][y0].min(15);
-            if cols
-                .iter()
-                .all(|c| c[y0..y0 + 16].iter().all(|&v| v.min(15) == first))
-            {
-                self.sections[sec] = uniform_light_section(first);
-            } else {
-                let mut data = Box::new([0u8; SECTION_CELLS / 2]);
-                for (col_idx, col) in cols.iter().enumerate() {
-                    let dst = &mut data[col_idx * 8..(col_idx + 1) * 8];
-                    for (pair, slot) in dst.iter_mut().enumerate() {
-                        let lo = col[y0 + pair * 2].min(15);
-                        let hi = col[y0 + pair * 2 + 1].min(15);
-                        *slot = lo | (hi << 4);
-                    }
-                }
-                self.sections[sec] = Arc::new(LightSection::Nibbles(data));
-            }
-        }
-    }
-
-    #[inline]
     pub fn get(&self, x: usize, y: i32, z: usize) -> u8 {
-        let sec = (y >> 4) - i32::from(self.min_section_y);
-        if sec < 0 || sec as usize >= self.sections.len() {
+        if !sc_core::is_valid_y(y) {
             return 0;
         }
-        self.sections[sec as usize].get(local_index(x, (y & 15) as usize, z))
+        self.get_index(cell_index(x as i32, y, z as i32) as usize)
     }
-
-    #[inline]
-    pub fn get_index(&self, index: usize) -> u8 {
-        let (sec, local) = split_flat(index);
-        self.sections
-            .get(sec)
-            .map_or(0, |section| section.get(local))
+    pub fn get_index(&self, i: usize) -> u8 {
+        let (sy, local) = split(i);
+        self.sections.get(&sy).map_or(self.sky, |s| s.get(local))
     }
-
-    #[inline]
-    pub fn set_index(&mut self, index: usize, level: u8) -> bool {
-        let (sec, local) = split_flat(index);
-        let Some(section) = self.sections.get_mut(sec) else {
-            return false;
-        };
-        let level = level.min(15);
-        if section.get(local) == level {
+    pub fn set_index(&mut self, i: usize, level: u8) -> bool {
+        if i >= CHUNK_CELLS || self.get_index(i) == level {
             return false;
         }
-        Arc::make_mut(section).set(local, level)
+        let (sy, local) = split(i);
+        let s = self
+            .sections
+            .entry(sy)
+            .or_insert_with(|| Arc::new(LightSection::Uniform(self.sky)));
+        Arc::make_mut(s).set(local, level)
     }
-
     pub fn compact(&mut self) {
-        for section in &mut self.sections {
-            if let Some(v) = section.uniform_value()
-                && !matches!(section.as_ref(), LightSection::Uniform(_))
-            {
-                *section = uniform_light_section(v);
+        self.sections.retain(|_, s| {
+            if let Some(v) = s.uniform_value() {
+                if v == self.sky {
+                    return false;
+                }
+                if !matches!(**s, LightSection::Uniform(_)) {
+                    *s = Arc::new(LightSection::Uniform(v));
+                }
             }
-        }
+            true
+        });
     }
-
     pub fn from_runs(runs: &[(u32, u8)]) -> Self {
-        if let [(65536, level)] = runs {
-            return Self::uniform(*level);
-        }
-        let mut light = Self::uniform(0);
-        let mut index = 0usize;
-        for &(count, level) in runs {
-            let end = index + count as usize;
-            if level != 0 {
-                for i in index..end {
-                    light.set_index(i, level);
+        let mut light = Self::uniform(runs.iter().max_by_key(|&&(n, _)| n).map_or(0, |&(_, v)| v));
+        let mut start = 0;
+        for &(n, v) in runs {
+            let end = start + n as usize;
+            if v != light.sky {
+                for i in start..end {
+                    light.set_index(i, v);
                 }
             }
-            index = end;
+            start = end;
         }
         light.compact();
         light
     }
-
     pub fn to_runs(&self) -> Vec<(u32, u8)> {
-        let mut runs: Vec<(u32, u8)> = Vec::new();
-        for v in self.iter_flat() {
-            if let Some((n, _)) = runs.last_mut().filter(|(_, old)| *old == v) {
-                *n += 1;
-            } else {
-                runs.push((1, v));
-            }
-        }
-        runs
+        runs(&self.sections, self.sky, LightSection::get)
     }
-
-    pub fn iter_flat(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..256usize).flat_map(move |col| {
-            let base = col << 4;
-            (0..DEFAULT_SECTIONS).flat_map(move |sec| {
-                let section = &self.sections[sec];
-                (0..16usize).map(move |ly| section.get(base + ly))
-            })
-        })
+    pub fn column_eq(&self, other: &Self, col: usize) -> bool {
+        self.sky == other.sky
+            && self
+                .sections
+                .keys()
+                .chain(other.sections.keys())
+                .all(|&sy| {
+                    let base = sy as usize * SECTION_CELLS + col * 16;
+                    (base..base + 16).all(|i| self.get_index(i) == other.get_index(i))
+                })
     }
-
-    pub fn column_eq(&self, other: &Self, column: usize) -> bool {
-        let base = column << 4;
-        for sec_idx in 0..DEFAULT_SECTIONS {
-            let a = &self.sections[sec_idx];
-            let b = &other.sections[sec_idx];
-            if Arc::ptr_eq(a, b) {
-                continue;
-            }
-            if let (LightSection::Uniform(va), LightSection::Uniform(vb)) =
-                (a.as_ref(), b.as_ref())
-            {
-                if va != vb {
-                    return false;
-                }
-                continue;
-            }
-            for ly in 0..16 {
-                if a.get(base + ly) != b.get(base + ly) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
     pub fn fingerprint(&self) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325_u64;
-        for section in &self.sections {
-            match section.as_ref() {
-                LightSection::Uniform(v) => {
-                    h = (h ^ u64::from(*v)).wrapping_mul(0x0100_0000_01b3);
-                }
-                LightSection::Nibbles(data) => {
-                    h = (h ^ 0xff).wrapping_mul(0x0100_0000_01b3);
-                    for chunk in data.chunks_exact(8) {
-                        let word = u64::from_le_bytes([
-                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                            chunk[7],
-                        ]);
-                        h = (h ^ word).wrapping_mul(0x0100_0000_01b3);
-                    }
-                }
-            }
-        }
-        h
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.sky.hash(&mut h);
+        self.sections.hash(&mut h);
+        h.finish()
+    }
+    pub(crate) fn active_end(&self) -> i32 {
+        self.sections
+            .last_key_value()
+            .map_or(0, |(&sy, _)| (i32::from(sy) + 1) * 16)
     }
 
-    pub fn to_flat(&self) -> Box<[u8]> {
-        self.iter_flat().collect::<Vec<_>>().into_boxed_slice()
-    }
-
-    pub fn from_flat(slice: &[u8]) -> Self {
-        let mut light = Self::uniform(0);
-        for (i, &v) in slice.iter().enumerate() {
-            if v != 0 {
-                light.set_index(i, v);
-            }
-        }
-        light.compact();
-        light
-    }
-
-    /// Used by tests that verify a chunk's section table wasn't reallocated across ticks.
-    pub fn identity_ptr(&self) -> *const Arc<LightSection> {
-        self.sections.as_ptr()
-    }
 }
 
 #[inline]
@@ -601,25 +471,42 @@ mod tests {
 
     #[test]
     fn block_sections_promote_and_compact() {
-        let mut blocks = BlockSections::empty();
+        let mut blocks = BlockSections::default();
         assert_eq!(blocks.get(3, 64, 5), 0);
         for i in 0..300u16 {
             let x = usize::from(i % 16);
             let z = usize::from((i / 16) % 16);
             let y = i32::from(i / 256);
-            blocks.set(x, y, z, i + 1);
+            blocks.set_value(cell_index(x as i32, y, z as i32) as usize, u32::from(i + 1));
             assert_eq!(blocks.get(x, y, z), i + 1);
         }
         let cloned = blocks.clone();
         assert_eq!(cloned.get(0, 0, 0), 1);
-        blocks.set(0, 0, 0, 999);
+        blocks.set_value(0, 999);
         assert_eq!(blocks.get(0, 0, 0), 999);
         assert_eq!(cloned.get(0, 0, 0), 1);
     }
 
     #[test]
+    fn sparse_variants_detach_and_vacate_only_the_edited_section() {
+        let mut blocks = BlockSections::default();
+        let a = cell_index(1, 8000, 2) as usize;
+        let b = cell_index(1, sc_core::WORLD_HEIGHT - 1, 2) as usize;
+        blocks.set_value(a, 3 | (7 << 14));
+        blocks.set_value(b, 8);
+        let copy = blocks.clone();
+        assert_eq!(blocks.0.len(), 2);
+        blocks.set_value(a, 0);
+        assert_eq!(blocks.0.len(), 1);
+        assert!(Arc::ptr_eq(&blocks.0[&split(b).0], &copy.0[&split(b).0]));
+        assert_eq!(copy.value(a), 3 | (7 << 14));
+        blocks.set_value(b, 0);
+        assert!(blocks.0.is_empty());
+    }
+
+    #[test]
     fn light_sections_roundtrip_runs_and_nibbles() {
-        let runs = vec![(100, 0), (50, 12), (65386, 15)];
+        let runs = vec![(100, 0), (50, 12), (CHUNK_CELLS as u32 - 150, 15)];
         let light = LightSections::from_runs(&runs);
         assert_eq!(light.to_runs(), runs);
         assert_eq!(light.get_index(0), 0);

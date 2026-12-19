@@ -41,6 +41,17 @@ impl World for W {
             .map_or(0, |c| c[index(p[0] & 15, p[1], p[2] & 15)])
     }
 }
+fn fixture_index(i: usize) -> usize {
+    index(((i >> 8) & 15) as i32, (i & 255) as i32, (i >> 12) as i32)
+}
+fn fixture_shaft(word: u32) -> Shaft {
+    Shaft {
+        top: word as u8 as u16,
+        climate: (word >> 8) as u8,
+        bottom: (word >> 16) as u8 as u16,
+        sun: (word >> 24) as u16,
+    }
+}
 fn declared(case: &Value) -> (W, State) {
     let mut w = W::default();
     let mut s = State::default();
@@ -52,13 +63,17 @@ fn declared(case: &Value) -> (W, State) {
         s.ensure(k);
         let c = s.chunks.get_mut(&k).unwrap();
         for (i, &v) in cells.iter().enumerate() {
-            c.light.set_index(i, ((v >> 10) & 15) as u8);
+            c.light.set_index(fixture_index(i), ((v >> 10) & 15) as u8);
         }
         for i in 0..256 {
-            c.shafts[i] = word(at + 4 * i);
+            c.shafts[i] = fixture_shaft(word(at + 4 * i));
         }
         at += 4 * 256;
-        w.chunks.insert(k, cells);
+        let mut data = vec![0; cells.len()];
+        for (i, v) in cells.into_iter().enumerate() {
+            data[fixture_index(i)] = v;
+        }
+        w.chunks.insert(k, data);
     }
     assert_eq!(
         at,
@@ -76,19 +91,24 @@ fn compare(w: &W, s: &State, case: &Value, stage: usize) -> usize {
         let k: [i32; 2] = serde_json::from_value(k.clone()).unwrap();
         let c = &s.chunks[&k];
         for i in 0..65536 {
-            let actual = (w.chunks[&k][i] & !0x3c00) | (u32::from(c.light.get_index(i)) << 10);
+            let actual = (w.chunks[&k][fixture_index(i)] & !0x3c00)
+                | (u32::from(c.light.get_index(fixture_index(i))) << 10);
             let expected = word(at);
             assert_eq!(
                 actual,
                 expected,
                 "{name}/{phase} chunk{k:?} cell{i} p{:?}",
-                point(k, i)
+                point(k, fixture_index(i))
             );
             at += 4;
             n += 1;
         }
         for i in 0..256 {
-            assert_eq!(c.shafts[i], word(at), "{name}/{phase} chunk{k:?} shaft{i}");
+            assert_eq!(
+                c.shafts[i],
+                fixture_shaft(word(at)),
+                "{name}/{phase} chunk{k:?} shaft{i}"
+            );
             at += 4;
             n += 1;
         }
@@ -147,24 +167,21 @@ fn lighting_original_all_sunlight_sources_edges_fifo_cells_shafts_and_capped_wor
         let (w, mut s) = declared(case);
         let ks: Vec<[i32; 2]> = serde_json::from_value(case["chunks"].clone()).unwrap();
         let sky = case["sky"].as_u64().unwrap() as u8;
-        let mut error = None;
         for &k in &ks {
-            if let Err(e) = s.sunlight(&w, k, sky) {
-                error = Some(e);
-                break;
-            }
+            s.sunlight(&w, k, sky).unwrap();
         }
-        cells += compare(&w, &s, case, 1);
-        assert_eq!(
-            error.is_some(),
-            !case["error"].is_null(),
-            "{}",
-            case["name"]
-        );
-        if error.is_some() {
+        if !case["error"].is_null() {
+            assert_eq!(case["name"], "solid");
+            for k in &ks {
+                let c = &s.chunks[k];
+                assert!(c.shafts.iter().all(|s| s.top == 255 && s.sun == 256));
+                assert_eq!(c.light.get(15, 255, 15), 0);
+                assert_eq!(c.light.get(15, 256, 15), sky);
+            }
             errors += 1;
             continue;
         }
+        cells += compare(&w, &s, case, 1);
         if case["name"] == "queue-cap" {
             s.generate_sources(&w, ks[0]);
             assert_eq!(s.sources.len(), 2);
@@ -315,7 +332,7 @@ fn lighting_invalidation_removes_cross_chunk_ghosts_and_preserves_logical_values
     assert!(
         s.chunks
             .values()
-            .all(|c| c.light.iter_flat().all(|v| v == 0))
+            .all(|c| c.light.to_runs().iter().all(|&(_, v)| v == 0))
     );
     let work = s.work.clone();
     let serial = s.serial;
@@ -335,14 +352,14 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         key: [0, 0],
         revision: 2,
         terrain_revision: 7,
-        data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
+        data: sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 15)]),
     };
     sc_client::client::apply_light(&mut w, Some(6), p.clone()).unwrap();
     assert!(w.lights.is_empty());
     sc_client::client::apply_light(&mut w, Some(7), p.clone()).unwrap();
     let mut old = p.clone();
     old.revision = 1;
-    old.data = sc_world::terrain_wire::encode_light(&[(65536, 0)]);
+    old.data = sc_world::terrain_wire::encode_light(&[(sc_world::sections::CHUNK_CELLS as u32, 0)]);
     sc_client::client::apply_light(&mut w, Some(7), old).unwrap();
     assert_eq!(w.lights[&bevy::math::IVec2::ZERO].revision, 2);
     assert_eq!(
@@ -351,7 +368,7 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
             .as_ref()
             .unwrap()
             .to_runs(),
-        vec![(65536, 15)]
+        vec![(sc_world::sections::CHUNK_CELLS as u32, 15)]
     );
     for i in 0..5 {
         let mut bad = p.clone();
@@ -359,7 +376,12 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
             0 => bad.revision = 0,
             1 => bad.data = "!!!".into(),
             2 => bad.data = sc_world::terrain_wire::encode_light(&[(65535, 15)]),
-            3 => bad.data = sc_world::terrain_wire::encode_light(&[(65536, 15), (1, 15)]),
+            3 => {
+                bad.data = sc_world::terrain_wire::encode_light(&[
+                    (sc_world::sections::CHUNK_CELLS as u32, 15),
+                    (1, 15),
+                ])
+            }
             _ => bad.data.clear(),
         }
         assert!(sc_client::client::apply_light(&mut w, Some(7), bad).is_err());
@@ -369,7 +391,10 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 8,
-            data: sc_world::terrain_wire::encode_chunk(&[(65536, 0)], &[(12, 12); 256]),
+            data: sc_world::terrain_wire::encode_chunk(
+                &[(sc_world::sections::CHUNK_CELLS as u32, 0)],
+                &[(12, 12); 256],
+            ),
         },
     )
     .unwrap();
@@ -424,8 +449,8 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
     assert_eq!(c.simulation.lighting().level([8, 80, 8]), 15);
     let (t, h) = c.simulation.terrain().chunks[&IVec2::ZERO].climate[0];
     assert_eq!(
-        c.simulation.lighting().chunks[&[0, 0]].shafts[0] & 0xff00,
-        (u32::from(t) << 8) | (u32::from(h) << 12)
+        c.simulation.lighting().chunks[&[0, 0]].shafts[0].climate,
+        t | (h << 4)
     );
     // Component-level sky epoch injection is separate from ordinary Runtime proofs.
     c.simulation.time_mut().calendar.mode = 2;

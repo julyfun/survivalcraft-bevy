@@ -106,7 +106,7 @@ pub fn notify(terrain: &Terrain, pending: &mut BTreeSet<[i32; 3]>, p: IVec3, ena
         IVec3::NEG_Z,
     ] {
         let q = p + d;
-        if (1..256).contains(&q.y) && collapse::loose(terrain.value(q)) {
+        if (1..sc_core::WORLD_HEIGHT).contains(&q.y) && collapse::loose(terrain.value(q)) {
             pending.insert(q.to_array());
         }
     }
@@ -143,7 +143,10 @@ fn begin(
         || frame.dt < 0.
         || !frame.age.is_finite()
         || state.next == u64::MAX
-        || state.pending.iter().any(|p| !(1..256).contains(&p[1]))
+        || state
+            .pending
+            .iter()
+            .any(|p| !(1..sc_core::WORLD_HEIGHT).contains(&p[1]))
         || sets
             .iter()
             .any(|(_, set)| !set.0.valid() || set.0.id > state.next || !identities.insert(set.0.id))
@@ -242,7 +245,7 @@ fn discover(mut environment: Environment, mut commands: Commands) {
             continue;
         }
         let mut blocks = Vec::new();
-        for y in p.y..256 {
+        for y in p.y..sc_core::WORLD_HEIGHT {
             let value = environment.terrain.value(IVec3::new(p.x, y, p.z));
             if !collapse::loose(value) {
                 break;

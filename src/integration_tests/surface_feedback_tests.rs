@@ -80,7 +80,7 @@ fn fresh_drops_bridge_a_cell_removal_and_never_mutate_authoritative_light() {
     w.chunks.insert(IVec2::ZERO, chunk);
     let p = IVec3::new(8, 80, 8);
     w.edit(p, 3);
-    let index = (80 + 256 * (8 + 16 * 8)) as usize;
+    let index = sc_world::lighting::index(8, 80, 8);
     w.chunks
         .get_mut(&IVec2::ZERO)
         .unwrap()
@@ -98,12 +98,7 @@ fn fresh_drops_bridge_a_cell_removal_and_never_mutate_authoritative_light() {
     );
     assert_eq!(w.light_at(p), 0);
     w.edit(p, 0);
-    w.chunks
-        .get_mut(&IVec2::ZERO)
-        .unwrap()
-        .light_preview
-        .insert(index, 14);
-    assert_eq!(sc_render::item_lighting::sample(&w, p.as_vec3(), 0), 14);
+    assert_eq!(sc_render::item_lighting::sample(&w, p.as_vec3(), 0), 0);
     assert_eq!(w.light_at(p), 0);
     w.chunks
         .get_mut(&IVec2::ZERO)
@@ -112,11 +107,6 @@ fn fresh_drops_bridge_a_cell_removal_and_never_mutate_authoritative_light() {
         .as_mut()
         .unwrap()
         .fill(0);
-    w.chunks
-        .get_mut(&IVec2::ZERO)
-        .unwrap()
-        .light_preview
-        .clear();
     w.edit(p, 3);
     assert_eq!(sc_render::item_lighting::fresh(&w, p.as_vec3(), 0, true), 0);
 }

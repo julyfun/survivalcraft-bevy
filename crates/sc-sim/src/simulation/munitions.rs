@@ -249,7 +249,7 @@ impl AuthorityWorld {
     pub fn restore_fuses(&mut self, fuses: Vec<Fuse>) -> Result<(), String> {
         if fuses
             .iter()
-            .any(|f| !f.remaining.is_finite() || !(0..256).contains(&f.cell[1]))
+            .any(|f| !f.remaining.is_finite() || !sc_core::is_valid_y(f.cell[1]))
         {
             return Err("Invalid saved explosive fuse".into());
         }

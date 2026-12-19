@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 74;
+pub const VERSION: u32 = 75;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -584,7 +584,7 @@ pub enum ServerMessage {
         key: [i32; 2],
         base_revision: u64,
         revision: u64,
-        edits: Vec<(u16, u32)>,
+        edits: Vec<(u32, u32)>,
     },
     #[serde(skip)]
     LocalChunk {

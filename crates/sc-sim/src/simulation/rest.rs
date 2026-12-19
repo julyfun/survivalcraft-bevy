@@ -100,13 +100,8 @@ pub(super) fn process_requests(
                         conditions.vitals.wetness,
                         |x, z| {
                             let start = position + Vec3::new(x as f32, 1., z as f32);
-                            sc_world::raycast::segment_matching(
-                                &terrain,
-                                start,
-                                Vec3::new(start.x, 255., start.z),
-                                |value| value & 1023 != 0,
-                            )
-                            .is_some()
+                            let p = start.floor().as_ivec3();
+                            terrain.top_height(p.x, p.z) >= p.y
                         },
                     );
                     if let Err(reason) = result {

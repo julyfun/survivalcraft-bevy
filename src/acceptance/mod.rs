@@ -433,7 +433,7 @@ impl Peer {
                     {
                         let mut chunk = sc_world::terrain_wire::decode_chunk(&base.data)?;
                         for (idx, value) in edits {
-                            let (x, y, z) = sc_world::terrain_wire::cell_coords(idx);
+                            let (x, y, z) = sc_world::sections::cell_coords(idx);
                             chunk.set_value(x, y, z, value);
                         }
                         self.accept_chunk(ChunkData {
@@ -606,6 +606,15 @@ struct Harness {
     runtime: Runtime,
     peers: Vec<Peer>,
     _dir: tempfile::TempDir,
+}
+fn observed(h: &Harness, peer: usize, cell: IVec3) -> Option<Target> {
+    let data = h.peers[peer].chunks.get(&key(cell))?;
+    let chunk = sc_world::terrain_wire::decode_chunk(&data.data).unwrap();
+    Some(Target {
+        cell: cell.to_array(),
+        value: chunk.value(cell.x, cell.y, cell.z),
+        revision: data.revision,
+    })
 }
 impl Harness {
     fn new() -> Result<Self, String> {

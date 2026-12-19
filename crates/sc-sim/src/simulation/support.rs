@@ -239,7 +239,7 @@ fn wire_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u32> {
     for (face, &offset) in NEIGHBORS.iter().enumerate() {
         let p = cell - offset;
         if mask & (1 << face) != 0
-            && !supported_by(value, terrain.value(p), face, (0..256).contains(&p.y))
+            && !supported_by(value, terrain.value(p), face, sc_core::is_valid_y(p.y))
         {
             mask &= !(1 << face);
         }
@@ -320,7 +320,7 @@ pub(super) fn update_shapes(
 }
 
 fn magma_effect(world: &mut World, cell: IVec3, loose_enabled: bool, fault: &mut Option<String>) {
-    if !(0..256).contains(&cell.y)
+    if !sc_core::is_valid_y(cell.y)
         || !world
             .resource::<Terrain>()
             .chunks

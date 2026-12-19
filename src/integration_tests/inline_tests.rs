@@ -1104,7 +1104,7 @@ mod tests {
             file.cells(entry).unwrap(),
             dense
                 .into_iter()
-                .map(|(cell, value)| (local_index(cell), value))
+                .map(|(cell, value)| (sc_world::sections::cell_index(cell.x, cell.y, cell.z), value))
                 .collect()
         );
         let raw = file.entry(location, 1).unwrap();

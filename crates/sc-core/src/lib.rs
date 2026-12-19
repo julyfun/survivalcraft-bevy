@@ -1,6 +1,12 @@
 //! Workspace crate `sc-core`.
 #![allow(dead_code, reason = "Workspace crate exposes shared items to downstream crates")]
 
+pub const WORLD_HEIGHT: i32 = 16_384;
+
+pub fn is_valid_y(y: i32) -> bool {
+    (0..WORLD_HEIGHT).contains(&y)
+}
+
 pub mod asset_files;
 pub mod bird_model;
 pub mod builtin;

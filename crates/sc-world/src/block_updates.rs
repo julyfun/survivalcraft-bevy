@@ -149,7 +149,7 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
                 value,
                 world.value(support),
                 face,
-                (0..256).contains(&support.y),
+                sc_core::is_valid_y(support.y),
             ))
             .then_some(false)
         }

@@ -66,7 +66,7 @@ fn model_tint(level: f32) -> LinearRgba {
 /// Sample the raised resting position before the sine bob.
 pub fn sample(world: &Terrain, position: Vec3, previous: u8) -> u8 {
     let p = position.floor().as_ivec3();
-    if !(0..255).contains(&p.y)
+    if !(0..sc_core::WORLD_HEIGHT - 1).contains(&p.y)
         || world
             .chunks
             .get(&sc_world::terrain::key(p))

@@ -820,7 +820,7 @@ impl AuthorityWorld {
     ) -> Result<(), String> {
         if requests.iter().any(|request| {
             let [x, y, z] = request.cell;
-            !(0..256).contains(&y)
+            !sc_core::is_valid_y(y)
                 || x.unsigned_abs() > 1_000_000
                 || z.unsigned_abs() > 1_000_000
                 || !request.pressure.is_finite()
@@ -847,7 +847,7 @@ impl AuthorityWorld {
         if state
             .queued
             .iter()
-            .any(|r| !r.pressure.is_finite() || r.pressure <= 0. || !(0..256).contains(&r.cell[1]))
+            .any(|r| !r.pressure.is_finite() || r.pressure <= 0. || !sc_core::is_valid_y(r.cell[1]))
         {
             return Err("Invalid saved explosion queue".into());
         }
