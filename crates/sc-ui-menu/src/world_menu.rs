@@ -2650,6 +2650,7 @@ fn activate(
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
 ) {
     if frontend::transitioning(&game) || !active_panels.contains(event.entity) {
@@ -2976,7 +2977,13 @@ fn activate(
                 .as_ref()
                 .and_then(|f| f.character_key.clone())
             {
-                copy_key(&mut browser, game.page, clipboard.as_deref_mut(), &key);
+                copy_key(
+                    &mut browser,
+                    game.page,
+                    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+                    clipboard.as_deref_mut(),
+                    &key,
+                );
             }
         }
         Action::CopyCharacterKey(id) if game.page == Page::CharacterManagement => {
@@ -2986,7 +2993,13 @@ fn activate(
                 .and_then(|d| d.token(id))
                 .map(ToOwned::to_owned)
             {
-                copy_key(&mut browser, game.page, clipboard.as_deref_mut(), &key);
+                copy_key(
+                    &mut browser,
+                    game.page,
+                    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+                    clipboard.as_deref_mut(),
+                    &key,
+                );
             }
         }
         Action::PlayerApply if game.page == Page::PlayerSetup => {
@@ -3610,12 +3623,12 @@ impl FieldEditor<'_, '_> {
 fn copy_key(
     browser: &mut Browser,
     page: Page,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
     clipboard: Option<&mut bevy::clipboard::Clipboard>,
     key: &str,
 ) {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     {
-        let _ = clipboard;
         browser.next_copy_id = browser.next_copy_id.wrapping_add(1);
         let id = browser.next_copy_id;
         browser.pending_copy = Some((page, id));
@@ -3625,7 +3638,7 @@ fn copy_key(
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (clipboard, page);
+        let _ = page;
         browser.error = if text_dialog::copy_text(key) {
             "ui-character-key-copied"
         } else {
@@ -3634,11 +3647,13 @@ fn copy_key(
         .into();
         return;
     }
-    #[cfg(not(any(
-        target_os = "android",
-        target_os = "ios",
-        all(target_arch = "wasm32", feature = "web-preview")
-    )))]
+    #[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+    {
+        let _ = (page, key);
+        browser.error = "ui-character-key-copy-failed".into();
+        return;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
     {
         let _ = page;
         browser.error = match clipboard.map(|c| c.set_text(key)) {
@@ -3650,6 +3665,7 @@ fn copy_key(
 }
 
 /// Prevent masked password fields from leaking their text to the system clipboard.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn block_password_copy(mut inputs: Query<(&Field, &mut EditableText)>) {
     for (field, mut text) in &mut inputs {
         if field.is_password() {

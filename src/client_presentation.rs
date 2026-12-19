@@ -182,6 +182,7 @@ pub(super) fn install(
     .add_systems(
         PostUpdate,
         (
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             world_menu::block_password_copy.before(bevy::text::apply_text_edits),
             messages_ui::apply_submit.after(bevy::text::apply_text_edits),
         ),
