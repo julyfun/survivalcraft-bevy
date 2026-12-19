@@ -278,6 +278,7 @@ pub struct Browser {
     bind: Option<SocketAddr>,
     started: Instant,
     drawn: Option<Page>,
+    scrolls: Vec<(MenuScroll, ScrollPosition)>,
     dirty: bool,
 }
 impl Browser {
@@ -321,6 +322,7 @@ impl Browser {
             bind,
             started: Instant::now(),
             drawn: None,
+            scrolls: Vec::new(),
             dirty: true,
         }
     }
@@ -554,6 +556,23 @@ impl Browser {
     }
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    fn take_scroll(&mut self, page: Page) -> (MenuScroll, ScrollPosition) {
+        let key = MenuScroll(page);
+        let scroll = self
+            .scrolls
+            .iter()
+            .position(|(saved, _)| *saved == key)
+            .map(|i| self.scrolls.swap_remove(i))
+            .unwrap_or((key, ScrollPosition::DEFAULT));
+        // Returning to a list ends the edit session. Server management belongs to the list.
+        match page {
+            Page::Worlds => self.scrolls.clear(),
+            Page::Multiplayer => self.scrolls.retain(|(key, _)| key.0 == Page::ManageServers),
+            _ => {}
+        }
+        scroll
     }
 
     pub(crate) fn show_error_dialog(&mut self, error: String) {
@@ -2190,6 +2209,22 @@ fn message_dialog(
     )
 }
 
+fn is_world_menu(page: Page) -> bool {
+    matches!(
+        page,
+        Page::Worlds
+            | Page::Multiplayer
+            | Page::ManageServers
+            | Page::NewWorld
+            | Page::Properties
+            | Page::WorldOptions
+            | Page::BalanceWeapons
+            | Page::CharacterManagement
+            | Page::PlayerSetup
+            | Page::Loading
+    )
+}
+
 #[expect(clippy::too_many_arguments, reason = "Bevy UI draw resources")]
 pub fn draw(
     mut commands: Commands,
@@ -2244,32 +2279,16 @@ pub fn draw(
     if browser.drawn == Some(game.page) && !browser.dirty {
         return;
     }
-    let scroll_key = MenuScroll(game.page);
-    let scroll = (
-        scroll_key,
-        scrolls
-            .iter()
-            .find_map(|(key, pos)| (*key == scroll_key).then(|| pos.clone()))
-            .unwrap_or_default(),
-    );
+    browser
+        .scrolls
+        .extend(scrolls.iter().map(|(&key, pos)| (key, pos.clone())));
     browser.drawn = Some(game.page);
     browser.dirty = false;
     for root in &roots {
         commands.entity(root).despawn();
     }
-    if !matches!(
-        game.page,
-        Page::Worlds
-            | Page::Multiplayer
-            | Page::ManageServers
-            | Page::NewWorld
-            | Page::Properties
-            | Page::WorldOptions
-            | Page::BalanceWeapons
-            | Page::CharacterManagement
-            | Page::PlayerSetup
-            | Page::Loading
-    ) {
+    if !is_world_menu(game.page) {
+        browser.scrolls.clear();
         return;
     }
     if game.page == Page::Loading {
@@ -2324,6 +2343,7 @@ pub fn draw(
             });
         return;
     }
+    let scroll = browser.take_scroll(game.page);
     commands
         .spawn((
             Root,
@@ -3432,19 +3452,7 @@ pub fn refresh(
     directory: Option<Res<crate::server_directory::Directory>>,
     setup_sync: PlayerSetupSync,
 ) {
-    if !matches!(
-        game.page,
-        Page::Worlds
-            | Page::Multiplayer
-            | Page::ManageServers
-            | Page::NewWorld
-            | Page::Properties
-            | Page::WorldOptions
-            | Page::BalanceWeapons
-            | Page::CharacterManagement
-            | Page::PlayerSetup
-            | Page::Loading
-    ) {
+    if !is_world_menu(game.page) {
         return;
     }
     if game.page == Page::PlayerSetup {

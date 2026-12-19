@@ -580,12 +580,11 @@ fn update(
     mut status: Single<(&mut Text, &mut Node), With<ConnectionStatus>>,
     mut previous: Local<Option<(bool, bool, usize)>>,
 ) {
-    if game.page != Page::Pause {
+    if !game.started || !matches!(game.page, Page::Pause | Page::Settings) {
         *previous = None;
         return;
     }
-    let entering = previous.is_none();
-    if entering || client.connected && previous.is_some_and(|(connected, _, _)| !connected) {
+    if previous.is_none_or(|(connected, _, _)| !connected && client.connected) {
         client.load_pause_statistics();
         scroll.1.y = 0.;
     }
