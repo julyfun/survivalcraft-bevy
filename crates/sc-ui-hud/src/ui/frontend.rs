@@ -22,7 +22,7 @@ pub fn install(app: &mut App) {
         .add_systems(Update, gameplay_click.after(super::refresh))
         .add_systems(PostUpdate, style_buttons.before(UiSystems::Layout))
         .add_systems(Update, animate.after(super::refresh))
-        .add_systems(Update, scroll_panorama.after(switch_page))
+        .add_systems(Update, panorama_visibility.after(switch_page))
         .add_systems(Update, (scroll_motion, update_scrollbars).chain())
         .add_observer(drag_scroll_area);
 }
@@ -38,10 +38,8 @@ pub fn screen() -> Node {
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct Panorama {
-    #[uniform(0)]
-    offset: Vec2,
-    #[texture(1)]
-    #[sampler(2)]
+    #[texture(0)]
+    #[sampler(1)]
     image: Handle<Image>,
 }
 
@@ -50,9 +48,6 @@ impl UiMaterial for Panorama {
         "shaders/frontend_panorama.wesl".into()
     }
 }
-
-#[derive(Component)]
-struct Backdrop(Handle<Panorama>);
 
 fn setup_panorama(
     mut commands: Commands,
@@ -69,40 +64,27 @@ fn setup_panorama(
             });
         })
         .load("imported/Textures/Gui/Panorama.png");
-    let material = materials.add(Panorama {
-        offset: Vec2::ZERO,
-        image,
-    });
     commands.spawn((
         screen(),
-        Backdrop(material.clone()),
-        MaterialNode(material),
+        MaterialNode(materials.add(Panorama { image })),
         Visibility::Hidden,
         GlobalZIndex(49),
         Pickable::IGNORE,
     ));
 }
 
-fn scroll_panorama(
+fn panorama_visibility(
     game: Res<Session>,
-    time: Res<Time<Real>>,
-    mut materials: ResMut<Assets<Panorama>>,
-    mut panorama: Single<(&Backdrop, &mut Visibility)>,
+    mut panorama: Single<&mut Visibility, With<MaterialNode<Panorama>>>,
 ) {
-    let visible =
-        matches!(game.page, Page::Settings | Page::Help)
-            || game.page.encyclopedia_open()
-            || (!game.started && game.page != Page::Loading);
-    panorama.1.set_if_neq(if visible {
+    let visible = matches!(game.page, Page::Settings | Page::Help)
+        || game.page.encyclopedia_open()
+        || (!game.started && game.page != Page::Loading);
+    panorama.set_if_neq(if visible {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
-    let handle = &panorama.0;
-    if visible && let Some(mut material) = materials.get_mut(&handle.0) {
-        let seconds = (time.elapsed_secs_f64() % 1000.) as f32;
-        material.offset = Vec2::new(0.022, 0.013) * seconds;
-    }
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
