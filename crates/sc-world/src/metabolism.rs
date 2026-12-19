@@ -94,6 +94,7 @@ pub struct Context {
     pub dt: f32,
     pub mode: u8,
     pub mechanics: bool,
+    pub exertion_multiplier: f32,
     pub eye_height: f32,
     pub immersion_depth: f32,
     pub immersion_factor: f32,
@@ -112,6 +113,7 @@ impl Default for Context {
             dt: 1. / 30.,
             mode: 2,
             mechanics: true,
+            exertion_multiplier: 1.,
             eye_height: crate::locomotion::EYE,
             immersion_depth: 0.,
             immersion_factor: 0.,
@@ -243,6 +245,7 @@ impl State {
             if c.sick || c.flu {
                 cost *= 5.;
             }
+            cost *= c.exertion_multiplier;
             self.stamina = (self.stamina + c.dt * 0.07).clamp(0., 1.);
             self.stamina = (self.stamina - 0.025 * self.last_jump * cost).clamp(0., 1.);
             self.stamina = (self.stamina

@@ -205,6 +205,7 @@ type MetabolicData = (
 fn update_metabolism(
     frame: Res<Frame>,
     rules: Res<Rules>,
+    preset: Res<sc_world::balance::Preset>,
     mut players: Query<MetabolicData, With<Simulated>>,
     mut events: ResMut<Events>,
 ) {
@@ -265,6 +266,12 @@ fn update_metabolism(
             dt: frame.dt,
             mode: rules.mode,
             mechanics: rules.mechanics,
+            exertion_multiplier: match *preset {
+                sc_world::balance::Preset::Sc24 => 1.,
+                sc_world::balance::Preset::Sc25 => {
+                    1. + 2.5 * ((body.position[1] - 128.) / 127.).clamp(0., 1.)
+                }
+            },
             female: values.female,
             eye_height,
             immersion_depth,

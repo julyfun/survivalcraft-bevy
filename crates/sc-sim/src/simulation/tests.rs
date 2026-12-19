@@ -1400,6 +1400,35 @@ fn ecs_gear_rejects_stale_slots_then_transfers_and_preserves_armor_random_state(
 }
 
 #[test]
+fn altitude_scales_stamina_exertion_in_sc25() {
+    use sc_world::balance::Preset;
+    let (mut app, mut actor) = fixture();
+    actor.metabolism = Some(sc_world::metabolism::State::new(actor.view.food, 42, 0.8));
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let dt = app.world().resource::<Frame>().dt;
+    for (preset, altitude, jump, multiplier) in [
+        (Preset::Sc24, 255., 1., 1.),
+        (Preset::Sc25, 128., 1., 1.),
+        (Preset::Sc25, 191.5, 1., 2.25),
+        (Preset::Sc25, 300., 1., 3.5),
+        (Preset::Sc25, 255., 0., 3.5),
+    ] {
+        app.insert_resource(preset);
+        let world = app.world_mut();
+        world.get_mut::<PhysicalBody>(entity).unwrap().body.position[1] = altitude;
+        let mut metabolism = world.get_mut::<Metabolism>(entity).unwrap();
+        let state = metabolism.0.as_mut().unwrap();
+        state.stamina = 0.5;
+        state.last_jump = jump;
+        world.run_schedule(physiology::MetabolismStep);
+        let state = world.get::<Metabolism>(entity).unwrap().0.as_ref().unwrap();
+        let speed = state.factors.unwrap().speed.max(0.75);
+        let expected = 0.5 + 0.07 * dt - 0.025 * jump * multiplier / speed;
+        assert!((state.stamina - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn ecs_metabolism_ignores_uninitialized_body_immersion_until_preparation() {
     let (mut app, mut actor) = fixture();
     actor.body = None;
