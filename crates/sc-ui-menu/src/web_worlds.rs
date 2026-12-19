@@ -33,7 +33,7 @@ enum Operation<'a> {
     },
     Refresh,
     Load {
-        profile: &'a Option<(String, bool, String)>,
+        profile: &'a Option<(String, bool, String, Option<String>)>,
         path: &'a Path,
     },
     Create {

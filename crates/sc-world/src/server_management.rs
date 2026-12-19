@@ -333,8 +333,12 @@ pub struct Identity {
 
 impl Identity {
     pub fn create(next_player: u64) -> Result<Self, String> {
+        Self::with_id(random()?, next_player)
+    }
+
+    pub fn with_id(id: [u8; 16], next_player: u64) -> Result<Self, String> {
         Ok(Self {
-            id: random()?,
+            id,
             join_policy: JoinPolicy::Allowed,
             next_player,
         })
@@ -415,6 +419,28 @@ pub fn valid_name(value: &str) -> bool {
         && value.chars().all(crate::world_rules::valid_name_char)
 }
 
+pub fn normalize_token(value: &str) -> Option<String> {
+    let token = value.trim();
+    (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| token.to_ascii_lowercase())
+}
+
+pub fn mask_token(token: &str) -> String {
+    match normalize_token(token) {
+        Some(t) => format!("{}****{}", &t[..4], &t[t.len() - 4..]),
+        None => "****".into(),
+    }
+}
+
+pub fn world_id_hex(id: [u8; 16]) -> String {
+    let mut hex = String::with_capacity(32);
+    for byte in id {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -423,7 +449,7 @@ mod tests {
     fn save_summary_preserves_bytes_and_floors_unix_seconds() {
         use std::time::Duration;
 
-        assert_eq!(VERSION, 71);
+        assert_eq!(VERSION, 72);
         for (time, seconds) in [
             (SystemTime::UNIX_EPOCH - Duration::from_millis(1), -1),
             (SystemTime::UNIX_EPOCH + Duration::from_millis(1999), 1),

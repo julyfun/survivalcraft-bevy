@@ -330,6 +330,32 @@ pub struct IncomingMessages<'w> {
     pub queue: ResMut<'w, MessageQueue>,
 }
 
+#[derive(Resource, Default)]
+pub struct ChatInputState {
+    pub open: bool,
+    pub closed_this_frame: bool,
+    pub opened_this_frame: bool,
+}
+
+impl ChatInputState {
+    pub fn blocks(&self) -> bool {
+        self.open || self.closed_this_frame || self.opened_this_frame
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformTextResult {
+    Commit,
+    Cancel,
+}
+
+#[derive(Resource, Clone, Copy)]
+pub struct PlatformTextHooks {
+    pub open: fn(label: &str, value: &str, password: bool, ok: &str, cancel: &str) -> bool,
+    pub take: fn() -> Option<(PlatformTextResult, String)>,
+    pub dismiss: fn(),
+}
+
 pub fn edit_rejection(reason: &str, locale: &I18n) -> Option<String> {
     Some(locale.text(match reason {
         "voltage:changed" | "delay:changed" | "piston:changed" => "ui-voltage-changed",
@@ -337,6 +363,14 @@ pub fn edit_rejection(reason: &str, locale: &I18n) -> Option<String> {
         "voltage:invalid" => "ui-voltage-invalid",
         "piston:invalid" => "ui-piston-invalid",
         "delay:invalid" => "ui-delay-invalid",
+        "chat:rate_limit" => "ui-chat-rate-limit",
+        "chat:too_long" => "ui-chat-too-long",
+        "chat:empty" => "ui-chat-empty",
+        "chat:player_not_found" => "ui-chat-player-not-found",
+        "chat:ambiguous_target" => "ui-chat-ambiguous-target",
+        "chat:self_whisper" => "ui-chat-self-whisper",
+        "chat:invalid_target" => "ui-chat-invalid-target",
+        "chat:whisper_syntax" => "ui-chat-whisper-syntax",
         _ => return None,
     }))
 }

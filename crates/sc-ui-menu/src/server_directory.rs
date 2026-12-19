@@ -318,7 +318,15 @@ impl Directory {
         target: ServerTarget,
     ) -> Result<Option<String>, String> {
         let route = transport::route_for(self, target.address());
-        transport::token(root, target, route.as_deref())
+        let world = match target {
+            ServerTarget::Direct(address) => self
+                .compatible_online(address)
+                .and_then(|info| info.world.as_ref())
+                .map(|world| world.id),
+            #[cfg(not(target_arch = "wasm32"))]
+            ServerTarget::Lan(_, world) => Some(world),
+        };
+        transport::token(root, target, world, route.as_deref())
     }
 
     pub(crate) fn selected_character(&self) -> Option<(ServerTarget, [u8; 16], &CharacterSummary)> {
@@ -511,9 +519,7 @@ impl Directory {
         let deleted_token = match &action {
             Action::DeleteCharacter { token, .. } => Some(token.clone()),
             Action::Create { .. } | Action::DeleteWorld { .. } => {
-                transport::token(root, target, route.as_deref())
-                    .ok()
-                    .flatten()
+                self.token(root, target).ok().flatten()
             }
             _ => None,
         };
@@ -701,9 +707,18 @@ fn update(
             )) => {
                 if let Some(token) = deleted_token {
                     let route = transport::route_for(&directory, address);
+                    let world_id = match target {
+                        ServerTarget::Direct(addr) => directory
+                            .compatible_online(addr)
+                            .and_then(|info| info.world.as_ref())
+                            .map(|w| w.id),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ServerTarget::Lan(_, id) => Some(id),
+                    };
                     transport::clear_token(
                         &browser.library.root,
                         target,
+                        world_id,
                         route.as_deref(),
                         &token,
                     );
@@ -1125,8 +1140,26 @@ mod transport {
                         server_connection::manage(address, &path, action).map(Response::Managed)
                     }
                     None => {
-                        server_connection::inspect(address, server_connection::read_token(&path)?)
-                            .map(Response::Inspected)
+                        let mut status = server_connection::inspect(address)?;
+                        if let server_connection::Inspection::Compatible(info) = &mut status
+                            && info.challenge.is_some()
+                            && let Some(world) = info.world.as_mut()
+                            && let Some(dir) = path.parent()
+                            && let Some(tok) = server_connection::read_token(
+                                &server_connection::world_credentials(dir, world.id),
+                            )?
+                            && let ManagementReply::Character(character) = server_connection::manage(
+                                address,
+                                &path,
+                                Action::InspectCharacter {
+                                    world: world.id,
+                                    token: tok,
+                                },
+                            )?
+                        {
+                            world.character = character;
+                        }
+                        Ok(Response::Inspected(status))
                     }
                 }
             })))
@@ -1148,13 +1181,27 @@ mod transport {
     pub(super) fn token(
         root: &Path,
         target: ServerTarget,
+        world: Option<[u8; 16]>,
         _: Option<&str>,
     ) -> Result<Option<String>, String> {
-        server_connection::read_token(&target.credentials(root))
+        let path = match world {
+            Some(id) => server_connection::world_credentials(root, id),
+            None => target.credentials(root),
+        };
+        server_connection::read_token(&path)
     }
 
-    pub(super) fn clear_token(root: &Path, target: ServerTarget, _: Option<&str>, rejected: &str) {
-        let path = target.credentials(root);
+    pub(super) fn clear_token(
+        root: &Path,
+        target: ServerTarget,
+        world: Option<[u8; 16]>,
+        _: Option<&str>,
+        rejected: &str,
+    ) {
+        let path = match world {
+            Some(id) => server_connection::world_credentials(root, id),
+            None => target.credentials(root),
+        };
         server_connection::clear_token_if_matches(&path, rejected);
     }
 }
@@ -1228,7 +1275,7 @@ mod transport {
         route: String,
         started: Instant,
         sent: bool,
-        token: Option<String>,
+        pending_status: Option<sc_world::server_management::Status>,
         timeout: Duration,
         managing: bool,
         action: Option<Action>,
@@ -1236,8 +1283,8 @@ mod transport {
 
     impl Task {
         pub(super) fn start(
-            root: &Path,
-            target: ServerTarget,
+            _root: &Path,
+            _target: ServerTarget,
             route: Option<&str>,
             action: Option<Action>,
         ) -> Result<Self, String> {
@@ -1247,11 +1294,7 @@ mod transport {
                 route: route.into(),
                 started: Instant::now(),
                 sent: false,
-                token: if action.is_none() {
-                    token(root, target, Some(route))?
-                } else {
-                    None
-                },
+                pending_status: None,
                 timeout: Duration::from_secs(match action {
                     None => 5,
                     Some(Action::Create { .. }) => 30,
@@ -1274,10 +1317,8 @@ mod transport {
                 return Ok(None);
             }
             if !self.sent {
-                self.socket.send(&ClientMessage::InspectServer {
-                    version: VERSION,
-                    token: self.token.take(),
-                })?;
+                self.socket
+                    .send(&ClientMessage::InspectServer { version: VERSION })?;
                 self.sent = true;
             }
             for reply in self.socket.receive()? {
@@ -1293,9 +1334,38 @@ mod transport {
                                 crate::web_multiplayer::protect(&self.route, challenge, action)?;
                             self.socket
                                 .send(&ClientMessage::ManageServer { ciphertext })?;
+                        } else if self.pending_status.is_none()
+                            && let Some(challenge) = status.challenge.clone()
+                            && let Some(world) = &status.world
+                            && let Some(tok) = crate::web_multiplayer::stored_token(
+                                &sc_world::server_management::world_id_hex(world.id),
+                            )
+                        {
+                            let ciphertext = crate::web_multiplayer::protect(
+                                &self.route,
+                                challenge,
+                                Action::InspectCharacter {
+                                    world: world.id,
+                                    token: tok,
+                                },
+                            )?;
+                            self.pending_status = Some(status);
+                            self.socket
+                                .send(&ClientMessage::ManageServer { ciphertext })?;
                         } else {
                             return Ok(Some(Response::Inspected(Inspection::from_status(status))));
                         }
+                    }
+                    ServerMessage::ManagementResult(result)
+                        if self.pending_status.is_some() =>
+                    {
+                        let mut status = self.pending_status.take().unwrap();
+                        if let ManagementReply::Character(ch) = result?
+                            && let Some(world) = status.world.as_mut()
+                        {
+                            world.character = ch;
+                        }
+                        return Ok(Some(Response::Inspected(Inspection::from_status(status))));
                     }
                     ServerMessage::ManagementResult(result)
                         if self.managing && self.action.is_none() =>
@@ -1331,14 +1401,26 @@ mod transport {
     pub(super) fn token(
         _: &Path,
         _: ServerTarget,
-        route: Option<&str>,
+        world: Option<[u8; 16]>,
+        _: Option<&str>,
     ) -> Result<Option<String>, String> {
-        Ok(route.and_then(crate::web_multiplayer::stored_token))
+        Ok(world
+            .map(sc_world::server_management::world_id_hex)
+            .and_then(|key| crate::web_multiplayer::stored_token(&key)))
     }
 
-    pub(super) fn clear_token(_: &Path, _: ServerTarget, route: Option<&str>, rejected: &str) {
-        if let Some(route) = route {
-            crate::web_multiplayer::clear_token(route, rejected);
+    pub(super) fn clear_token(
+        _: &Path,
+        _: ServerTarget,
+        world: Option<[u8; 16]>,
+        _: Option<&str>,
+        rejected: &str,
+    ) {
+        if let Some(id) = world {
+            crate::web_multiplayer::clear_token(
+                &sc_world::server_management::world_id_hex(id),
+                rejected,
+            );
         }
     }
 }

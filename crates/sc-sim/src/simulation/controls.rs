@@ -120,7 +120,11 @@ fn admit(
             if life.health <= 0.
                 && !matches!(
                     command.intent,
-                    Intent::Input(_) | Intent::Save | Intent::Respawn | Intent::CloseCrafting
+                    Intent::Input(_)
+                        | Intent::Save
+                        | Intent::Respawn
+                        | Intent::CloseCrafting
+                        | Intent::Chat { .. }
                 )
             {
                 return Err("Player is dead".into());
@@ -134,6 +138,7 @@ fn admit(
                         | Intent::Respawn
                         | Intent::CloseCrafting
                         | Intent::HotbarSize { .. }
+                        | Intent::Chat { .. }
                 )
             {
                 return Err("Player input is locked during sleep".into());

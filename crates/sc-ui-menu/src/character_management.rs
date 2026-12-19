@@ -29,6 +29,7 @@ pub(super) fn request(
 pub(super) fn draw(
     p: &mut ChildSpawnerCommands,
     actors: &[CharacterSummary],
+    local_tokens: Option<&std::collections::BTreeMap<PlayerId, String>>,
     locale: &I18n,
     assets: &AssetServer,
     scroll: (MenuScroll, ScrollPosition),
@@ -83,7 +84,22 @@ pub(super) fn draw(
                     .with_children(|p| {
                         p.spawn(text(&actor.name, 24.));
                         p.spawn((text(&stats, 18.), TextColor(Color::srgb_u8(160, 160, 160))));
+                        if let Some(token) = local_tokens.and_then(|map| map.get(&actor.id)) {
+                            p.spawn((
+                                text(&sc_world::server_management::mask_token(token), 16.),
+                                TextColor(Color::srgb_u8(140, 175, 140)),
+                            ));
+                        }
                     });
+                    if local_tokens.is_some_and(|map| map.contains_key(&actor.id)) {
+                        p.spawn((
+                            Button,
+                            Action::CopyCharacterKey(actor.id),
+                            frontend::button(96., 48., frontend::ButtonStyle::Neutral),
+                        ))
+                        .with_children(|p| frontend::label(p, "ui-character-key-copy", 18.))
+                        .observe(activate);
+                    }
                     let mut delete = p.spawn((
                         Button,
                         Action::DeleteSavedCharacter(actor.id),

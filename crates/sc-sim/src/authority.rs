@@ -26,7 +26,7 @@ pub mod edit;
 #[path = "tick_server.rs"]
 mod tick_driver;
 
-pub const SAVE_VERSION: u32 = 18;
+pub const SAVE_VERSION: u32 = 19;
 
 pub fn validate_save_version(version: u32) -> Result<(), String> {
     if version == SAVE_VERSION {
@@ -221,6 +221,7 @@ struct Stored {
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     online: Option<sc_world::server_management::Identity>,
+    world_id: [u8; 16],
     creatures: Vec<StoredCreature>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     next_creature: Option<u64>,
@@ -254,7 +255,9 @@ pub struct Core {
     pub simulation_error: Option<String>,
     pub storage: WorldStorage,
     pub local_owner: Option<PlayerId>,
+    pub world_id: [u8; 16],
     pub online: Option<sc_world::server_management::Identity>,
+    chat_limiters: BTreeMap<PlayerId, sc_world::chat::RateLimiter>,
     #[cfg(target_arch = "wasm32")]
     adventure_baseline: Option<Vec<u8>>,
 }
@@ -473,7 +476,12 @@ impl Core {
                 source: config.source,
             },
             local_owner: None,
+            world_id: match saved.as_ref() {
+                Some(s) => s.online.as_ref().map_or(s.world_id, |o| o.id),
+                None => sc_world::server_management::random()?,
+            },
             online: saved.as_ref().and_then(|saved| saved.online.clone()),
+            chat_limiters: BTreeMap::new(),
             #[cfg(target_arch = "wasm32")]
             adventure_baseline: None,
         };
@@ -713,12 +721,16 @@ impl Core {
                 if core.simulation.survival() && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
                 }
+                let Some(token) = sc_world::server_management::normalize_token(&actor.token)
+                else {
+                    return Err("Invalid saved player".into());
+                };
+                actor.token = token;
                 if !Vec3::from_array(actor.view.position).is_finite()
                     || !actor.view.crouch.is_finite()
                     || !(0. ..=1.).contains(&actor.view.crouch)
                     || actor.view.selected >= 10
                     || !actor.view.inventory.valid()
-                    || actor.token.len() != 64
                     || !actor.view.level.is_finite()
                     || actor.view.level < 1.
                 {
@@ -1014,8 +1026,83 @@ impl Core {
         Ok((id, token))
     }
     pub fn resume_player(&self, token: &str) -> Option<PlayerId> {
+        let token = sc_world::server_management::normalize_token(token)?;
         self.player_entries()
-            .find_map(|(id, actor)| (actor.token == token).then_some(id))
+            .find_map(|(id, actor)| (*actor.token == token).then_some(id))
+    }
+
+    pub fn send_chat(
+        &mut self,
+        id: PlayerId,
+        target: Option<String>,
+        raw_text: String,
+    ) -> Result<(), String> {
+        let now = self.tick() as f64 * f64::from(DT);
+        if let Err(send_reject) = self.chat_limiters.entry(id).or_default().allow(now) {
+            return Err(if send_reject {
+                "chat:rate_limit"
+            } else {
+                "chat:rate_limit_silent"
+            }
+            .into());
+        }
+        let text = sc_world::chat::validate_text(&raw_text)?;
+        let sender_name = self
+            .player(id)
+            .ok_or("Unknown player")?
+            .view
+            .name
+            .clone();
+        match target {
+            None => {
+                let event = ServerMessage::Chat {
+                    sender: id,
+                    sender_name,
+                    scope: ChatScope::Global,
+                    text,
+                };
+                let targets = self.simulation.connected().clone();
+                self.simulation
+                    .outbox_mut()
+                    .extend(targets.into_iter().map(|peer| (peer, event.clone())));
+            }
+            Some(target_name) => {
+                let target_name = target_name.trim();
+                if !sc_world::server_management::valid_name(target_name) {
+                    return Err("chat:invalid_target".into());
+                }
+                let normalized = target_name.to_lowercase();
+                let mut matches = self
+                    .simulation
+                    .connected()
+                    .iter()
+                    .copied()
+                    .filter_map(|peer| {
+                        let player = self.player(peer)?;
+                        (player.view.name.to_lowercase() == normalized)
+                            .then(|| (peer, player.view.name.clone()))
+                    });
+                let Some((to, to_name)) = matches.next() else {
+                    return Err("chat:player_not_found".into());
+                };
+                if matches.next().is_some() {
+                    return Err("chat:ambiguous_target".into());
+                }
+                if to == id {
+                    return Err("chat:self_whisper".into());
+                }
+                let event = ServerMessage::Chat {
+                    sender: id,
+                    sender_name,
+                    scope: ChatScope::Whisper { to, to_name },
+                    text,
+                };
+                let outbox = self.simulation.outbox_mut();
+                outbox.push((id, event.clone()));
+                outbox.push((to, event));
+            }
+        }
+        Ok(())
     }
 
     pub fn save_summary(&self) -> Option<SaveSummary> {
@@ -1028,17 +1115,18 @@ impl Core {
         Some(SaveSummary::new(file.len().saturating_add(regions), saved))
     }
 
-    pub fn online_info(&self, token: Option<&str>, managed: bool) -> WorldInfo {
+    pub fn online_info(&self, managed: bool) -> WorldInfo {
         let mut rules = self.rules();
         rules.read_seasons(&self.simulation.time().calendar);
         rules.join_access = self.join_policy().access();
+        let world_id = self.online.as_ref().map_or(self.world_id, |online| online.id);
         WorldInfo {
-            id: self.online.as_ref().map_or([0; 16], |online| online.id),
+            id: world_id,
             rules,
             seed: self.simulation.seed_text(),
             save: self.save_summary(),
             players: self.simulation.connected().len(),
-            character: token.and_then(|token| self.character(token)),
+            character: None,
             managed,
         }
     }
@@ -1079,7 +1167,10 @@ impl Core {
             .saturating_add(1);
         Ok(self
             .online
-            .insert(sc_world::server_management::Identity::create(next)?))
+            .insert(sc_world::server_management::Identity::with_id(
+                self.world_id,
+                next,
+            )?))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1165,6 +1256,7 @@ impl Core {
             self.simulation.restore_removed_player(actor)?;
             return Err(error);
         }
+        self.chat_limiters.remove(&id);
         Ok(())
     }
     pub fn disconnect(&mut self, id: PlayerId) {
@@ -1220,6 +1312,9 @@ impl Core {
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
         }
+        if let Intent::Chat { target, text } = intent {
+            return self.send_chat(id, target, text);
+        }
         if let Intent::ClothingMove {
             from,
             to,
@@ -1263,7 +1358,8 @@ impl Core {
             | Intent::Sleep
             | Intent::WakeUp
             | Intent::InspectStats
-            | Intent::Choke => unreachable!(),
+            | Intent::Choke
+            | Intent::Chat { .. } => unreachable!(),
             Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
         }
         Ok(())
@@ -1627,6 +1723,7 @@ impl Core {
             world_rules: self.simulation.world_rules().cloned(),
             source: self.storage.source.clone(),
             online: self.online.clone(),
+            world_id: self.world_id,
             combat: self.simulation.combat_state().clone(),
             weather: self.simulation.time().weather.clone(),
             lightning: self.simulation.storm().clone(),
@@ -1815,6 +1912,7 @@ impl Core {
             true
         });
         saved.online = self.online.clone();
+        saved.world_id = self.world_id;
         let mut fresh = Self::restore(
             self.launch_config(),
             self.simulation.catalog().clone(),
@@ -1822,6 +1920,7 @@ impl Core {
             true,
         )?;
         fresh.local_owner = self.local_owner;
+        fresh.chat_limiters = self.chat_limiters.clone();
         fresh.simulation.set_tick(self.tick());
         let revision = self
             .revision()
@@ -1892,3 +1991,7 @@ mod eggs_tests;
 #[cfg(test)]
 #[path = "interaction_authority_tests.rs"]
 mod interaction_tests;
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod chat_tests;

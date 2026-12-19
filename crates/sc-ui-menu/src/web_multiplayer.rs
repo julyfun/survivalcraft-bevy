@@ -38,11 +38,13 @@ const RECONNECT_WINDOW: Duration = Duration::from_secs(45);
 
 struct Join {
     server: Option<(SocketAddr, String, JoinProfile)>,
+    expected_world: Option<[u8; 16]>,
     socket: Socket,
     started: Instant,
     last_reply: Instant,
     visibility_revision: u32,
     opened: bool,
+    inspected: bool,
     join_password: String,
 }
 
@@ -55,11 +57,13 @@ impl Join {
         let now = Instant::now();
         Self {
             server,
+            expected_world: None,
             socket,
             started: now,
             last_reply: now,
             visibility_revision: visibility_revision(),
             opened: false,
+            inspected: false,
             join_password: String::new(),
         }
     }
@@ -100,14 +104,14 @@ impl Join {
         if state == 1 && !self.opened {
             self.opened = true;
             self.last_reply = Instant::now();
-            if self.server.is_some() {
-                if self.join_password.is_empty() {
+            if let Some((_, _, profile)) = &self.server {
+                let has_token = matches!(profile, JoinProfile::Resume(_) | JoinProfile::ResumeManual(_));
+                if self.join_password.is_empty() && self.expected_world.is_none() && !has_token {
+                    self.inspected = true;
                     self.hello(None)?;
                 } else {
-                    self.socket.send(&ClientMessage::InspectServer {
-                        version: VERSION,
-                        token: None,
-                    })?;
+                    self.socket
+                        .send(&ClientMessage::InspectServer { version: VERSION })?;
                 }
             }
         }
@@ -115,19 +119,35 @@ impl Join {
         while let Some(message) = messages.next() {
             self.last_reply = Instant::now();
             match message {
-                ServerMessage::ServerInfo(status) if !self.join_password.is_empty() => {
+                ServerMessage::ServerInfo(status) if !self.inspected => {
                     if status.version != VERSION {
                         return Err("Protocol version mismatch".into());
                     }
-                    let challenge = status.challenge.ok_or("ui-server-management-unavailable")?;
-                    let (_, route, _) = self.server.as_ref().ok_or("ui-server-world-missing")?;
-                    sc_server::web_socket::trust_key(route, &challenge)?;
-                    let sealed = sc_server::server_management::seal_join_password(
-                        challenge,
-                        &self.join_password,
-                    )?;
-                    self.join_password.clear();
-                    self.hello(Some(sealed))?;
+                    if let Some(expected) = self.expected_world
+                        && status.world.as_ref().is_none_or(|w| w.id != expected)
+                    {
+                        return Err("Server returned a different world".into());
+                    }
+                    self.inspected = true;
+                    let has_token = self.server.as_ref().is_some_and(|(_, _, p)| {
+                        matches!(p, JoinProfile::Resume(_) | JoinProfile::ResumeManual(_))
+                    });
+                    if !self.join_password.is_empty() || has_token {
+                        let challenge = status.challenge.ok_or("ui-server-management-unavailable")?;
+                        let (_, route, _) = self.server.as_ref().ok_or("ui-server-world-missing")?;
+                        sc_server::web_socket::trust_key(route, &challenge)?;
+                        let sealed = if !self.join_password.is_empty() {
+                            Some(sc_server::server_management::seal_join_password(
+                                challenge,
+                                &self.join_password,
+                            )?)
+                        } else {
+                            None
+                        };
+                        self.hello(sealed)?;
+                    } else {
+                        self.hello(None)?;
+                    }
                 }
                 ServerMessage::Welcome { .. } => return Ok(Some((message, messages.collect()))),
                 ServerMessage::Error(error) => return Err(error),
@@ -147,7 +167,7 @@ pub struct Online {
     loading_world: Option<LoadingWorld>,
     local: bool,
     leave: bool,
-    resume: Option<(SocketAddr, String, String)>,
+    resume: Option<(SocketAddr, String, String, String)>,
     retry: Option<(Instant, Instant)>,
     resume_playing: bool,
 }
@@ -164,10 +184,12 @@ impl Online {
         address: SocketAddr,
         route: String,
         profile: JoinProfile,
+        expected_world: Option<[u8; 16]>,
         password: String,
         game: &mut Session,
     ) {
         let mut join = Join::remote(address, route, profile);
+        join.expected_world = expected_world;
         join.join_password = password;
         self.start(join, game);
     }
@@ -218,8 +240,15 @@ fn clear_world_session(world: &mut World) {
     }
 }
 
-fn back(world: &mut World, page: Page, message: &str) {
+fn back(world: &mut World, online: &mut Online, page: Page, message: &str) {
+    online.retry = None;
+    online.resume = None;
+    online.loading_world = None;
     clear_world_session(world);
+    if let Some(mut browser) = world.get_resource_mut::<crate::world_menu::Browser>() {
+        browser.player_setup = None;
+        browser.join_password.clear();
+    }
     world.insert_resource(Client::dormant());
     sc_ui_hud::ui::frontend::fade_to(&mut world.resource_mut::<Session>(), page);
     showOnlineGame(false);
@@ -243,10 +272,9 @@ pub fn lifecycle(world: &mut World) {
             && online.join.is_none()
         {
             if leaving || escape || now >= deadline {
-                online.retry = None;
-                online.loading_world = None;
                 back(
                     world,
+                    &mut online,
                     if leaving { Page::Home } else { menu },
                     if leaving || escape { "" } else { "重新连接超时" },
                 );
@@ -258,9 +286,13 @@ pub fn lifecycle(world: &mut World) {
                 return;
             }
             if now >= next
-                && let Some((address, route, token)) = online.resume.clone()
+                && let Some((address, route, token, password)) = online.resume.clone()
             {
-                online.join = Some(Join::remote(address, route, JoinProfile::Resume(token)));
+                let mut join = Join::remote(address, route, JoinProfile::Resume(token));
+                let world_id = world.resource::<Client>().world_id;
+                join.expected_world = (world_id != [0; 16]).then_some(world_id);
+                join.join_password = password;
+                online.join = Some(join);
             }
             return;
         }
@@ -277,15 +309,16 @@ pub fn lifecycle(world: &mut World) {
             match result {
                 Ok(None) => return,
                 Err(error) => {
+                    let expected_world = join.expected_world;
                     let server = join.server.take();
                     online.join = None;
                     if error == "Invalid resume credential"
-                        && let Some((address, route, JoinProfile::Resume(token))) = server
+                        && let Some((address, _, JoinProfile::Resume(token))) = server
                     {
-                        clear_token(&route, &token);
-                        online.resume = None;
-                        online.retry = None;
-                        back(world, menu, "");
+                        if let Some(id) = expected_world {
+                            clear_token(&sc_world::server_management::world_id_hex(id), &token);
+                        }
+                        back(world, &mut online, menu, "");
                         world.resource_scope(|world, mut browser: Mut<crate::world_menu::Browser>| {
                             browser.new_server_player(
                                 &mut world.resource_mut::<Session>(),
@@ -294,16 +327,47 @@ pub fn lifecycle(world: &mut World) {
                         });
                         return;
                     }
+                    if !escape
+                        && !leaving
+                        && matches!(&server, Some((_, _, JoinProfile::ResumeManual(_))))
+                    {
+                        online.retry = None;
+                        world.resource_scope(|world, mut browser: Mut<crate::world_menu::Browser>| {
+                            browser.error = if error == "Invalid resume credential" {
+                                "ui-server-credential-error"
+                            } else if error == "Player is already connected" {
+                                "ui-server-already-connected"
+                            } else {
+                                &error
+                            }
+                            .into();
+                            browser.mark_dirty();
+                            sc_ui_hud::ui::frontend::fade_to(
+                                &mut world.resource_mut::<Session>(),
+                                Page::PlayerSetup,
+                            );
+                        });
+                        return;
+                    }
                     if let Some((deadline, _)) = online.retry
                         && !escape
                         && !leaving
                         && now < deadline
+                        && !matches!(
+                            error.as_str(),
+                            "Server returned a different world"
+                                | "ui-server-key-changed"
+                                | "ui-server-management-unavailable"
+                                | "ui-server-join-password-invalid"
+                                | "Protocol version mismatch"
+                                | sc_world::extensions::INCOMPATIBLE
+                                | "This server needs world creation; use Play > Join Server"
+                        )
                     {
                         online.retry = Some((deadline, now + Duration::from_secs(1)));
                         return;
                     }
-                    online.retry = None;
-                    back(world, if leaving { Page::Home } else { menu }, &error);
+                    back(world, &mut online, if leaving { Page::Home } else { menu }, &error);
                     if escape {
                         world
                             .resource_mut::<ButtonInput<KeyCode>>()
@@ -318,12 +382,26 @@ pub fn lifecycle(world: &mut World) {
                     let elapsed = join.started.elapsed().as_millis();
                     match Client::accept(ClientIo::Web(join.socket), None, message, incoming) {
                         Ok((client, welcome, token)) => {
+                            if let Some(expected) = join.expected_world
+                                && welcome.world_id != expected
+                            {
+                                back(world, &mut online, menu, "Server returned a different world");
+                                return;
+                            }
                             if online.retry.take().is_some() {
                                 clear_world_session(world);
                             }
+                            if let Some(mut browser) =
+                                world.get_resource_mut::<crate::world_menu::Browser>()
+                            {
+                                browser.player_setup = None;
+                                browser.join_password.clear();
+                            }
                             if let Some((address, route, _)) = join.server {
-                                save_token(&route, &token);
-                                online.resume = Some((address, route, token));
+                                let world_key =
+                                    sc_world::server_management::world_id_hex(welcome.world_id);
+                                save_token(&world_key, &token);
+                                online.resume = Some((address, route, token, join.join_password));
                             }
                             if let Some(hooks) = world.get_resource::<WorldSessionHooks>().copied() {
                                 (hooks.enter)(world, client, welcome);
@@ -336,8 +414,7 @@ pub fn lifecycle(world: &mut World) {
                             info!("Web world welcome: {elapsed} ms (local={})", online.local);
                         }
                         Err(error) => {
-                            online.retry = None;
-                            back(world, menu, &error);
+                            back(world, &mut online, menu, &error);
                         }
                     }
                 }
@@ -424,8 +501,7 @@ pub fn lifecycle(world: &mut World) {
             None
         };
         if let Some(error) = error {
-            online.loading_world = None;
-            back(world, if leaving { Page::Home } else { menu }, &error);
+            back(world, &mut online, if leaving { Page::Home } else { menu }, &error);
             if online.local && !leaving {
                 world.resource_mut::<crate::world_menu::Browser>().request =
                     Some(crate::world_menu::Request::Refresh);

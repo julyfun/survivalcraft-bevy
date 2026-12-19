@@ -147,7 +147,7 @@ fn probe_range(ip: IpAddr, [start, end]: [u16; 2], deadline: Instant) -> Vec<u16
                     }
                     let port = idx as u16;
                     let address = SocketAddr::new(ip, port);
-                    if inspect_with_timeout(address, None, left.min(PROBE_TIMEOUT)).is_ok() {
+                    if inspect_with_timeout(address, left.min(PROBE_TIMEOUT)).is_ok() {
                         local.push(port);
                     }
                 }

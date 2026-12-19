@@ -15,6 +15,7 @@ unsafe extern "C" {
         complete: extern "C" fn(u64, *const c_char),
     );
     fn sc_text_dismiss();
+    fn sc_copy_text(text: *const c_char);
 }
 
 extern "C" fn complete(id: u64, text: *const c_char) {
@@ -67,4 +68,12 @@ pub fn take() -> Option<EditResult> {
 pub fn dismiss() {
     reset_reply();
     unsafe { sc_text_dismiss() };
+}
+
+pub fn copy_text(text: &str) -> bool {
+    let Ok(value) = CString::new(text) else {
+        return false;
+    };
+    unsafe { sc_copy_text(value.as_ptr()) };
+    true
 }

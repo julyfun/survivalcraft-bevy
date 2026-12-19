@@ -51,6 +51,16 @@ public final class TextDialog {
         });
     }
 
+    public static void copyText(Activity activity, String text) {
+        activity.runOnUiThread(() -> {
+            android.content.ClipboardManager clipboard =
+                    activity.getSystemService(android.content.ClipboardManager.class);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("text", text));
+            }
+        });
+    }
+
     private void finish(Object value) {
         if (current != this || result != null) return;
         result = value;

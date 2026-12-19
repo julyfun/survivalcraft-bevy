@@ -648,7 +648,7 @@ impl Peer {
         if matches!(self.io, ServerIo::Local { .. }) {
             core.local_owner.get_or_insert(id);
         }
-        if core.online.is_some() {
+        if core.online.is_some() || core.local_owner != owner {
             core.save().inspect_err(|_| {
                 core.local_owner = owner;
                 core.disconnect(id);
@@ -661,6 +661,7 @@ impl Peer {
         self.io.compress_output();
         self.sync.seed(core, id, core.tick());
         let bytes = self.io.send_counted(&ServerMessage::Welcome {
+            world_id: core.online.as_ref().map_or(core.world_id, |o| o.id),
             view_directed_flight: true,
             view_radius_limit: Some(self.view_radius_limit),
             stats: core.stats_view(id),
@@ -1023,16 +1024,18 @@ impl Runtime {
     #[cfg(target_arch = "wasm32")]
     pub fn browser(
         core: Core,
-        profile: Option<(String, bool, String)>,
+        profile: Option<(String, bool, String, Option<String>)>,
     ) -> Result<(Self, ClientIo), String> {
-        let resume = core
+        let fallback_resume = core
             .local_owner
             .and_then(|id| core.player(id))
             .map(|a| a.token.clone());
         let mut runtime = Self::new_runtime(core, None, Arc::default(), None, None);
         let mut io = runtime.attach_local();
-        let (name, female, skin) =
-            profile.unwrap_or_else(|| ("Player".into(), false, String::new()));
+        let (name, female, skin, resume) = match profile {
+            Some((name, female, skin, resume)) => (name, female, skin, resume.or(fallback_resume)),
+            None => ("Player".into(), false, String::new(), fallback_resume),
+        };
         io.send(&ClientMessage::Hello {
             capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
@@ -1202,7 +1205,7 @@ impl Runtime {
                 let peer = &mut self.peers[i];
                 match m {
                     #[cfg(not(target_arch = "wasm32"))]
-                    ClientMessage::InspectServer { version, token } if peer.id.is_none() => {
+                    ClientMessage::InspectServer { version } if peer.id.is_none() => {
                         if version != VERSION {
                             let _ = peer.io.send(&ServerMessage::ServerInfo(
                                 crate::server_management::Status::new(None, None),
@@ -1215,10 +1218,7 @@ impl Runtime {
                             .as_ref()
                             .and_then(|key| key.challenge().ok());
                         let status = crate::server_management::Status::new(
-                            Some(
-                                self.core
-                                    .online_info(token.as_deref(), self.admin.is_some()),
-                            ),
+                            Some(self.core.online_info(self.admin.is_some())),
                             peer.management_challenge.clone(),
                         );
                         if peer.io.send(&ServerMessage::ServerInfo(status)).is_err() {
@@ -1362,7 +1362,7 @@ impl Runtime {
                 {
                     peer.sync.lag.observe(self.core.tick(), tick);
                 }
-            } else {
+            } else if result.as_ref().err().map(String::as_str) != Some("chat:rate_limit_silent") {
                 peer.force_state_sync = true;
                 let reply = ServerMessage::Result {
                     sequence,
@@ -1820,7 +1820,7 @@ impl Runtime {
             } => {
                 online.check(world)?;
                 self.authorize_management(&password)?;
-                let info = self.core.online_info(None, true);
+                let info = self.core.online_info(true);
                 Ok(ManagementReply::Authenticated(Box::new(
                     crate::server_management::Status::new(Some(info), None),
                 )))

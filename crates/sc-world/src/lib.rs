@@ -17,6 +17,7 @@ pub mod bucket;
 pub mod calendar;
 pub mod campfire;
 pub mod catalog;
+pub mod chat;
 pub mod chase_server;
 pub mod chest;
 pub mod clothing;

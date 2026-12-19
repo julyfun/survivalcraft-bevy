@@ -10,18 +10,30 @@ use bevy::{
 };
 use sc_client::{
     Player,
+    chat::ChatLog,
     client::{Client, PlayerAvatar},
 };
 use sc_i18n::native_fonts::Fonts;
-use sc_world::locomotion::HEIGHT;
+use sc_world::{
+    chat::{DISPLAY_DURATION, FADE_SECS},
+    locomotion::HEIGHT,
+};
 
 const FONT_PX: f32 = 48.;
 const EM_METERS: f32 = 0.24;
 const ANCHOR: Vec3 = Vec3::new(0., HEIGHT * 1.02, 0.);
+const CHAT_ANCHOR: Vec3 = Vec3::new(0., HEIGHT * 1.02 + 0.30, 0.);
 
 #[derive(Component)]
 pub struct Label {
     name: String,
+    parts: Vec<Entity>,
+}
+
+#[derive(Component)]
+pub struct Speech {
+    text: String,
+    start: f64,
     parts: Vec<Entity>,
 }
 
@@ -108,16 +120,26 @@ type Parts<'w, 's> = Query<
     (Without<Player>, Without<PlayerAvatar>),
 >;
 
+type Avatars<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static PlayerAvatar, &'static Transform, Option<&'static Label>, Option<&'static Speech>),
+>;
+
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     mut commands: Commands,
     client: Res<Client>,
+    chat_log: Option<Res<ChatLog>>,
+    time: Res<Time<Real>>,
     camera: Single<&Transform, With<Player>>,
-    avatars: Query<(Entity, &PlayerAvatar, &Transform, Option<&Label>)>,
+    avatars: Avatars,
     mut parts: Parts,
     mut glyphs: Glyphs,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
 ) {
-    for (entity, avatar, body, label) in &avatars {
+    let now = time.elapsed_secs_f64();
+    for (entity, avatar, body, label, speech) in &avatars {
         let name = client
             .others
             .iter()
@@ -126,68 +148,158 @@ pub fn update(
             .map(|p| p.name.as_str());
         let delta = camera.translation - body.transform_point(ANCHOR);
         let alpha = ((12.0 - delta.length()) / 2.0).clamp(0.0, 1.0);
-        let facing = Transform {
-            translation: ANCHOR,
+        let facing = |anchor| Transform {
+            translation: anchor,
             rotation: body.rotation.inverse() * Quat::from_rotation_y(delta.x.atan2(delta.z)),
             scale: Vec3::splat(EM_METERS / FONT_PX) / body.scale,
         };
-        if let Some(label) = label
-            && name == Some(label.name.as_str())
-        {
-            for &part in &label.parts {
-                let Ok((mut transform, mut visible, material)) = parts.get_mut(part) else { continue };
-                visible.set_if_neq(if alpha > 0. { Visibility::Inherited } else { Visibility::Hidden });
-                if alpha == 0. {
-                    continue;
+        let label_parts = sync_text(
+            &mut commands,
+            entity,
+            label.map(|l| (l.name.as_str(), l.parts.as_slice())),
+            name,
+            alpha,
+            facing(ANCHOR),
+            &mut parts,
+            &mut glyphs,
+            &mut meshes,
+            &mut materials,
+        );
+        if let Some(parts) = label_parts {
+            match name {
+                Some(name) => {
+                    commands
+                        .entity(entity)
+                        .insert(Label { name: name.to_owned(), parts });
                 }
-                transform.set_if_neq(facing);
-                if let Some(mut mat) = materials.get_mut(material)
-                    && mat.base_color.alpha() != alpha
-                {
-                    mat.base_color.set_alpha(alpha);
+                None => {
+                    commands.entity(entity).remove::<Label>();
                 }
             }
-            continue;
         }
-        if let Some(label) = label {
-            for &part in &label.parts {
+        let bubble = chat_log
+            .as_deref()
+            .and_then(|log| log.bubbles.get(&avatar.0))
+            .filter(|_| name.is_some())
+            .and_then(|(text, start)| {
+                let remain = (*start + f64::from(DISPLAY_DURATION) - now) as f32;
+                let fade = (remain / FADE_SECS).clamp(0., 1.);
+                (fade > 0.).then_some((text.as_str(), *start, alpha * fade))
+            });
+        let desired_text = bubble.map(|(text, _, _)| text);
+        let speech_alpha = bubble.map_or(0., |(_, _, a)| a);
+        let same_speech = matches!(
+            (speech, bubble),
+            (Some(s), Some((text, start, _))) if s.text == text && s.start == start
+        );
+        let current = speech.filter(|_| same_speech).map(|s| (s.text.as_str(), s.parts.as_slice()));
+        if !same_speech
+            && let Some(old) = speech
+        {
+            for &part in &old.parts {
                 commands.entity(part).despawn();
             }
-            commands.entity(entity).remove::<Label>();
+            commands.entity(entity).remove::<Speech>();
         }
-        let Some(name) = name.filter(|_| alpha > 0.) else { continue };
-        let runs = match glyphs.meshes(entity, name) {
-            Ok(runs) => runs,
-            Err(TextError::NoSuchFont) => continue,
-            Err(error) => {
-                warn_once!("Cannot lay out player name: {error}");
+        let speech_parts = sync_text(
+            &mut commands,
+            entity,
+            current,
+            desired_text,
+            speech_alpha,
+            facing(CHAT_ANCHOR),
+            &mut parts,
+            &mut glyphs,
+            &mut meshes,
+            &mut materials,
+        );
+        if let Some(parts) = speech_parts {
+            match bubble {
+                Some((text, start, _)) => {
+                    commands.entity(entity).insert(Speech {
+                        text: text.to_owned(),
+                        start,
+                        parts,
+                    });
+                }
+                None => {
+                    commands.entity(entity).remove::<Speech>();
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_text(
+    commands: &mut Commands,
+    entity: Entity,
+    current: Option<(&str, &[Entity])>,
+    desired: Option<&str>,
+    alpha: f32,
+    facing: Transform,
+    parts: &mut Parts,
+    glyphs: &mut Glyphs,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<Vec<Entity>> {
+    if let Some((text, existing)) = current
+        && desired == Some(text)
+    {
+        for &part in existing {
+            let Ok((mut transform, mut visible, material)) = parts.get_mut(part) else { continue };
+            visible.set_if_neq(if alpha > 0. { Visibility::Inherited } else { Visibility::Hidden });
+            if alpha == 0. {
                 continue;
             }
-        };
-        let mut parts = Vec::new();
-        for (texture, mesh) in runs {
-            // Standard alpha blending tests world depth without writing it. Hit values bypass it.
-            let material = materials.add(StandardMaterial {
-                base_color: Color::WHITE.with_alpha(alpha),
-                base_color_texture: Some(texture),
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                unlit: true,
-                fog_enabled: false,
-                ..default()
-            });
-            parts.push(
-                commands
-                    .spawn((
-                        ChildOf(entity),
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(material),
-                        facing,
-                        NotShadowCaster,
-                    ))
-                    .id(),
-            );
+            transform.set_if_neq(facing);
+            if let Some(mut mat) = materials.get_mut(material)
+                && mat.base_color.alpha() != alpha
+            {
+                mat.base_color.set_alpha(alpha);
+            }
         }
-        commands.entity(entity).insert(Label { name: name.to_owned(), parts });
+        return None;
     }
+    if let Some((_, existing)) = current {
+        for &part in existing {
+            commands.entity(part).despawn();
+        }
+    }
+    let Some(text) = desired.filter(|_| alpha > 0.) else {
+        return current.map(|_| Vec::new());
+    };
+    let runs = match glyphs.meshes(entity, text) {
+        Ok(runs) => runs,
+        Err(TextError::NoSuchFont) => return None,
+        Err(error) => {
+            warn_once!("Cannot lay out world label: {error}");
+            return None;
+        }
+    };
+    let mut created = Vec::new();
+    for (texture, mesh) in runs {
+        // Standard alpha blending tests world depth without writing it. Hit values bypass it.
+        let material = materials.add(StandardMaterial {
+            base_color: Color::WHITE.with_alpha(alpha),
+            base_color_texture: Some(texture),
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            unlit: true,
+            fog_enabled: false,
+            ..default()
+        });
+        created.push(
+            commands
+                .spawn((
+                    ChildOf(entity),
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    facing,
+                    NotShadowCaster,
+                ))
+                .id(),
+        );
+    }
+    Some(created)
 }

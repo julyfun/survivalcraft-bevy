@@ -24,6 +24,11 @@ directories = { workspace = true }
 tempfile = { workspace = true }
 chrono = { workspace = true }
 fluent-bundle = { workspace = true }
+blake3 = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
 
 [lints]
 workspace = true

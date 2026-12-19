@@ -20,12 +20,10 @@ pub fn server_credentials(root: &Path, address: SocketAddr) -> PathBuf {
 }
 
 pub fn world_credentials(root: &Path, world_id: [u8; 16]) -> PathBuf {
-    let mut hex = String::with_capacity(32);
-    for byte in world_id {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    root.join(format!("world-{hex}.json"))
+    root.join(format!(
+        "world-{}.json",
+        sc_world::server_management::world_id_hex(world_id)
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -205,23 +203,19 @@ impl Inspection {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn inspect(address: SocketAddr, token: Option<String>) -> Result<Inspection, String> {
-    inspect_with_timeout(address, token, std::time::Duration::from_secs(5))
+pub fn inspect(address: SocketAddr) -> Result<Inspection, String> {
+    inspect_with_timeout(address, std::time::Duration::from_secs(5))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn inspect_with_timeout(
     address: SocketAddr,
-    token: Option<String>,
     timeout: std::time::Duration,
 ) -> Result<Inspection, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let deadline = std::time::Instant::now() + timeout;
     let mut io = crate::server::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
-    io.send(&ClientMessage::InspectServer {
-        version: VERSION,
-        token,
-    })?;
+    io.send(&ClientMessage::InspectServer { version: VERSION })?;
     match exchange_until(&mut io, deadline, |message| match message {
         ServerMessage::ServerInfo(status) => Some(Inspection::from_status(status)),
         _ => None,
@@ -240,10 +234,7 @@ pub fn manage(
 ) -> Result<crate::server_management::ManagementReply, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let mut io = crate::server::ClientIo::connect(address)?;
-    io.send(&ClientMessage::InspectServer {
-        version: VERSION,
-        token: None,
-    })?;
+    io.send(&ClientMessage::InspectServer { version: VERSION })?;
     let timeout = if matches!(action, crate::server_management::Action::Create { .. }) {
         std::time::Duration::from_secs(30)
     } else {
@@ -328,14 +319,14 @@ mod tests {
         };
         let (addr, h) = serve_once(ServerMessage::ServerInfo(status.clone()));
         assert!(matches!(
-            inspect_with_timeout(addr, None, Duration::from_secs(2)).expect("inspect incompatible"),
+            inspect_with_timeout(addr, Duration::from_secs(2)).expect("inspect incompatible"),
             Inspection::Incompatible(v) if v == other
         ));
         h.join().expect("join incompatible server");
 
         let (addr, h) = serve_once(ServerMessage::Error("Protocol version mismatch".into()));
         assert!(matches!(
-            inspect_with_timeout(addr, None, Duration::from_secs(2)).expect("inspect legacy"),
+            inspect_with_timeout(addr, Duration::from_secs(2)).expect("inspect legacy"),
             Inspection::LegacyIncompatible
         ));
         h.join().expect("join legacy server");

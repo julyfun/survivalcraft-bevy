@@ -21,7 +21,19 @@ enum EditResult {
 
 pub fn install(app: &mut App) {
     app.insert_resource(EditSession::Idle)
+        .insert_resource(sc_client::bridge::PlatformTextHooks {
+            open: platform::open,
+            take: take_bridge,
+            dismiss: platform::dismiss,
+        })
         .add_systems(Update, update.after(lifecycle).before(draw));
+}
+
+fn take_bridge() -> Option<(sc_client::bridge::PlatformTextResult, String)> {
+    platform::take().map(|result| match result {
+        EditResult::Commit(text) => (sc_client::bridge::PlatformTextResult::Commit, text),
+        EditResult::Cancel => (sc_client::bridge::PlatformTextResult::Cancel, String::new()),
+    })
 }
 
 pub(super) fn open(
@@ -122,3 +134,30 @@ mod platform;
 #[cfg(target_os = "ios")]
 #[path = "text_dialog_ios.rs"]
 mod platform;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn copy_text(text: &str) -> bool {
+    platform::copy_text(text)
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+pub fn web_copy_text(id: u32, text: &str) {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = window, js_name = copyGameText)]
+        fn copy_game_text(id: u32, text: &str);
+    }
+    copy_game_text(id, text);
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+pub fn web_take_copy_result(id: u32) -> Option<bool> {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = window, js_name = takeGameCopyResult)]
+        fn take_game_copy_result(id: u32) -> JsValue;
+    }
+    take_game_copy_result(id).as_bool()
+}

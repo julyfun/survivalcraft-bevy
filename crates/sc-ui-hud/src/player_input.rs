@@ -43,6 +43,21 @@ fn touch_picking_preserves_the_same_screen_position_on_a_scaled_target() {
     assert_eq!(touch_target_point(Vec2::ZERO, Vec2::ZERO, target), None);
 }
 
+type MoreChatHover<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static bevy::picking::hover::Hovered>,
+        Has<bevy::ui::Pressed>,
+        Option<&'static crate::survival_hud::Panel>,
+        Option<&'static crate::time_controls::MoreAction>,
+    ),
+    Or<(
+        With<crate::survival_hud::Panel>,
+        With<crate::time_controls::MoreAction>,
+    )>,
+>;
+
 #[expect(
     clippy::too_many_arguments,
     reason = "desktop controls, replicated world and independent modal contexts"
@@ -59,6 +74,8 @@ pub fn move_player(
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
     editor: Option<Res<crate::edit_ui::State>>,
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
+    chat: Option<Res<crate::messages_ui::ChatComposer>>,
+    more_chat_hover: MoreChatHover,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
     let focused = window.as_deref().is_none_or(|w| w.focused);
@@ -73,17 +90,24 @@ pub fn move_player(
     game.selected = game
         .selected
         .min(game.inventory.visible.saturating_sub(1) as usize);
-    let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open())
+    let chat_modal = chat.as_deref().is_some_and(crate::messages_ui::ChatComposer::blocks);
+    let stats_modal = chat_modal
+        || stats_dialog.as_ref().is_some_and(|d| d.open())
         || editor.as_ref().is_some_and(|v| v.blocks());
+    let clicking_more_chat = more_chat_hover.iter().any(|(hovered, pressed, panel, action)| {
+        let is_target = matches!(panel, Some(crate::survival_hud::Panel::More))
+            || matches!(action, Some(crate::time_controls::MoreAction::Chat));
+        is_target && (pressed || hovered.is_some_and(bevy::picking::hover::Hovered::get))
+    });
     let sleep_blocked = game
         .sleep
         .as_ref()
         .is_some_and(sc_world::sleep::View::blocked);
-    let wake_input = focused
-        && !system_shortcut
-        && (keys.get_just_pressed().next().is_some()
-            || mouse.get_just_pressed().next().is_some()
+    let key_wake = keys.get_just_pressed().next().is_some();
+    let pointer_wake = !clicking_more_chat
+        && (mouse.get_just_pressed().next().is_some()
             || touches.is_some_and(|touches| touches.iter_just_pressed().next().is_some()));
+    let wake_input = focused && !system_shortcut && (key_wake || pointer_wake);
     if game.playing
         && game.health > 0.
         && wake_input

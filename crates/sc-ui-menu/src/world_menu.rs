@@ -69,6 +69,9 @@ pub struct PlayerForm {
     pub name: String,
     pub female: bool,
     pub skin: String,
+    pub character_key: Option<String>,
+    pub login_open: bool,
+    pub login_key: String,
     pub skin_open: bool,
     pub delete_open: bool,
 }
@@ -90,12 +93,19 @@ impl PlayerForm {
     fn from_character(target: PlayerTarget, actor: &CharacterSummary) -> Self {
         Self::with_profile(target, actor.name.clone(), actor.female, actor.skin.clone())
     }
+    fn with_key(mut self, key: Option<String>) -> Self {
+        self.character_key = key;
+        self
+    }
     fn with_profile(target: PlayerTarget, name: String, female: bool, skin: String) -> Self {
         Self {
             target,
             name,
             female,
             skin,
+            character_key: None,
+            login_open: false,
+            login_key: String::new(),
             skin_open: false,
             delete_open: false,
         }
@@ -112,16 +122,28 @@ impl PlayerForm {
 
 #[derive(Clone)]
 pub enum JoinProfile {
+    /// Direct-connect entry that reads `world-<world_id>.json` after inspecting the server.
+    Auto(String),
     New(String, bool, String),
     Resume(String),
+    ResumeManual(String),
 }
 
 impl JoinProfile {
+    pub(crate) fn is_manual_resume(&self) -> bool {
+        matches!(self, Self::ResumeManual(_))
+    }
+
+    pub(crate) fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto(_))
+    }
+
     pub(crate) fn into_parts(self) -> (String, bool, String, Option<String>) {
         match self {
+            Self::Auto(name) => (name, false, String::new(), None),
             Self::New(name, female, skin) => (name, female, skin, None),
             // Hello requires a valid name even when the token identifies the character.
-            Self::Resume(token) => (
+            Self::Resume(token) | Self::ResumeManual(token) => (
                 sc_core::player_profile::default_name(false).into(),
                 false,
                 String::new(),
@@ -135,7 +157,7 @@ pub enum Request {
     Connect(ServerTarget, JoinProfile),
     Refresh,
     Create,
-    Load(PathBuf, Option<(String, bool, String)>),
+    Load(PathBuf, Option<(String, bool, String, Option<String>)>),
     Leave,
     QuitToHome,
     Properties(PathBuf),
@@ -253,6 +275,10 @@ pub struct Browser {
     server_delete: bool,
     remote_characters: Vec<CharacterSummary>,
     delete_character: Option<PlayerId>,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    pending_copy: Option<(Page, u32)>,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    next_copy_id: u32,
     pub request: Option<Request>,
     pub library: Library,
     pub entries: Vec<Entry>,
@@ -297,6 +323,10 @@ impl Browser {
             server_delete: false,
             remote_characters: Vec::new(),
             delete_character: None,
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            pending_copy: None,
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            next_copy_id: 0,
             request: None,
             library: Library { root },
             entries: Vec::new(),
@@ -356,13 +386,10 @@ impl Browser {
         self.dirty = true;
     }
     pub fn connect(&mut self, address: SocketAddr, name: String) -> Result<(), String> {
-        let target = ServerTarget::Direct(address);
-        let path = target.credentials(&self.library.root);
-        let profile = match sc_server::server_connection::read_token(&path)? {
-            Some(token) => JoinProfile::Resume(token),
-            None => JoinProfile::New(name, false, String::new()),
-        };
-        self.request = Some(Request::Connect(target, profile));
+        self.request = Some(Request::Connect(
+            ServerTarget::Direct(address),
+            JoinProfile::Auto(name),
+        ));
         Ok(())
     }
     pub(crate) fn new_server_player(&mut self, game: &mut Session, target: ServerTarget) {
@@ -523,6 +550,7 @@ impl Browser {
         match field {
             Field::Address => &self.server_address,
             Field::PlayerName => self.player_setup.as_ref().map_or("", |f| &f.name),
+            Field::CharacterKey => self.player_setup.as_ref().map_or("", |f| &f.login_key),
             Field::Password => self.admin_prompt.as_ref().map_or("", |p| &p.password),
             Field::JoinPassword => &self.join_password,
             Field::MaxPlayers => &self.max_players,
@@ -687,6 +715,7 @@ pub enum MenuDialog {
     BalanceWeaponEdit(u16),
     JoinPassword,
     ServerPassword,
+    LoginCharacterKey,
     PlayerDelete,
     SavedCharacterDelete(PlayerId),
     ServerDelete,
@@ -717,6 +746,10 @@ pub enum Action {
     PlayerPlay,
     PlayerApply,
     PlayerDelete,
+    PlayerLoginOpen,
+    PlayerLoginConfirm,
+    CopyOwnerKey,
+    CopyCharacterKey(PlayerId),
     Authenticate,
     ViewServerProperties,
     Play,
@@ -784,6 +817,7 @@ impl Action {
 pub enum Field {
     Address,
     PlayerName,
+    CharacterKey,
     Password,
     JoinPassword,
     MaxPlayers,
@@ -822,6 +856,7 @@ impl Field {
             Self::Seed => "ui-world-seed",
             Self::Address => "ui-server-address",
             Self::PlayerName => "ui-player-name",
+            Self::CharacterKey => "ui-character-key",
             Self::Password => "ui-server-password",
             Self::JoinPassword => "ui-server-join-password",
             Self::MaxPlayers => "ui-option-max-players",
@@ -838,6 +873,7 @@ impl Field {
             Self::Name | Self::Seed => TEXT_LIMIT,
             Self::Address => 64,
             Self::PlayerName => MAX_PLAYER_NAME_LEN,
+            Self::CharacterKey => 96,
             Self::Password | Self::JoinPassword => MAX_PASSWORD_LEN,
             Self::MaxPlayers => TEXT_LIMIT,
             Self::BalanceMelee
@@ -887,6 +923,21 @@ pub fn on_menu_action(
 }
 
 pub fn lifecycle(world: &mut World) {
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    if let Some((page, id)) = world.resource::<Browser>().pending_copy {
+        if world.resource::<Session>().page != page {
+            world.resource_mut::<Browser>().pending_copy = None;
+        } else if let Some(copied) = text_dialog::web_take_copy_result(id) {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.pending_copy = None;
+            browser.error = if copied {
+                "ui-character-key-copied"
+            } else {
+                "ui-character-key-copy-failed"
+            }
+            .into();
+        }
+    }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     let result = web::poll(world);
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
@@ -939,8 +990,12 @@ pub fn lifecycle(world: &mut World) {
                 browser.dirty = true;
             }
             Ok(Job::World(connection)) => {
-                world.resource_mut::<Browser>().player_setup = None;
-                world.resource_mut::<Browser>().connecting = None;
+                {
+                    let mut browser = world.resource_mut::<Browser>();
+                    browser.player_setup = None;
+                    browser.connecting = None;
+                    browser.join_password.clear();
+                }
                 let (client, welcome) = *connection;
                 if let Some(hooks) = world.get_resource::<sc_client::bridge::WorldSessionHooks>().copied() {
                 (hooks.enter)(world, client, welcome);
@@ -964,7 +1019,8 @@ pub fn lifecycle(world: &mut World) {
                     world.resource_mut::<Browser>().request = Some(Request::Refresh);
                     return;
                 };
-                let form = PlayerForm::from_character(PlayerTarget::EditLocal, owner);
+                let form = PlayerForm::from_character(PlayerTarget::EditLocal, owner)
+                    .with_key(draft.token(owner.id).map(ToOwned::to_owned));
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
                     browser.properties = Some(Arc::new(draft));
                     browser.open_player_setup(&mut world.resource_mut::<Session>(), form);
@@ -1014,6 +1070,18 @@ pub fn lifecycle(world: &mut World) {
             }
             Err(error) => {
                 let target = world.resource_mut::<Browser>().connecting.take();
+                let manual_login = world
+                    .resource::<Browser>()
+                    .player_setup
+                    .as_ref()
+                    .is_some_and(|form| form.login_open);
+                if manual_login {
+                    let mut browser = world.resource_mut::<Browser>();
+                    browser.error = error;
+                    browser.dirty = true;
+                    frontend::fade_to(&mut world.resource_mut::<Session>(), Page::PlayerSetup);
+                    return;
+                }
                 if let Some(target) = target
                     && error == "Invalid resume credential"
                 {
@@ -1105,23 +1173,35 @@ pub fn lifecycle(world: &mut World) {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     if let Request::Connect(target, profile) = request {
         let address = target.address();
-        let Some(route) = world
-            .resource::<crate::server_directory::Directory>()
-            .web_route(address)
-        else {
-            let mut browser = world.resource_mut::<Browser>();
-            browser.show_error_dialog("ui-server-not-registered".into());
-            browser.mark_dirty();
-            return;
+        let (route, expected_world) = {
+            let dir = world.resource::<crate::server_directory::Directory>();
+            let Some(route) = dir.web_route(address) else {
+                let mut browser = world.resource_mut::<Browser>();
+                browser.show_error_dialog("ui-server-not-registered".into());
+                browser.mark_dirty();
+                return;
+            };
+            let expected_world = dir
+                .compatible_online(address)
+                .and_then(|s| s.world.as_ref())
+                .map(|w| w.id);
+            (route, expected_world)
         };
         let mut browser = world.resource_mut::<Browser>();
-        browser.player_setup = None;
-        let password = std::mem::take(&mut browser.join_password);
+        if !profile.is_manual_resume() {
+            browser.player_setup = None;
+        }
+        let password = if profile.is_manual_resume() {
+            browser.join_password.clone()
+        } else {
+            std::mem::take(&mut browser.join_password)
+        };
         world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
             online.join(
                 address,
                 route,
                 profile,
+                expected_world,
                 password,
                 &mut world.resource_mut::<Session>(),
             );
@@ -1157,32 +1237,44 @@ fn run_desktop(world: &mut World, request: Request) {
         let credential = target.credentials(&world.resource::<Browser>().library.root);
         let join_password = {
             let mut browser = world.resource_mut::<Browser>();
-            let value = std::mem::take(&mut browser.join_password);
+            let value = if profile.is_manual_resume() {
+                browser.join_password.clone()
+            } else {
+                std::mem::take(&mut browser.join_password)
+            };
             (!value.is_empty()).then_some(value)
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         world.resource_mut::<Browser>().connecting = Some(target);
+        let expected_world = world
+            .get_resource::<crate::server_directory::Directory>()
+            .and_then(|dir| match target {
+                ServerTarget::Direct(addr) => {
+                    dir.compatible_online(addr)?.world.as_ref().map(|w| w.id)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                ServerTarget::Lan(_, id) => Some(id),
+            });
         let thread = std::thread::Builder::new()
             .name("Join server".into())
             .spawn(move || {
+                let manual = profile.is_manual_resume();
+                let auto_resume = profile.is_auto();
                 let (name, female, skin, token) = profile.into_parts();
                 let result = Client::remote_with_join_password(
                     target.address(),
                     (name, female, skin),
                     &credential,
-                    token.clone(),
+                    token,
+                    auto_resume,
+                    manual,
+                    expected_world,
                     join_password,
                     Some(&worker_cancel),
                 )
                 .map(|c| Job::World(Box::new(c)));
-                if let Err(error) = &result
-                    && error == "Invalid resume credential"
-                    && let Some(rejected) = token
-                {
-                    sc_server::server_connection::clear_token_if_matches(&credential, &rejected);
-                }
                 let _ = tx.send(result);
             });
         let label = "ui-server-connecting";
@@ -1308,7 +1400,11 @@ fn run_desktop(world: &mut World, request: Request) {
                     (core.join_policy().access() != JoinAccess::NotAllowed)
                         .then(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
                 });
-                Client::local_locked_with_profile(core, bind, lease, profile)
+                let (profile, resume_override) = match profile {
+                    Some((name, female, skin, resume)) => (Some((name, female, skin)), resume),
+                    None => (None, None),
+                };
+                Client::local_locked_with_profile(core, bind, lease, profile, resume_override)
                     .map(|connection| Job::World(Box::new(connection)))
             })();
             let _ = tx.send(result);
@@ -1993,6 +2089,12 @@ fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
     } else if browser
         .player_setup
         .as_ref()
+        .is_some_and(|form| form.login_open)
+    {
+        Some(MenuDialog::LoginCharacterKey)
+    } else if browser
+        .player_setup
+        .as_ref()
         .is_some_and(|form| form.delete_open)
     {
         Some(MenuDialog::PlayerDelete)
@@ -2095,6 +2197,14 @@ fn message_dialog(
                 ("ui-server-cancel", Action::Back),
             ],
         ),
+        MenuDialog::LoginCharacterKey => (
+            "ui-player-login",
+            locale.text("ui-player-login-prompt"),
+            &[
+                ("ui-player-login-confirm", Action::PlayerLoginConfirm),
+                ("ui-server-cancel", Action::Back),
+            ],
+        ),
         MenuDialog::PlayerDelete => (
             "ui-player-delete",
             locale.text("ui-player-delete-confirm"),
@@ -2182,11 +2292,16 @@ fn message_dialog(
                         text_field(p, Field::Password, &prompt.password, px(320.), true);
                     }
                 }
+                MenuDialog::LoginCharacterKey => {
+                    if let Some(form) = &browser.player_setup {
+                        text_field(p, Field::CharacterKey, &form.login_key, px(460.), true);
+                    }
+                }
                 _ => {}
             }
             if matches!(
                 kind,
-                MenuDialog::JoinPassword | MenuDialog::ServerPassword
+                MenuDialog::JoinPassword | MenuDialog::ServerPassword | MenuDialog::LoginCharacterKey
             ) {
                 p.spawn((
                     ErrorLabel,
@@ -2385,7 +2500,8 @@ pub fn draw(
                 } else if game.page == Page::BalanceWeapons {
                     balance_ui::draw(p, &browser, &locale, scroll);
                 } else if game.page == Page::CharacterManagement {
-                    characters::draw(p, browser.characters(), &locale, &assets, scroll);
+                    let local_tokens = browser.properties.as_ref().map(|d| &d.character_tokens);
+                    characters::draw(p, browser.characters(), local_tokens, &locale, &assets, scroll);
                 } else if game.page == Page::PlayerSetup {
                     player_setup::draw(
                         p,
@@ -2534,6 +2650,7 @@ fn activate(
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
+    mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
 ) {
     if frontend::transitioning(&game) || !active_panels.contains(event.entity) {
         return;
@@ -2566,6 +2683,10 @@ fn activate(
         .player_setup
         .as_ref()
         .is_some_and(|form| form.delete_open);
+    let player_login_open = browser
+        .player_setup
+        .as_ref()
+        .is_some_and(|form| form.login_open);
     if if !browser.error_dialogs.is_empty() {
         !matches!(action, Action::CloseDialog | Action::Back)
     } else {
@@ -2579,6 +2700,7 @@ fn activate(
                 | (Selector::JoinAccess, Action::ChooseJoinAccess(_))
         ))
         || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
+        || (player_login_open && !matches!(action, Action::PlayerLoginConfirm | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
         || (browser.admin_prompt.is_some()
             && !matches!(
@@ -2720,8 +2842,11 @@ fn activate(
             if let Some((target, world, actor)) =
                 directory.as_ref().and_then(|dir| dir.selected_character())
             {
-                let form =
-                    PlayerForm::from_character(PlayerTarget::EditServer(target, world), actor);
+                let key = directory
+                    .as_ref()
+                    .and_then(|dir| dir.token(&browser.library.root, target).ok().flatten());
+                let form = PlayerForm::from_character(PlayerTarget::EditServer(target, world), actor)
+                    .with_key(key);
                 browser.open_player_setup(&mut game, form);
             }
         }
@@ -2792,8 +2917,10 @@ fn activate(
                     let name = trimmed.to_string();
                     match form.target {
                         PlayerTarget::EnterLocal(path) => {
-                            browser.request =
-                                Some(Request::Load(path, Some((name, form.female, form.skin))));
+                            browser.request = Some(Request::Load(
+                                path,
+                                Some((name, form.female, form.skin, None)),
+                            ));
                         }
                         PlayerTarget::EnterServer(target) => {
                             browser.request = Some(Request::Connect(
@@ -2804,6 +2931,62 @@ fn activate(
                         PlayerTarget::EditLocal | PlayerTarget::EditServer(..) => {}
                     }
                 }
+            }
+        }
+        Action::PlayerLoginOpen if game.page == Page::PlayerSetup => {
+            if let Some(form) = browser.player_setup.as_mut()
+                && !form.is_edit()
+            {
+                form.login_open = true;
+                browser.error.clear();
+            }
+        }
+        Action::PlayerLoginConfirm if game.page == Page::PlayerSetup => {
+            if let Some(form) = browser.player_setup.clone()
+                && form.login_open
+            {
+                let Some(key) = sc_world::server_management::normalize_token(&form.login_key) else {
+                    browser.error = "ui-character-key-invalid".into();
+                    return;
+                };
+                browser.error.clear();
+                match form.target {
+                    PlayerTarget::EnterLocal(path) => {
+                        browser.request = Some(Request::Load(
+                            path,
+                            Some((
+                                sc_core::player_profile::default_name(false).into(),
+                                false,
+                                String::new(),
+                                Some(key),
+                            )),
+                        ));
+                    }
+                    PlayerTarget::EnterServer(target) => {
+                        browser.request =
+                            Some(Request::Connect(target, JoinProfile::ResumeManual(key)));
+                    }
+                    PlayerTarget::EditLocal | PlayerTarget::EditServer(..) => {}
+                }
+            }
+        }
+        Action::CopyOwnerKey if game.page == Page::PlayerSetup => {
+            if let Some(key) = browser
+                .player_setup
+                .as_ref()
+                .and_then(|f| f.character_key.clone())
+            {
+                copy_key(&mut browser, game.page, clipboard.as_deref_mut(), &key);
+            }
+        }
+        Action::CopyCharacterKey(id) if game.page == Page::CharacterManagement => {
+            if let Some(key) = browser
+                .properties
+                .as_ref()
+                .and_then(|d| d.token(id))
+                .map(ToOwned::to_owned)
+            {
+                copy_key(&mut browser, game.page, clipboard.as_deref_mut(), &key);
             }
         }
         Action::PlayerApply if game.page == Page::PlayerSetup => {
@@ -3258,10 +3441,12 @@ fn back(browser: &mut Browser, game: &mut Session) {
         browser.error.clear();
     } else if game.page == Page::PlayerSetup {
         if let Some(form) = browser.player_setup.as_mut()
-            && (form.skin_open || form.delete_open)
+            && (form.skin_open || form.delete_open || form.login_open)
         {
             form.skin_open = false;
             form.delete_open = false;
+            form.login_open = false;
+            browser.error.clear();
             return;
         }
         let target = browser.player_setup.as_ref().map(|form| form.target.clone());
@@ -3361,6 +3546,12 @@ impl FieldEditor<'_, '_> {
                 };
                 &mut form.name
             }
+            Field::CharacterKey => {
+                let Some(form) = &mut browser.player_setup else {
+                    return;
+                };
+                &mut form.login_key
+            }
             Field::JoinPassword => {
                 browser.options_description = Some(JOIN_DESCRIPTION);
                 &mut browser.join_password
@@ -3406,11 +3597,64 @@ impl FieldEditor<'_, '_> {
             (field, browser.error.as_str()),
             (Field::Password, "ui-server-password-length" | "ui-server-password-invalid")
                 | (Field::JoinPassword, "ui-server-join-password-length" | "ui-server-join-password-required" | "ui-server-join-password-invalid")
+                | (Field::CharacterKey, "ui-character-key-invalid" | "ui-server-credential-error" | "ui-server-already-connected")
                 | (Field::MaxPlayers, "ui-server-max-players-invalid")
                 | (Field::PlayerName, "ui-server-invalid-player" | "ui-server-name-taken")
                 | (Field::Address, "ui-server-invalid-address")
         ) {
             browser.error.clear();
+        }
+    }
+}
+
+fn copy_key(
+    browser: &mut Browser,
+    page: Page,
+    clipboard: Option<&mut bevy::clipboard::Clipboard>,
+    key: &str,
+) {
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    {
+        let _ = clipboard;
+        browser.next_copy_id = browser.next_copy_id.wrapping_add(1);
+        let id = browser.next_copy_id;
+        browser.pending_copy = Some((page, id));
+        text_dialog::web_copy_text(id, key);
+        browser.error.clear();
+        return;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (clipboard, page);
+        browser.error = if text_dialog::copy_text(key) {
+            "ui-character-key-copied"
+        } else {
+            "ui-character-key-copy-failed"
+        }
+        .into();
+        return;
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        all(target_arch = "wasm32", feature = "web-preview")
+    )))]
+    {
+        let _ = page;
+        browser.error = match clipboard.map(|c| c.set_text(key)) {
+            Some(Ok(())) => "ui-character-key-copied",
+            _ => "ui-character-key-copy-failed",
+        }
+        .into();
+    }
+}
+
+/// Prevent masked password fields from leaking their text to the system clipboard.
+pub fn block_password_copy(mut inputs: Query<(&Field, &mut EditableText)>) {
+    for (field, mut text) in &mut inputs {
+        if field.is_password() {
+            text.pending_edits
+                .retain(|edit| !matches!(edit, bevy::text::TextEdit::Copy | bevy::text::TextEdit::Cut));
         }
     }
 }
@@ -3523,7 +3767,11 @@ pub fn refresh(
         let enabled = match action {
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Action::Directory => !browser.busy(),
-            Action::PlayerPlay | Action::PlayerApply | Action::PlayerDelete => {
+            Action::PlayerPlay
+            | Action::PlayerApply
+            | Action::PlayerDelete
+            | Action::PlayerLoginOpen
+            | Action::PlayerLoginConfirm => {
                 !browser.busy()
                     && directory.as_ref().is_none_or(|directory| !directory.busy())
             }
@@ -3772,6 +4020,7 @@ mod loading_tests {
             .unwrap()
             .name = "  UI Player  ".into();
         action(&mut app, Action::PlayerPlay);
+        // Local worlds enter with optional resume token; keep legacy assertions aligned.
         assert!(matches!(
             app.world().resource::<Browser>().request,
             Some(Request::Connect(_, JoinProfile::New(ref name, true, ref skin)))

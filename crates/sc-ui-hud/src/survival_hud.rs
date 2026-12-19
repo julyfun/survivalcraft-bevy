@@ -350,7 +350,8 @@ pub fn activate(
     let Ok(&panel) = buttons.get(event.entity) else {
         return;
     };
-    if !available(&game)
+    if (!available(&game) && !matches!(panel, Panel::More))
+        || (matches!(panel, Panel::More) && !crate::time_controls::more_visible(&game))
         || editor.as_deref().is_some_and(crate::edit_ui::State::blocks)
         || stats.is_some_and(|s| s.open())
         || category.is_some_and(|d| d.open)
@@ -360,7 +361,7 @@ pub fn activate(
     match panel {
         Panel::More => {
             if let Some(mut more) = more
-                && crate::time_controls::creative_visible(&game)
+                && crate::time_controls::more_visible(&game)
             {
                 more.open = !more.open;
             }
@@ -455,7 +456,7 @@ pub fn update(
                 .set_if_neq(Val::Px(top));
         }
         let show = match panel {
-            Panel::More => crate::time_controls::creative_visible(&game),
+            Panel::More => crate::time_controls::more_visible(&game),
             Panel::Flight => show_hud && creative,
             _ => show_hud,
         };

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 71;
+pub const VERSION: u32 = 72;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -14,6 +14,12 @@ pub type PlayerId = u64;
 /// Complete replacement of transient state, keyed by registered option id.
 pub type ExtensionSnapshot = std::collections::BTreeMap<String, serde_json::Value>;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ChatScope {
+    Global,
+    Whisper { to: PlayerId, to_name: String },
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -140,6 +146,11 @@ pub enum Intent {
     Choke,
     WakeUp,
     Respawn,
+    Chat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        text: String,
+    },
 }
 impl Intent {
     pub fn is_creative_command(&self) -> bool {
@@ -182,7 +193,6 @@ pub enum WorldDropSource {
 pub enum ClientMessage {
     InspectServer {
         version: u32,
-        token: Option<String>,
     },
     ManageServer {
         ciphertext: Vec<u8>,
@@ -465,6 +475,7 @@ pub enum ServerMessage {
         tick: u64,
     },
     Welcome {
+        world_id: [u8; 16],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view_radius_limit: Option<i32>,
         #[serde(default)]
@@ -607,6 +618,12 @@ pub enum ServerMessage {
     OpenChest([i32; 3]),
     Effect(String),
     Notification(String),
+    Chat {
+        sender: PlayerId,
+        sender_name: String,
+        scope: ChatScope,
+        text: String,
+    },
     PhysiologyNotice(crate::sickness::Notice),
     WeaponNotice(crate::weapon_aim::Notice),
     CreatureNotice(crate::eggs::Notice),

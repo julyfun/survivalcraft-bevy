@@ -648,6 +648,26 @@
             if (window.gameCredentials(server) === rejected) localStorage.removeItem(keyFor(server));
         } catch { /* Storage may be unavailable. */ }
     };
+    let copySerial = 0;
+    let copyResult = undefined;
+    window.copyGameText = (id, text) => {
+        copySerial = id;
+        copyResult = undefined;
+        if (!navigator.clipboard?.writeText) {
+            copyResult = {id, ok: false};
+            return;
+        }
+        navigator.clipboard.writeText(text).then(
+            () => { if (id === copySerial) copyResult = {id, ok: true}; },
+            () => { if (id === copySerial) copyResult = {id, ok: false}; },
+        );
+    };
+    window.takeGameCopyResult = (id) => {
+        if (!copyResult || copyResult.id !== id) return undefined;
+        const ok = copyResult.ok;
+        copyResult = undefined;
+        return ok;
+    };
     window.trustGameServerKey = (server, publicKey) => {
         try {
             migrateLegacyServer(server);

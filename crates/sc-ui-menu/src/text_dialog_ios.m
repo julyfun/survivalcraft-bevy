@@ -138,3 +138,10 @@ void sc_text_dismiss(void) {
         [active cancel];
     });
 }
+
+void sc_copy_text(const char *text) {
+    NSString *value = text ? @(text) : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPasteboard.generalPasteboard.string = value;
+    });
+}

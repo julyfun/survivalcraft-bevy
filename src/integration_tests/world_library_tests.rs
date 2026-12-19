@@ -478,9 +478,10 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let (mut owner, _) = Client::local_locked(core, Some(address), lease).unwrap();
 
     let guest_dir = tempfile::tempdir().unwrap();
-    let creds = server_connection::world_credentials(guest_dir.path(), world_id);
+    let creds = server_connection::server_credentials(guest_dir.path(), address);
+    let world_creds = server_connection::world_credentials(guest_dir.path(), world_id);
 
-    let status = server_connection::inspect(address, None).unwrap();
+    let status = server_connection::inspect(address).unwrap();
     let info = status.compatible().unwrap().world.as_ref().unwrap();
     assert!(!info.managed);
     let entry = &library.list().unwrap()[0];
@@ -528,6 +529,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         None,
+        false,
+        false,
+        Some(world_id),
         None,
         None,
     )
@@ -541,6 +545,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         None,
+        false,
+        false,
+        Some(world_id),
         Some("wrong99".into()),
         None,
     )
@@ -555,6 +562,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         None,
+        false,
+        false,
+        Some(world_id),
         Some("secret1".into()),
         None,
     )
@@ -564,10 +574,11 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         server_connection::read_join_password(&creds).as_deref(),
         Some("secret1")
     );
+    assert!(server_connection::read_token(&creds).unwrap().is_none());
     guest.shutdown().unwrap();
 
     // Rejoin without passing password -> uses cached join password and resumes character.
-    let token = server_connection::read_token(&creds).unwrap();
+    let token = server_connection::read_token(&world_creds).unwrap();
     let profile = server_connection::manage(
         address,
         &creds,
@@ -586,6 +597,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         token.clone(),
+        false,
+        false,
+        Some(world_id),
         None,
         None,
     )
@@ -611,6 +625,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         token.clone(),
+        false,
+        false,
+        Some(world_id),
         None,
         None,
     )
@@ -626,6 +643,9 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         token,
+        false,
+        false,
+        Some(world_id),
         Some("secret2".into()),
         None,
     )

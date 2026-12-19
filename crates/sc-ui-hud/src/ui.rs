@@ -237,8 +237,9 @@ pub fn activate(
     mut game: ResMut<Session>,
     client: Res<sc_client::client::Client>,
     editor: Option<Res<crate::edit_ui::State>>,
+    chat: Option<Res<sc_client::bridge::ChatInputState>>,
 ) {
-    if editor.as_ref().is_some_and(|v| v.blocks()) {
+    if editor.as_ref().is_some_and(|v| v.blocks()) || chat.as_ref().is_some_and(|c| c.blocks()) {
         return;
     }
     if game.playing || frontend::transitioning(&game) {

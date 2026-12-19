@@ -103,6 +103,14 @@ pub fn clear(world: &mut World) {
     reset::<sc_render::hit_value_view::Presentation>(world);
     reset::<sc_render::health_view::DeathCamera>(world);
     reset::<sc_ui_hud::messages_ui::Queue>(world);
+    reset::<sc_client::bridge::ChatInputState>(world);
+    let text_hooks = world.get_resource::<sc_client::bridge::PlatformTextHooks>().copied();
+    if let Some(mut composer) = world.get_resource_mut::<sc_ui_hud::messages_ui::ChatComposer>() {
+        composer.reset(text_hooks.as_ref());
+    }
+    if let Some(mut chat_log) = world.get_resource_mut::<sc_client::chat::ChatLog>() {
+        chat_log.clear_session();
+    }
     reset::<sc_ui_hud::water_view_ui::Presentation>(world);
     reset::<sc_ui_hud::liquid_fog_ui::Presentation>(world);
     reset::<sc_ui_hud::inventory_ui::Gesture>(world);
@@ -156,6 +164,9 @@ pub fn enter(world: &mut World, client: sc_client::client::Client, welcome: Welc
     }
     world.insert_resource(replica);
     world.insert_resource(game);
+    if let Some(mut chat_log) = world.get_resource_mut::<sc_client::chat::ChatLog>() {
+        chat_log.bind(client.world_id, &client.chat_token);
+    }
     world.insert_resource(client);
 }
 

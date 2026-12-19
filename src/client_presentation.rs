@@ -177,6 +177,14 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
             .before(client::receive)
             .before(input),
     )
+    .add_systems(
+        PostUpdate,
+        (
+            world_menu::block_password_copy.before(bevy::text::apply_text_edits),
+            messages_ui::apply_submit.after(bevy::text::apply_text_edits),
+        ),
+    )
+    .add_systems(Last, messages_ui::clear_frame_flags)
     .add_systems(Update, world_menu::loading_progress.after(world_menu::draw))
     .add_systems(Update, inventory_ui::menu_icons.after(world_menu::draw));
     let catalog = app.world().resource::<catalog::Catalog>();
@@ -287,6 +295,8 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
         .init_resource::<weather_view::Presentation>()
         .init_resource::<weather_splash_view::Presentation>()
         .init_resource::<messages_ui::Queue>()
+        .init_resource::<messages_ui::ChatComposer>()
+        .init_resource::<bridge::ChatInputState>()
         .init_resource::<water_view_ui::Presentation>()
         .init_resource::<liquid_fog_ui::Presentation>()
         .init_resource::<air_fog_view::Presentation>()
@@ -455,6 +465,19 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 .run_if(world_active),
         )
         .add_systems(Update, ui::navigation.before(input))
+        .add_systems(
+            Update,
+            messages_ui::input
+                .after(client::receive)
+                .before(ui::navigation)
+                .before(input)
+                .before(player_input::move_player)
+                .before(time_controls::keyboard)
+                .before(bridge::InputSet)
+                .before(bridge::CursorSet)
+                .before(client::send_input)
+                .run_if(world_active),
+        )
         .init_resource::<time_controls::MoreMenu>()
         .add_systems(
             Update,

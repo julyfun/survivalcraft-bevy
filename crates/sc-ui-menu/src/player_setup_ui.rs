@@ -74,6 +74,22 @@ pub(super) fn draw(
                 ));
                 ellipsis_button(p, Action::PlayerSkinOpen);
             });
+            // Character Key row (only for existing characters, read locally)
+            if is_edit
+                && let Some(key) = &form.character_key
+            {
+                row(p, "ui-character-key", |p| {
+                    p.spawn((
+                        text(&sc_world::server_management::mask_token(key), 20.),
+                        Node {
+                            flex_grow: 1.,
+                            min_width: Val::Px(0.),
+                            ..default()
+                        },
+                    ));
+                    button(p, "ui-character-key-copy", 110., Action::CopyOwnerKey);
+                });
+            }
             // Class description
             let desc_key = if form.female {
                 "ui-player-female-description"
@@ -116,10 +132,11 @@ pub(super) fn draw(
             p.spawn((
                 Button,
                 Action::PlayerPlay,
-                frontend::button(310., 48., frontend::ButtonStyle::Green),
+                frontend::button(240., 48., frontend::ButtonStyle::Green),
             ))
             .with_children(|p| frontend::label(p, "ui-player-play", 24.))
             .observe(activate);
+            button(p, "ui-player-login", 220., Action::PlayerLoginOpen);
         }
     });
     let _ = (assets, matches!(form.target, PlayerTarget::EnterLocal(_)));

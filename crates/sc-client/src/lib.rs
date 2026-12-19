@@ -6,6 +6,7 @@ pub mod asset_pack;
 pub mod bridge;
 pub mod camera_motion;
 pub mod capture_output;
+pub mod chat;
 pub mod client;
 pub mod keybindings;
 pub mod network_timing;

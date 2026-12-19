@@ -416,7 +416,12 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(pack) = presentation_pack {
         asset_pack::install(&mut app, assets.clone(), pack)?;
     }
+    let mut initial_chat = sc_client::chat::ChatLog::with_storage(config_root.join("chat"));
+    if connection.connected {
+        initial_chat.bind(connection.world_id, &connection.chat_token);
+    }
     app.insert_resource(world_ready::Diagnostics(false))
+        .insert_resource(initial_chat)
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(CaptureWindow(false))
@@ -655,9 +660,10 @@ fn input(
     mut game: ResMut<Session>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     editor: Res<edit_ui::State>,
+    chat: Res<sc_client::bridge::ChatInputState>,
 ) {
     let escape = keys.just_pressed(KeyCode::Escape);
-    if editor.blocks() {
+    if editor.blocks() || chat.blocks() {
         return;
     }
     if game.page == Page::Stats {
@@ -714,8 +720,10 @@ const GAMEPLAY_GRAB: CursorGrabMode = if cfg!(target_arch = "wasm32") {
 };
 
 #[cfg(feature = "client")]
+#[allow(clippy::too_many_arguments)]
 fn cursor(
     editor: Res<edit_ui::State>,
+    chat: Res<sc_client::bridge::ChatInputState>,
     mut game: ResMut<Session>,
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))] mut window: Single<
         (&mut Window, &mut CursorOptions),
@@ -734,6 +742,7 @@ fn cursor(
         && focused
         && !capture.0
         && !editor.open()
+        && !chat.open
         && options.controls == client_options::Controls::Mouse
         && !survival_hud::pointer_requested(&game, &keys)
         && !gesture.mouse_active();

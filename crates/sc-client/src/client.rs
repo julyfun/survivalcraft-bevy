@@ -32,6 +32,9 @@ const MAX_DEFERRED_TERRAIN: usize = 2048;
 #[derive(Default)]
 struct HandshakeOptions<'a> {
     token: Option<String>,
+    auto_resume: bool,
+    manual_resume: bool,
+    expected_world: Option<[u8; 16]>,
     credentials: Option<&'a Path>,
     join_password: Option<String>,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
@@ -46,6 +49,8 @@ struct RemoteConnection {
 }
 
 type ReconnectResult = Result<(Client, Welcome), String>;
+#[cfg(not(target_arch = "wasm32"))]
+type JoinInspection = (Option<Vec<u8>>, Option<String>, Option<[u8; 16]>);
 
 struct Reconnect {
     resume_playing: bool,
@@ -68,6 +73,8 @@ pub struct Client {
     reconnect: Option<Reconnect>,
     send_error: Option<String>,
     pub id: PlayerId,
+    pub world_id: [u8; 16],
+    pub chat_token: String,
     pub sequence: u64,
     pub snapshot_acknowledged: u64,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -115,6 +122,7 @@ pub struct Client {
     reset_view: bool,
 }
 pub struct Welcome {
+    pub world_id: [u8; 16],
     pub stats: Option<sc_world::vital_stats::View>,
     pub rules: sc_world::world_rules::Rules,
     pub lightning: Option<sc_world::lightning::View>,
@@ -132,6 +140,7 @@ impl Welcome {
     /// Presentation defaults for the disconnected menu; never sent on the wire.
     pub fn menu() -> Self {
         Self {
+            world_id: [0; 16],
             stats: None,
             rules: Default::default(),
             lightning: None,
@@ -229,6 +238,8 @@ impl Client {
             reconnect: None,
             send_error: None,
             id: 0,
+            world_id: [0; 16],
+            chat_token: String::new(),
             sequence: 0,
             snapshot_acknowledged: 0,
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -281,13 +292,14 @@ impl Client {
         bind: Option<std::net::SocketAddr>,
         lease: sc_server::server::WorldLock,
     ) -> Result<(Self, Welcome), String> {
-        Self::local_locked_with_profile(core, bind, lease, None)
+        Self::local_locked_with_profile(core, bind, lease, None, None)
     }
     pub fn local_locked_with_profile(
         core: Core,
         bind: Option<std::net::SocketAddr>,
         lease: sc_server::server::WorldLock,
         profile: Option<(String, bool, String)>,
+        resume_override: Option<String>,
     ) -> Result<(Self, Welcome), String> {
         let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
         let profile = profile.unwrap_or_else(|| {
@@ -302,7 +314,7 @@ impl Client {
             Some(host),
             profile,
             HandshakeOptions {
-                token: resume,
+                token: resume_override.or(resume),
                 ..Default::default()
             },
         )
@@ -407,17 +419,24 @@ impl Client {
             address,
             (name, false, String::new()),
             credentials,
-            sc_server::server_connection::read_token(credentials)?,
+            None,
+            true,
+            false,
+            None,
             None,
             cancel,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn remote_with_join_password(
         address: std::net::SocketAddr,
         profile: (String, bool, String),
         credentials: &Path,
         token: Option<String>,
+        auto_resume: bool,
+        manual_resume: bool,
+        expected_world: Option<[u8; 16]>,
         join_password: Option<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Welcome), String> {
@@ -427,6 +446,9 @@ impl Client {
             profile,
             HandshakeOptions {
                 token,
+                auto_resume,
+                manual_resume,
+                expected_world,
                 credentials: Some(credentials),
                 join_password,
                 cancel,
@@ -441,6 +463,9 @@ impl Client {
     ) -> Result<(Self, Welcome), String> {
         let HandshakeOptions {
             token,
+            auto_resume,
+            manual_resume,
+            expected_world,
             credentials,
             join_password,
             cancel,
@@ -449,18 +474,47 @@ impl Client {
             return Err("Connection canceled".into());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let (sealed_join_password, used_join_password) = if host.is_none()
+        let (sealed_join_password, used_join_password, discovered_world) = if host.is_none()
             && let Some(cred_path) = credentials
         {
             Self::inspect_for_join(&mut io, cred_path, join_password, cancel)?
         } else {
+            (None, None, None)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if host.is_none()
+            && credentials.is_some()
+            && let Some(expected) = expected_world
+            && discovered_world != Some(expected)
+        {
+            return Err("Server returned a different world".into());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let (sealed_join_password, discovered_world): (Option<Vec<u8>>, Option<[u8; 16]>) = {
+            let _ = join_password;
             (None, None)
         };
-        #[cfg(target_arch = "wasm32")]
-        let sealed_join_password = {
-            let _ = join_password;
-            None
+        let token = if auto_resume && token.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if let Some((id, dir)) = discovered_world.zip(credentials.and_then(Path::parent)) {
+                    sc_server::server_connection::read_token(
+                        &sc_server::server_connection::world_credentials(dir, id),
+                    )?
+                } else {
+                    None
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
+        } else {
+            token
         };
+        let _ = (discovered_world, manual_resume);
+        #[cfg(not(target_arch = "wasm32"))]
+        let sent_token = token.clone();
         io.send(&ClientMessage::Hello {
             capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
@@ -481,16 +535,28 @@ impl Client {
                 last_reply = Instant::now();
                 match m {
                     ServerMessage::Welcome {
-                        version, ref token, ..
+                        version,
+                        world_id,
+                        ref token,
+                        ..
                     } => {
                         if version != VERSION {
                             return Err("Protocol version mismatch".into());
                         }
+                        if let Some(expected) = expected_world
+                            && world_id != expected
+                        {
+                            return Err("Server returned a different world".into());
+                        }
                         if let Some(path) = credentials {
                             if let Some(dir) = path.parent() {
                                 fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                                let world_path =
+                                    sc_server::server_connection::world_credentials(dir, world_id);
+                                sc_core::save::write_atomic(&world_path, token)?;
+                            } else {
+                                sc_core::save::write_atomic(path, token)?;
                             }
-                            sc_core::save::write_atomic(path, token)?;
                             #[cfg(not(target_arch = "wasm32"))]
                             if let Some(password) = used_join_password.as_deref() {
                                 let _ = sc_server::server_connection::write_join_password(
@@ -515,6 +581,16 @@ impl Client {
                             && let Some(path) = credentials
                         {
                             sc_server::server_connection::clear_join_password(path);
+                        } else if e == "Invalid resume credential"
+                            && !manual_resume
+                            && let Some(rejected) = sent_token.as_deref()
+                            && let Some(id) = discovered_world
+                            && let Some(dir) = credentials.and_then(Path::parent)
+                        {
+                            sc_server::server_connection::clear_token_if_matches(
+                                &sc_server::server_connection::world_credentials(dir, id),
+                                rejected,
+                            );
                         }
                         return Err(e);
                     }
@@ -532,12 +608,9 @@ impl Client {
         credentials: &Path,
         join_password: Option<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<(Option<Vec<u8>>, Option<String>), String> {
+    ) -> Result<JoinInspection, String> {
         use sc_server::server_management::{JoinAccess, seal_join_password};
-        io.send(&ClientMessage::InspectServer {
-            version: VERSION,
-            token: None,
-        })?;
+        io.send(&ClientMessage::InspectServer { version: VERSION })?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
             if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
@@ -566,22 +639,22 @@ impl Client {
                                     })
                                     .ok_or("ui-server-join-password-required")?;
                                 let sealed = seal_join_password(challenge, &password)?;
-                                return Ok((Some(sealed), Some(password)));
+                                return Ok((Some(sealed), Some(password), Some(world.id)));
                             }
-                            return Ok((None, None));
+                            return Ok((None, None, Some(world.id)));
                         }
                         if credentials.with_extension("public-key").exists() {
                             return Err("ui-server-key-changed".into());
                         }
                         let Some(world) = status.world else {
-                            return Ok((None, None));
+                            return Ok((None, None, None));
                         };
                         return match world.rules.join_access {
                             JoinAccess::NotAllowed => Err("ui-server-join-not-allowed".into()),
                             JoinAccess::PasswordRequired => {
                                 Err("ui-server-join-password-required".into())
                             }
-                            JoinAccess::Allowed => Ok((None, None)),
+                            JoinAccess::Allowed => Ok((None, None, Some(world.id))),
                         };
                     }
                     _ => {}
@@ -599,6 +672,7 @@ impl Client {
         incoming: Vec<ServerMessage>,
     ) -> Result<(Self, Welcome, String), String> {
         let ServerMessage::Welcome {
+            world_id,
             view_radius_limit,
             view_directed_flight,
             stats,
@@ -645,6 +719,8 @@ impl Client {
         client.snapshot_acknowledged = you.acknowledged;
         client.tick = tick;
         client.id = player;
+        client.world_id = world_id;
+        client.chat_token.clone_from(&token);
         client.can_mount = you.can_mount;
         client.riding = you.riding;
         client.aim = you.aim.clone();
@@ -657,6 +733,7 @@ impl Client {
         Ok((
             client,
             Welcome {
+                world_id,
                 stats,
                 rules,
                 lightning,
@@ -755,12 +832,17 @@ impl Client {
             reconnect.reply = None;
             reconnect.try_at = Instant::now() + Duration::from_secs(1);
             return match result {
-                Ok((client, welcome)) if client.id == self.id => Some(Ok((client, welcome))),
+                Ok((client, welcome))
+                    if client.id == self.id && client.world_id == self.world_id =>
+                {
+                    Some(Ok((client, welcome)))
+                }
                 Ok(_) => Some(Err("Server returned a different player on reconnect".into())),
                 Err(reason)
                     if matches!(
                         reason.as_str(),
                         "Invalid resume credential"
+                            | "Server returned a different world"
                             | sc_world::extensions::INCOMPATIBLE
                             | "Protocol version mismatch"
                             | "This server needs world creation; use Play > Join Server"
@@ -775,6 +857,7 @@ impl Client {
             return None;
         }
         let remote = self.remote.clone()?;
+        let expected_world = self.world_id;
         let (send, receive) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("server-reconnect".into())
@@ -786,6 +869,7 @@ impl Client {
                         (remote.name, false, String::new()),
                         HandshakeOptions {
                             token: Some(remote.token),
+                            expected_world: Some(expected_world),
                             credentials: remote.credentials.as_deref(),
                             ..Default::default()
                         },
@@ -800,16 +884,22 @@ impl Client {
         None
     }
     pub fn queue(&mut self, intent: Intent) {
+        let _ = self.try_queue(intent);
+    }
+    pub fn try_queue(&mut self, intent: Intent) -> bool {
         if intent.is_creative_command()
             && self.pending.iter().any(|queued| match (&intent, queued) {
                 (Intent::ExtensionCommand(a), Intent::ExtensionCommand(b)) => a == b,
                 _ => std::mem::discriminant(&intent) == std::mem::discriminant(queued),
             })
         {
-            return;
+            return true;
         }
         if self.connected && self.pending.len() < 64 {
             self.pending.push_back(intent);
+            true
+        } else {
+            false
         }
     }
     pub fn pending_intents(&self) -> &VecDeque<Intent> {
@@ -1161,6 +1251,7 @@ pub fn receive(
     locale: Res<sc_i18n::i18n::I18n>,
     mut dirty_landscape: Option<ResMut<crate::bridge::DirtyLandscape>>,
     mut pending_reenter: Option<ResMut<crate::bridge::PendingReenter>>,
+    mut chat_log: Option<ResMut<crate::chat::ChatLog>>,
 ) {
     if !client.connected {
         if let Some(result) = client.poll_reconnect() {
@@ -1679,7 +1770,9 @@ pub fn receive(
                 if client.move_sounds.remove(&sequence) && accepted && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
                 }
-                if client.reported_actions.remove(&sequence) && !accepted {
+                if (client.reported_actions.remove(&sequence) || (!accepted && reason.starts_with("chat:")))
+                    && !accepted
+                {
                     let text = crate::bridge::edit_rejection(&reason, &locale)
                         .unwrap_or_else(|| locale.text("ui-operation-failed"));
                     notices.queue.display(notices.time.elapsed_secs_f64(), text.clone(), true);
@@ -1716,6 +1809,30 @@ pub fn receive(
                     .queue
                     .display(notices.time.elapsed_secs_f64(), text.clone(), true);
                 game.notice = text;
+                if game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
+                }
+            }
+            ServerMessage::Chat {
+                sender,
+                sender_name,
+                scope,
+                text,
+            } => {
+                let now = notices.time.elapsed_secs_f64();
+                let formatted = sc_world::chat::format_message(&sender_name, &scope, &text);
+                notices.queue.display(now, formatted, true);
+                if let Some(chat_log) = chat_log.as_deref_mut() {
+                    chat_log.push(
+                        now,
+                        crate::chat::ChatEntry {
+                            sender,
+                            sender_name,
+                            scope,
+                            text,
+                        },
+                    );
+                }
                 if game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }

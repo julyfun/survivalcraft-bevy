@@ -27,6 +27,7 @@ pub struct Draft {
     pub seed: String,
     pub local_owner: Option<PlayerId>,
     pub characters: Vec<CharacterSummary>,
+    pub character_tokens: std::collections::BTreeMap<PlayerId, String>,
 }
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
@@ -48,6 +49,10 @@ impl Draft {
     pub fn owner(&self) -> Option<&CharacterSummary> {
         let id = self.local_owner?;
         self.characters.iter().find(|actor| actor.id == id)
+    }
+
+    pub fn token(&self, id: PlayerId) -> Option<&str> {
+        self.character_tokens.get(&id).map(String::as_str)
     }
 
     pub fn path(&self) -> &Path {
@@ -85,6 +90,7 @@ struct DraftHeader {
 struct PlayerHeader {
     view: PlayerViewHeader,
     statistics: StatisticsHeader,
+    token: String,
 }
 #[derive(Deserialize)]
 struct StatisticsHeader {
@@ -229,10 +235,12 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         header.world_settings.as_ref(),
     )?;
     rules.read_seasons(&header.calendar);
+    let mut character_tokens = std::collections::BTreeMap::new();
     let characters = header
         .players
         .into_iter()
         .map(|(id, actor)| {
+            character_tokens.insert(id, actor.token);
             let view = actor.view;
             CharacterSummary {
                 id,
@@ -252,6 +260,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         seed,
         local_owner: header.local_owner,
         characters,
+        character_tokens,
     })
 }
 pub fn apply(
@@ -284,7 +293,7 @@ fn identity(saved: &mut Stored) -> Result<&mut Identity, String> {
             online.next_player = online.next_player.max(next);
             online
         }
-        slot @ None => slot.insert(Identity::create(next)?),
+        slot @ None => slot.insert(Identity::with_id(saved.world_id, next)?),
     })
 }
 

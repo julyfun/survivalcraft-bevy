@@ -25,6 +25,7 @@ jni::bind_java_type! {
         static fn open(activity: Activity, label: JString, value: JString, password: bool, ok: JString) -> bool,
         static fn take() -> JObject,
         static fn dismiss(activity: Activity),
+        static fn copy_text(activity: Activity, text: JString),
     }
 }
 
@@ -80,4 +81,12 @@ pub fn take() -> Option<EditResult> {
 
 pub fn dismiss() {
     call(|env| with_activity(env, |env, activity| TextDialog::dismiss(env, activity)));
+}
+
+pub fn copy_text(text: &str) -> bool {
+    call(|env| {
+        let value = JString::new(env, text)?;
+        with_activity(env, |env, activity| TextDialog::copy_text(env, activity, &value))
+    })
+    .is_some()
 }

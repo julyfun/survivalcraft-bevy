@@ -75,12 +75,9 @@ fn settings() -> Settings {
 }
 const PASSWORD: &str = "test server password";
 
-fn inspect(server: &mut Service, io: &mut ClientIo, token: Option<String>) -> Status {
-    io.send(&ClientMessage::InspectServer {
-        version: VERSION,
-        token,
-    })
-    .unwrap();
+fn inspect(server: &mut Service, io: &mut ClientIo) -> Status {
+    io.send(&ClientMessage::InspectServer { version: VERSION })
+        .unwrap();
     let ServerMessage::ServerInfo(status) = until(server, io, |message| {
         matches!(message, ServerMessage::ServerInfo(_))
     }) else {
@@ -91,7 +88,7 @@ fn inspect(server: &mut Service, io: &mut ClientIo, token: Option<String>) -> St
 
 fn manage(server: &mut Service, action: Action) -> Result<ManagementReply, String> {
     let mut io = ClientIo::connect(server.address()).unwrap();
-    let challenge = inspect(server, &mut io, None).challenge.unwrap();
+    let challenge = inspect(server, &mut io).challenge.unwrap();
     io.send(&ClientMessage::ManageServer {
         ciphertext: sc_server::server_management::seal(challenge, action).unwrap(),
     })
@@ -129,7 +126,7 @@ fn create(server: &mut Service) -> [u8; 16] {
         Ok(ManagementReply::Created)
     ));
     let mut io = ClientIo::connect(server.address()).unwrap();
-    let world = inspect(server, &mut io, None).world.unwrap();
+    let world = inspect(server, &mut io).world.unwrap();
     assert!(world.managed);
     assert_eq!(world.players, 0);
     world.id
@@ -190,7 +187,7 @@ fn lobby_rejects_unauthorized_and_invalid_creation_without_reserving_the_world()
         "ui-server-world-changed"
     );
     let mut io = ClientIo::connect(server.address()).unwrap();
-    assert_eq!(inspect(&mut server, &mut io, None).world.unwrap().id, id);
+    assert_eq!(inspect(&mut server, &mut io).world.unwrap().id, id);
 }
 
 #[test]
@@ -334,11 +331,17 @@ fn character_actions_retain_their_own_authority() {
         manage(&mut server, edit),
         Ok(ManagementReply::CharacterUpdated)
     ));
-    let mut io = ClientIo::connect(server.address()).unwrap();
-    let info = inspect(&mut server, &mut io, Some(token.clone()))
-        .world
-        .unwrap();
-    assert_eq!(info.character.unwrap().name, "Renamed");
+    let ManagementReply::Character(character) = manage(
+        &mut server,
+        Action::InspectCharacter {
+            world,
+            token: token.clone(),
+        },
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(character.unwrap().name, "Renamed");
     assert!(matches!(
         manage(&mut server, delete()),
         Ok(ManagementReply::CharacterUpdated)
@@ -467,7 +470,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         server.finish().unwrap();
     });
 
-    let status = server_connection::inspect(address, None)
+    let status = server_connection::inspect(address)
         .unwrap()
         .compatible()
         .cloned()
@@ -484,7 +487,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         },
     )
     .unwrap();
-    let status = server_connection::inspect(address, None)
+    let status = server_connection::inspect(address)
         .unwrap()
         .compatible()
         .cloned()
@@ -496,6 +499,9 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         ("FirstChar".into(), true, "Female2.png".into()),
         &credential,
         None,
+        false,
+        false,
+        Some(world_id),
         None,
         None,
     )
@@ -503,9 +509,12 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     assert_eq!(welcome.you.name, "FirstChar");
     assert!(welcome.you.female);
     drop(client);
-    let old_token = server_connection::read_token(&credential)
-        .unwrap()
-        .expect("saved resume token");
+    let old_token = server_connection::read_token(&server_connection::world_credentials(
+        dir.path(),
+        world_id,
+    ))
+    .unwrap()
+    .expect("saved resume token");
 
     server_connection::manage(
         address,
@@ -518,7 +527,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if server_connection::inspect(address, Some(old_token.clone()))
+        if server_connection::inspect(address)
             .is_ok_and(|entry| entry.compatible().is_some_and(|s| s.world.is_none()))
         {
             break;
@@ -551,6 +560,9 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
             ("SecondChar".into(), false, "Male1.png".into()),
             &credential,
             None,
+            false,
+            false,
+            None,
             password,
             None,
         )
@@ -559,9 +571,12 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     let (client, welcome) = join(Some(join_password.into())).unwrap();
     assert_eq!(welcome.you.name, "SecondChar");
     assert!(!welcome.you.female);
-    let new_token = server_connection::read_token(&credential)
-        .unwrap()
-        .expect("new resume token");
+    let new_token = server_connection::read_token(&server_connection::world_credentials(
+        dir.path(),
+        welcome.world_id,
+    ))
+    .unwrap()
+    .expect("new resume token");
     assert_ne!(new_token, old_token);
     drop(client);
 

@@ -26,6 +26,7 @@ pub enum MoreAction {
     Fog,
     Lightning,
     Time,
+    Chat,
     Extension(&'static MoreActionSpec),
 }
 
@@ -57,32 +58,38 @@ fn actions(menu: Option<&MoreMenu>) -> impl Iterator<Item = MoreAction> + '_ {
 }
 
 impl MoreAction {
-    const ALL: [Self; 3] = [Self::Fog, Self::Lightning, Self::Time];
+    const ALL: [Self; 4] = [Self::Fog, Self::Lightning, Self::Time, Self::Chat];
 
     fn binding(self) -> &'static ActionSpec {
         match self {
             Self::Fog => keybindings::FOG,
             Self::Lightning => keybindings::LIGHTNING,
             Self::Time => keybindings::TIME,
+            Self::Chat => keybindings::CHAT,
             Self::Extension(spec) => spec.action,
         }
     }
 
-    fn intent(self) -> Intent {
-        match self {
+    fn intent(self) -> Option<Intent> {
+        Some(match self {
             Self::Fog => Intent::ToggleFog,
             Self::Lightning => Intent::SummonLightning,
             Self::Time => Intent::CycleTime,
+            Self::Chat => return None,
             Self::Extension(spec) => Intent::ExtensionCommand(spec.option.id.into()),
-        }
+        })
     }
 
     fn visible(self, game: &Session) -> bool {
+        if matches!(self, Self::Chat) {
+            return more_visible(game);
+        }
         creative_visible(game)
             && match self {
                 Self::Fog => game.weather.enabled,
                 Self::Lightning => true,
                 Self::Time => game.environment.mode == 0,
+                Self::Chat => unreachable!(),
                 Self::Extension(spec) => spec.option.enabled(&game.rules.extensions),
             }
     }
@@ -95,9 +102,13 @@ impl MoreAction {
             (Self::Lightning, true) => Rect::new(1., 389., 69., 453.),
             (Self::Time, false) => Rect::new(71., 389., 139., 453.),
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
-            (Self::Extension(_), _) => return None,
+            (Self::Chat, _) | (Self::Extension(_), _) => return None,
         })
     }
+}
+
+pub(crate) fn more_visible(game: &Session) -> bool {
+    game.started && game.world_view_visible() && game.intro.is_none() && !game.just_entered
 }
 
 pub(crate) fn creative_visible(game: &Session) -> bool {
@@ -149,6 +160,7 @@ pub fn setup(
                     p.spawn((
                         ImageNode {
                             image: match action {
+                                MoreAction::Chat => assets.load("ui/chat_button.png"),
                                 MoreAction::Extension(spec) => images.add((spec.icon)()),
                                 _ => atlas.clone(),
                             },
@@ -186,12 +198,21 @@ pub struct MoreInput<'w> {
     editor: Option<Res<'w, crate::edit_ui::State>>,
     stats: Option<Res<'w, crate::vital_stats_ui::DialogState>>,
     category: Option<Res<'w, crate::creative_ui::CategoryDialog>>,
+    chat: Option<ResMut<'w, crate::messages_ui::ChatComposer>>,
 }
 
 impl MoreInput<'_> {
     fn dispatch(&mut self, action: MoreAction) {
-        if self.game.page != Page::Pause && action.visible(&self.game) && !self.blocked() {
-            self.client.queue(action.intent());
+        if self.game.page == Page::Pause || !action.visible(&self.game) || self.blocked() {
+            return;
+        }
+        match action.intent() {
+            Some(intent) => self.client.queue(intent),
+            None => {
+                if let Some(chat) = self.chat.as_deref_mut() {
+                    chat.request_open();
+                }
+            }
         }
     }
 
@@ -210,10 +231,13 @@ impl MoreInput<'_> {
 pub fn activate(
     event: On<Activate>,
     buttons: Query<&MoreAction>,
-    more: Res<MoreMenu>,
+    mut more: ResMut<MoreMenu>,
     mut input: MoreInput,
 ) {
     if more.open && let Ok(&action) = buttons.get(event.entity) {
+        if matches!(action, MoreAction::Chat) {
+            more.open = false;
+        }
         input.dispatch(action);
     }
 }
@@ -227,7 +251,13 @@ pub fn keyboard(
     if !input.game.playing || keys.get_just_pressed().next().is_none() {
         return;
     }
+    if input.chat.as_deref().is_some_and(crate::messages_ui::ChatComposer::blocks) {
+        return;
+    }
     for action in actions(Some(&more)) {
+        if matches!(action, MoreAction::Chat) {
+            continue;
+        }
         if options.keybindings.just_pressed(action.binding(), &keys) {
             input.dispatch(action);
         }
@@ -236,12 +266,13 @@ pub fn keyboard(
 
 pub fn update(
     game: Res<Session>,
+    assets: Option<Res<AssetServer>>,
     mut more: ResMut<MoreMenu>,
     mut rows: Query<&mut Node, (With<MoreContents>, Without<MoreAction>)>,
     mut buttons: Query<(&MoreAction, &mut Node, Has<bevy::ui::Pressed>, &Children)>,
     mut icons: Query<&mut ImageNode>,
 ) {
-    if !creative_visible(&game) {
+    if !more_visible(&game) {
         more.open = false;
     }
     let row_display = if more.open {
@@ -267,6 +298,18 @@ pub fn update(
         let rect = action.rect(active);
         for child in children.iter() {
             if let Ok(mut image) = icons.get_mut(child) {
+                if matches!(action, MoreAction::Chat) {
+                    if let Some(assets) = assets.as_deref() {
+                        let path = if pressed {
+                            "ui/chat_button_pressed.png"
+                        } else {
+                            "ui/chat_button.png"
+                        };
+                        image.image = assets.load(path);
+                    }
+                    image.rect = None;
+                    continue;
+                }
                 if rect.is_none() {
                     let tint = if pressed {
                         Color::srgb(0.6, 0.85, 1.)
@@ -413,6 +456,9 @@ mod tests {
         app.update();
         assert!(app.world().resource::<MoreMenu>().open);
         assert!(app.world().resource::<Client>().pending_intents().is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
         assert_eq!(
             app.world().entity(fog).get::<Node>().unwrap().display,
             Display::Flex
@@ -451,13 +497,14 @@ mod tests {
             Display::Flex
         );
 
-        // Leaving Creative hides all More actions.
+        // Leaving Creative hides creative More actions while keeping Chat available.
         app.world_mut().resource_mut::<Session>().rules.mode = Mode::Survival;
         app.update();
-        assert!(!app.world().resource::<MoreMenu>().open);
+        assert!(app.world().resource::<MoreMenu>().open);
         assert!(!creative_visible(app.world().resource::<Session>()));
-        app.world_mut().trigger(Activate { entity: more_button });
-        assert!(!app.world().resource::<MoreMenu>().open);
+        assert!(more_visible(app.world().resource::<Session>()));
+        app.world_mut().trigger(Activate { entity: fog });
+        assert!(app.world().resource::<Client>().pending_intents().is_empty());
 
         for language in ["en-US", "zh-CN"] {
             let locale = sc_i18n::i18n::I18n::new(Some(language), None).unwrap();
