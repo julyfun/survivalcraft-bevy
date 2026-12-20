@@ -1882,9 +1882,11 @@ impl Core {
         if let Some(current_rules) = self.simulation.world_rules() {
             if let Some(saved_rules) = saved.world_rules.as_mut() {
                 saved_rules.balance = current_rules.balance.clone();
+                saved_rules.live_terrain = current_rules.live_terrain;
             }
             if let Some(saved_settings) = saved.world_settings.as_mut() {
                 saved_settings.balance = current_rules.balance.clone();
+                saved_settings.live_terrain = current_rules.live_terrain;
             }
         }
         saved.players.retain(|&id, actor| {

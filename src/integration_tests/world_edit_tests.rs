@@ -420,6 +420,10 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
     let mut rules = draft.rules.clone();
     rules.name = "Later".into();
     rules.adventure_respawn = false;
+    rules.live_terrain.enabled = !rules.live_terrain.enabled;
+    rules.live_terrain.distance = sc_world::horizon::LiveDistance::M4096;
+    rules.live_terrain.quality = sc_world::horizon::VertexQuality::Ultra;
+    let live_terrain = rules.live_terrain;
     library.apply_properties(&draft, rules, None, &catalog()).unwrap();
     assert_eq!(fs::read(&snapshot).unwrap(), baseline);
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
@@ -436,8 +440,11 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
         .terrain_mut()
         .ensure(sc_world::terrain::key(cell));
     assert_eq!(core.simulation.terrain().value(cell), 3);
-    assert_eq!(core.rules().name, "Baseline");
-    assert!(core.rules().adventure_respawn);
+    let rules = core.rules();
+    assert_eq!(rules.name, "Baseline");
+    assert!(rules.adventure_respawn);
+    assert_eq!(rules.live_terrain, live_terrain);
+    assert_eq!(core.simulation.world_settings().unwrap().live_terrain, live_terrain);
     assert_eq!(core.player(1).unwrap().view.inventory.slot(10).count, 12);
     drop(core);
     drop(lease);

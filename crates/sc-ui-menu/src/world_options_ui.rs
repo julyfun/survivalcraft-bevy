@@ -331,6 +331,9 @@ fn slide(
     sliders: Query<(&WorldSlider, &SliderRange, &SliderValue)>,
     mut labels: Query<(&WorldSlider, &mut Text)>,
 ) {
+    if browser.selector.is_some() {
+        return;
+    }
     let Ok((&setting, range, displayed)) = sliders.get(event.source) else {
         return;
     };
