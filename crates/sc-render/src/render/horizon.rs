@@ -54,7 +54,7 @@ impl Sources {
         while half * step < near {
             step *= 2;
         }
-        let mut hole = Hole::Voxels((near - 12 - 2 * step).max(0));
+        let mut hole = Hole::Voxels(voxel_hole(near, step, Vec2::splat(step as f32)));
         let mut plan = Vec::new();
         loop {
             // Match the native ring that spans this footprint, even on a denser mesh.
@@ -186,8 +186,13 @@ impl Surface<'_> {
     }
 }
 
-// Only carve into the contiguous disk of meshed chunks. Chunk visibility
-// uses center distance, so the hole also reserves a half-diagonal (12 m).
+// Carving tests cell centers and visibility tests chunk centers. Reserve
+// both half-widths plus the ring's offset from the eye on each axis.
+fn voxel_hole(near: i32, step: i32, offset: Vec2) -> i32 {
+    let margin = offset.abs() + Vec2::splat(8. + step as f32 * 0.5);
+    (near - margin.length().ceil() as i32).max(0)
+}
+
 fn voxel_radius(eye: Vec2, radius: i32, ready: impl Fn(IVec2) -> bool) -> i32 {
     let center = (eye / 16.).floor().as_ivec2();
     if !ready(center) {
@@ -467,7 +472,7 @@ impl Horizon {
         }));
     }
 
-    fn ready_distance(&self, eye: Vec2, requested: i32) -> f32 {
+    fn ready_distance(&self, eye: Vec2, near: i32, requested: i32) -> f32 {
         let Some((outer, _)) = self
             .visible
             .iter()
@@ -478,13 +483,18 @@ impl Horizon {
         };
         let ring = outer.ring;
         let offset = (eye - ring.center.as_vec2()).abs().max_element();
-        let covered = (ring.half * ring.step) as f32 - offset.max(ring.step as f32);
-        self.visible
-            .iter()
-            .fold(covered, |d, (c, _)| {
-                d.min(c.gap - eye.distance(c.ring.center.as_vec2()))
-            })
-            .clamp(0., requested as f32)
+        let mut covered = (ring.half * ring.step) as f32 - offset.max(ring.step as f32);
+        for (c, _) in &self.visible {
+            let offset = eye - c.ring.center.as_vec2();
+            if let Hole::Voxels(radius) = c.ring.hole
+                && radius > voxel_hole(near, c.ring.step, offset)
+                && c.ring.carved(IVec2::ZERO)
+            {
+                return 0.;
+            }
+            covered = covered.min(c.gap - offset.length());
+        }
+        covered.clamp(0., requested as f32)
     }
 }
 
@@ -503,13 +513,16 @@ pub fn update(
     };
     sources.seed.enabled &= client.seed_terrain_available;
     let eye = camera.0.translation.xz();
+    let requested = sources.distance();
     let Landscape {
         horizon,
         meshes: chunks,
+        cutout_meshes,
         ..
     } = &mut *scene;
-    if sources.distance() == 0 || client.avatar.is_none() {
+    air.horizon_distance = if requested == 0 || client.avatar.is_none() {
         horizon.clear(&mut commands);
+        0.
     } else {
         if horizon.visible.iter().any(|(c, _)| {
             (!sources.seed.enabled && c.ring.grid.seed.is_some())
@@ -518,8 +531,19 @@ pub fn update(
             horizon.clear(&mut commands);
         }
         horizon.light(&world, &mut materials);
+        let eye_section =
+            (camera.0.translation.y as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
         let near = voxel_radius(eye, options.mesh_radius(&client), |key| {
-            chunks.contains_key(&key) && world.chunks.get(&key).is_some_and(|c| c.band.start == 0)
+            let Some((chunk, sections)) = world.chunks.get(&key).zip(chunks.get(&key)) else {
+                return false;
+            };
+            // fade_chunks applies this frame's center distance after the horizon update.
+            chunk.light.is_some()
+                && chunk.band.start == 0
+                && chunk.band.contains(&eye_section)
+                && (!sections.is_empty()
+                    || cutout_meshes.contains_key(&key)
+                    || !world.mesh_pending(key))
         });
         horizon.refresh(
             &mut commands,
@@ -528,9 +552,8 @@ pub fn update(
             &client.horizon_tiles,
             sources.rings(eye, near),
         );
-    }
-
-    air.horizon_distance = horizon.ready_distance(eye, sources.distance());
+        horizon.ready_distance(eye, near, requested)
+    };
     let far = far(air.horizon_distance);
     if let Projection::Perspective(p) = camera.1.bypass_change_detection()
         && p.far != far
@@ -718,11 +741,11 @@ mod tests {
     fn fog_range_tracks_committed_coverage_and_stops_at_holes() {
         let geo = Geography::new(1, default());
         let mut h = Horizon::default();
-        let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, d);
+        let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, 0, d);
         assert_eq!(ready(&h, 9728), 0.);
-        let build = |s: Sources, tiles: &Tiles| {
+        let build = |s: Sources, tiles: &Tiles, near| {
             let mut sampler = surface(&geo, tiles);
-            s.rings(Vec2::ZERO, 0)
+            s.rings(Vec2::ZERO, near)
                 .into_iter()
                 .map(|ring| {
                     let (coverage, mesh) = ring.mesh(&mut sampler);
@@ -732,20 +755,32 @@ mod tests {
         };
         let mut tiles = Tiles::new();
         let live = sources(false, true);
-        h.visible = build(live, &tiles);
+        h.visible = build(live, &tiles, 0);
         assert_eq!(ready(&h, 2048), 0.);
         for key in live.live.tiles(IVec2::ZERO) {
             tiles.insert(key, tile(key, 1, 90));
         }
-        h.visible = build(live, &tiles);
+        h.visible = build(live, &tiles, 0);
         assert_eq!(ready(&h, 2048), 2048.);
         tiles.remove(&TileKey::at(IVec2::ZERO, 32));
-        h.visible = build(live, &tiles);
+        h.visible = build(live, &tiles, 0);
         assert!((160.0..384.).contains(&ready(&h, 2048)));
-        h.visible = build(sources(true, true), &tiles);
+        h.visible = build(sources(true, true), &tiles, 0);
         assert_eq!(ready(&h, 19456), 9728.);
         assert_eq!(ready(&h, 2432), 2432.);
-        assert_eq!(h.ready_distance(Vec2::splat(12000.), 9728), 0.);
+        assert_eq!(h.ready_distance(Vec2::splat(12000.), 0, 9728), 0.);
+
+        h.visible = build(sources(true, false), &tiles, 64);
+        h.visible.reverse();
+        assert_eq!(h.ready_distance(Vec2::splat(4.), 64, 9728), 9728.);
+        assert_eq!(h.ready_distance(Vec2::splat(5.), 64, 9728), 0.);
+        assert_eq!(h.ready_distance(Vec2::ZERO, 48, 9728), 0.);
+        assert_eq!(h.ready_distance(Vec2::ZERO, 64, 9728), 9728.);
+
+        let mut low = sources(true, false);
+        low.seed.quality = Low;
+        h.visible = build(low, &tiles, 32);
+        assert_eq!(ready(&h, 9728), 9728.);
     }
     #[test]
     fn voxel_hole_stops_before_unmeshed_ground() {
