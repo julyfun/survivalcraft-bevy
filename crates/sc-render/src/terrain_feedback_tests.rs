@@ -296,14 +296,15 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     };
     let grass = IVec3::new(8, 65, 8);
     let mut world = empty();
+    world.replica = true;
     world.chunks.get_mut(&k).unwrap().light = Some(sc_world::sections::LightSections::uniform(15));
     let mut jobs = MeshJobs::default();
     let collect = |jobs: &mut MeshJobs, world: &mut Terrain| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some((key, mesh)) = jobs.collect(world, region).pop() {
-                assert_eq!(key, k);
-                return mesh;
+            let ready = jobs.collect(world, region);
+            if jobs.0.is_empty() {
+                return ready;
             }
             assert!(Instant::now() < deadline, "terrain mesh job timed out");
             std::thread::sleep(Duration::from_millis(1));
@@ -313,23 +314,19 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     world.edit(grass, 19);
     jobs.queue(&mut world, region);
     assert!(world.mesh_pending(k));
-    world.edit(grass, 0);
-    let before_edit = collect(&mut jobs, &mut world);
-    assert!(
-        before_edit.parts[&4]
-            .cutout
-            .as_ref()
-            .is_some_and(|m| m.count_vertices() > 0),
-        "worker sees its snapshot"
-    );
+    world.edit(grass + 16 * IVec3::Y, 3);
+    assert!(collect(&mut jobs, &mut world).is_empty());
     assert!(world.mesh_pending(k), "new edit remains queued");
 
     jobs.queue(&mut world, region);
     let after_edit = collect(&mut jobs, &mut world);
-    assert!(after_edit.parts.is_empty());
+    assert_eq!(after_edit[0].0, k);
+    assert_eq!(after_edit[0].1.sections, [4, 5]);
+    assert!(after_edit[0].1.parts[&4].cutout.is_some());
+    assert!(after_edit[0].1.parts[&5].terrain.count_vertices() > 0);
     assert!(!world.mesh_pending(k));
 
-    world.edit(grass, 19);
+    world.edit(grass, 0);
     jobs.queue(&mut world, region);
     assert!(
         jobs.collect(
@@ -615,6 +612,7 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
 
     let mut app = App::new();
     app.add_plugins(bevy::app::TaskPoolPlugin::default())
+        .init_resource::<Time<Real>>()
         .insert_resource(client)
         .insert_resource(terrain)
         .init_resource::<sc_client::options::Options>()

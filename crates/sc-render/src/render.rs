@@ -32,9 +32,13 @@ mod terrain_feedback_tests;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod web_mesh;
 pub mod horizon;
+mod relight;
+pub use relight::VertexLight;
 
 const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
-    MeshVertexAttribute::new("ScbPackedColor", 988_540_917, VertexFormat::Unorm16x4);
+    MeshVertexAttribute::new("ScbPackedColor", 988_540_917, VertexFormat::Unorm8x4);
+const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
+    MeshVertexAttribute::new("ScbPreviousColor", 988_540_918, VertexFormat::Unorm8x4);
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 #[bind_group_data(bool)]
@@ -56,6 +60,10 @@ impl From<&TerrainMaterial> for bool {
 }
 
 impl Material for TerrainMaterial {
+    fn vertex_shader() -> ShaderRef {
+        Self::fragment_shader()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "shaders/terrain.wesl".into()
     }
@@ -85,18 +93,15 @@ impl Material for TerrainMaterial {
         if key.bind_group_data {
             descriptor.primitive.cull_mode = None;
         }
-        // MeshPipeline already handles standard colors and both UV channels.
-        if layout.0.contains(ATTRIBUTE_PACKED_COLOR) && !layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
-            let packed = layout
-                .0
-                .get_layout(&[ATTRIBUTE_PACKED_COLOR.at_shader_location(5)])?;
+        if layout.0.contains(ATTRIBUTE_PACKED_COLOR) {
+            let packed = layout.0.get_layout(&[
+                ATTRIBUTE_PACKED_COLOR.at_shader_location(5),
+                ATTRIBUTE_PREVIOUS_COLOR.at_shader_location(6),
+            ])?;
             descriptor.vertex.buffers[0]
                 .attributes
                 .extend(packed.attributes);
-            descriptor.vertex.shader_defs.push("VERTEX_COLORS".into());
-            if let Some(fragment) = &mut descriptor.fragment {
-                fragment.shader_defs.push("VERTEX_COLORS".into());
-            }
+            descriptor.vertex.shader_defs.push("TERRAIN_LIGHT".into());
         }
         Ok(())
     }
@@ -483,11 +488,15 @@ pub fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
     if intensity >= 1. {
         return color;
     }
+    LinearRgba::from(lit_srgb(color, intensity)).to_f32_array()
+}
+fn lit_srgb(color: [f32; 4], intensity: f32) -> Srgba {
     let c = Color::linear_rgba(color[0], color[1], color[2], color[3]).to_srgba();
+    if intensity >= 1. {
+        return c;
+    }
     let scale = |v: f32| (v * intensity * 255.).floor() / 255.;
-    Color::srgba(scale(c.red), scale(c.green), scale(c.blue), c.alpha)
-        .to_linear()
-        .to_f32_array()
+    Srgba::new(scale(c.red), scale(c.green), scale(c.blue), c.alpha)
 }
 pub fn standalone_shape(value: u32) -> Option<Mesh> {
     let shape = sc_world::shapes::block((value & 1023) as u16)?
@@ -621,11 +630,6 @@ fn door_transform(data: u32) -> (Vec3, Quat, Vec3) {
     )
 }
 
-#[inline]
-fn pack_unorm16x4(c: [f32; 4]) -> [u16; 4] {
-    c.map(|v| (v.clamp(0., 1.) * 65535. + 0.5) as u16)
-}
-
 struct MeshBuilder {
     compact: bool,
     pos: Vec<[f32; 3]>,
@@ -633,7 +637,7 @@ struct MeshBuilder {
     uv: Vec<[f32; 2]>,
     tiles: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
-    packed_colors: Vec<[u16; 4]>,
+    packed_colors: Vec<[u8; 4]>,
     indices: Vec<u32>,
 }
 
@@ -656,11 +660,12 @@ impl MeshBuilder {
     }
 
     #[inline]
-    fn push_color(&mut self, c: [f32; 4]) {
+    fn push_color(&mut self, color: [f32; 4], intensity: f32) {
         if self.compact {
-            self.packed_colors.push(pack_unorm16x4(c));
+            self.packed_colors
+                .push(lit_srgb(color, intensity).to_u8_array());
         } else {
-            self.colors.push(c);
+            self.colors.push(lit_color(color, intensity));
         }
     }
 
@@ -676,7 +681,7 @@ impl MeshBuilder {
         if self.compact {
             mesh.insert_attribute(
                 ATTRIBUTE_PACKED_COLOR,
-                bevy::mesh::VertexAttributeValues::Unorm16x4(self.packed_colors),
+                bevy::mesh::VertexAttributeValues::Unorm8x4(self.packed_colors),
             );
         } else {
             self.tiles.resize(mesh.count_vertices(), [-1.; 2]);
@@ -886,7 +891,7 @@ impl<'a> BlockMesher<'a> {
                     out.normals.push(v.normal);
                 }
                 out.uv.push(v.uv);
-                out.push_color(v.color);
+                out.push_color(v.color, 1.);
             }
             for tri in wire.indices.chunks_exact(3) {
                 out.indices
@@ -927,7 +932,7 @@ impl<'a> BlockMesher<'a> {
                         .map(|v| origin + rotation * (Vec3::from_array(v.position) * scale));
                     let [a, b, c] = points;
                     let normal = (b - a).cross(c - a).normalize_or_zero();
-                    let color = lit_color([1.; 4], light * FACE_SHADE[nearest_face(normal)]);
+                    let intensity = light * FACE_SHADE[nearest_face(normal)];
                     for (point, vertex) in points.into_iter().zip(vertices) {
                         out.indices.push(out.pos.len() as u32);
                         out.pos.push(point.to_array());
@@ -935,7 +940,7 @@ impl<'a> BlockMesher<'a> {
                             out.normals.push(normal.to_array());
                         }
                         out.uv.push(vertex.uv);
-                        out.push_color(color);
+                        out.push_color([1.; 4], intensity);
                     }
                 }
             }
@@ -981,7 +986,7 @@ impl<'a> BlockMesher<'a> {
                     out.uv.push(v.uv);
                     let [r, g, b, a] = v.color;
                     let color = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
-                    out.push_color(lit_color(color, light));
+                    out.push_color(color, light);
                 }
             }
             return;
@@ -1070,7 +1075,7 @@ impl<'a> BlockMesher<'a> {
                     };
                     light * shade
                 };
-                out.push_color(lit_color(color, intensity));
+                out.push_color(color, intensity);
             }
             for tri in shape.indices.chunks_exact(3) {
                 let a = shape.vertices[tri[0] as usize];
@@ -1105,10 +1110,7 @@ impl<'a> BlockMesher<'a> {
             let face = (data & 3) as usize;
 
             let tint = world.tint_at(cell, 197, true);
-            let color = lit_color(
-                tint,
-                sample_light(world.display_light_at(cell)) * FACE_SHADE[OPPOSITE[face]],
-            );
+            let intensity = sample_light(world.display_light_at(cell)) * FACE_SHADE[OPPOSITE[face]];
             let base = out.pos.len() as u32;
             for (i, corner) in CORNERS[face].iter().enumerate() {
                 // Separate the ivy from its support plane.
@@ -1124,7 +1126,7 @@ impl<'a> BlockMesher<'a> {
                     if i < 2 { 0.99 } else { 0.01 },
                     false,
                 ));
-                out.push_color(color);
+                out.push_color(tint, intensity);
             }
             out.indices
                 .extend([0, 1, 2, 2, 1, 0, 2, 3, 0, 0, 3, 2].map(|i| base + i));
@@ -1268,7 +1270,7 @@ impl<'a> BlockMesher<'a> {
                 } else {
                     tint
                 };
-                out.push_color(lit_color(vertex_tint, sample_light(level) * face_factor));
+                out.push_color(vertex_tint, sample_light(level) * face_factor);
             }
             let tris = if !plant && matches!(face, 1 | 2 | 4) {
                 // The diagonal also controls interpolation across non-planar fluid tops.
@@ -1557,7 +1559,7 @@ impl MeshJobs {
     fn collect(&mut self, world: &mut Terrain, region: MeshRange) -> Vec<(IVec2, MeshBatch)> {
         let mut ready = Vec::new();
         self.0.retain(|&k, task| {
-            if !region.contains(k) || !world.chunks.contains_key(&k) {
+            if !region.contains(k) || world.chunks.get(&k).is_none_or(|c| c.light.is_none()) {
                 world.meshing.remove(&k);
                 return false;
             }
@@ -1567,8 +1569,13 @@ impl MeshJobs {
             // A newer packet can mark the chunk dirty again while this snapshot is meshed.
             world.meshing.remove(&k);
             match result {
-                Ok(mesh) => ready.push((k, mesh)),
-                Err(()) => {
+                Ok(mesh) if !world.dirty.contains(&k) => ready.push((k, mesh)),
+                Ok(mesh) if !mesh.sections.is_empty() => {
+                    if let Some(sections) = world.partial.get_mut(&k) {
+                        sections.extend(mesh.sections);
+                    }
+                }
+                _ => {
                     world.partial.remove(&k);
                     world.dirty.insert(k);
                 }
@@ -1638,12 +1645,15 @@ impl MeshJobs {
 
 pub fn stream(
     mut commands: Commands,
-    mut client: ResMut<Client>,
-    options: Res<sc_client::options::Options>,
+    (mut client, options, time): (
+        ResMut<Client>,
+        Res<sc_client::options::Options>,
+        Res<Time<Real>>,
+    ),
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
     mut meshes: ResMut<Assets<Mesh>>,
-    fades: Query<(&MeshTag, &Visibility)>,
+    mut displayed: Query<(&MeshTag, &Visibility, Option<&mut VertexLight>)>,
     #[cfg(all(target_os = "android", feature = "android-profile"))] mut last_radius: Local<
         Option<i32>,
     >,
@@ -1757,7 +1767,8 @@ pub fn stream(
         let fade = scene
             .meshes
             .get(&k)
-            .and_then(|m| m.values().find_map(|&e| fades.get(e).ok()));
+            .and_then(|m| m.values().find_map(|&e| displayed.get(e).ok()))
+            .map(|(tag, &visibility, _)| (crate::air_fog_view::fog_end(tag), visibility));
         scene.meshes.entry(k).or_default();
         let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
         for layer in [
@@ -1803,7 +1814,7 @@ pub fn stream(
                 (&mut scene.cutout_meshes, &scene.cutout_material, cutout),
                 (&mut scene.fire_meshes, &scene.fire_material, fire),
             ] {
-                let Some(mesh) = mesh else {
+                let Some(mut mesh) = mesh else {
                     if let Some(entity) = layer.get_mut(&k).and_then(|m| m.remove(&sy)) {
                         commands.entity(entity).despawn();
                     }
@@ -1812,7 +1823,7 @@ pub fn stream(
                 let entity = layer.entry(k).or_default().entry(sy).or_insert_with(|| {
                     let (tag, visibility) = fade.map_or_else(
                         || (MeshTag::default(), Visibility::Hidden),
-                        |(tag, &visibility)| (tag.clone(), visibility),
+                        |(end, visibility)| (MeshTag::new(end.to_bits()), visibility),
                     );
                     commands
                         .spawn((
@@ -1824,8 +1835,17 @@ pub fn stream(
                         ))
                         .id()
                 });
-                let aabb = mesh.get_aabb();
                 let mut cmd = commands.entity(*entity);
+                if mesh.contains_attribute(ATTRIBUTE_PACKED_COLOR) {
+                    let mut old = displayed.get_mut(*entity).ok().and_then(|(_, _, light)| light);
+                    let Some(next) =
+                        VertexLight::prepare(&mut mesh, old.as_deref_mut(), time.elapsed_secs())
+                    else {
+                        continue;
+                    };
+                    cmd.insert(next);
+                }
+                let aabb = mesh.get_aabb();
                 cmd.insert(Mesh3d(meshes.add(mesh)));
                 if let Some(aabb) = aabb {
                     cmd.insert(aabb);

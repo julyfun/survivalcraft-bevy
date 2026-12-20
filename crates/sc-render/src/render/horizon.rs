@@ -382,6 +382,9 @@ pub struct HorizonMaterial {
     mask: ChunkMask,
     #[uniform(1)]
     light: f32,
+    from: f32,
+    target: f32,
+    start: f32,
     #[storage(102, read_only, visibility(fragment))]
     shared_fog: Handle<ShaderBuffer>,
 }
@@ -432,6 +435,7 @@ pub(super) struct Horizon {
 
 impl Horizon {
     pub(super) fn clear(&mut self, commands: &mut Commands) {
+        self.material = Handle::default();
         self.task = None;
         self.retain(&[], commands);
     }
@@ -444,17 +448,25 @@ impl Horizon {
         }
     }
 
-    fn light(&mut self, world: &Terrain, materials: &mut Assets<HorizonMaterial>) {
+    fn light(&mut self, world: &Terrain, materials: &mut Assets<HorizonMaterial>, now: f32) {
         let env = &world.environment;
         let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
         if let Some(mut mat) = materials.get_mut(&self.material) {
+            if mat.target != light {
+                mat.from = mat.light;
+                mat.start = now;
+                mat.target = light;
+            }
             if mat.light != light {
-                mat.light = light;
+                mat.light = light.lerp(mat.from, super::relight::remaining(mat.start, now));
             }
         } else {
             self.material = materials.add(HorizonMaterial {
                 mask: default(),
                 light,
+                from: light,
+                target: light,
+                start: now,
                 shared_fog: Handle::default(),
             });
         }
@@ -556,7 +568,7 @@ impl Horizon {
 pub fn update(
     mut commands: Commands,
     (client, options, game): (Res<Client>, Res<Options>, Res<Session>),
-    (world, atlas): (Res<Terrain>, Res<WorldAtlas>),
+    (world, atlas, time): (Res<Terrain>, Res<WorldAtlas>, Res<Time<Real>>),
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
@@ -582,7 +594,7 @@ pub fn update(
             horizon.clear(&mut commands);
         }
         horizon.update_colors(world.season(), atlas.is_changed());
-        horizon.light(&world, &mut materials);
+        horizon.light(&world, &mut materials, time.elapsed_secs());
         horizon.refresh(
             &mut commands,
             &mut meshes,

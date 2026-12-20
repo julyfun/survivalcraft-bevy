@@ -2,7 +2,7 @@
 use crate::{
     air_fog::{self, Fog, Input},
     render::{
-        Landscape, TerrainMaterial,
+        Landscape, TerrainMaterial, VertexLight,
         horizon::{ChunkMask, HorizonMaterial},
     },
 };
@@ -207,6 +207,35 @@ pub fn update(
     state.fog = Some(fog);
 }
 
+// Keep the high 24 bits of the positive fog endpoint and reserve the low byte
+// for the previous light's weight. Zero disables each channel independently.
+fn terrain_tag(end: f32, weight: u8) -> MeshTag {
+    MeshTag::new((end.to_bits() & !255) | u32::from(weight))
+}
+
+pub(crate) fn fog_end(tag: &MeshTag) -> f32 {
+    f32::from_bits(tag.value & !255)
+}
+
+#[test]
+fn terrain_tag_channels_are_independent() {
+    for end in [0., 0.001, 31.125, 255.999, 512.] {
+        for weight in [0, 1, 128, 255] {
+            let tag = terrain_tag(end, weight);
+            assert_eq!(tag.value as u8, weight);
+            assert!((fog_end(&tag) - end).abs() <= end / 32768.);
+        }
+    }
+}
+
+type ChunkSurface<'a> = (
+    &'a Transform,
+    &'a MeshMaterial3d<TerrainMaterial>,
+    &'a mut MeshTag,
+    &'a mut Visibility,
+    Option<&'a mut VertexLight>,
+);
+
 /// Resolve visibility and horizon ownership together, before render extraction.
 pub fn fade_chunks(
     air: Res<Presentation>,
@@ -214,15 +243,7 @@ pub fn fade_chunks(
     world: Res<Terrain>,
     scene: Res<Landscape>,
     mut materials: ResMut<Assets<HorizonMaterial>>,
-    mut chunks: Query<
-        (
-            &Transform,
-            &MeshMaterial3d<TerrainMaterial>,
-            &mut MeshTag,
-            &mut Visibility,
-        ),
-        With<Mesh3d>,
-    >,
+    mut chunks: Query<ChunkSurface, With<Mesh3d>>,
 ) {
     let Some(input) = air.input else { return };
     let eye = Vec3::from_array(input.eye).xz();
@@ -231,7 +252,8 @@ pub fn fade_chunks(
     let step = 32. * time.delta_secs();
     let mut mask = ChunkMask::new(eye);
     let section = (input.eye[1] as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
-    for (transform, material, mut tag, mut visibility) in &mut chunks {
+    for (transform, material, mut tag, mut visibility, light) in &mut chunks {
+        let weight = light.map_or(0, |mut l| l.weight(time.elapsed_secs()));
         let delta = eye - (transform.translation.xz() + half);
         if delta.length_squared() > range_squared {
             visibility.set_if_neq(Visibility::Hidden);
@@ -239,31 +261,27 @@ pub fn fade_chunks(
             continue;
         }
         let key = (transform.translation.xz() / 16.).as_ivec2();
-        if air.horizon_distance > 0. {
-            if scene.is_ground(material)
-                && world.chunks.get(&key).is_some_and(|c| {
-                    c.light.is_some() && c.band.start == 0 && c.band.contains(&section)
-                })
-            {
-                mask.cover(key);
-            }
-            if (*visibility == Visibility::Hidden || tag.value != 0) && scene.has_backdrop(key) {
-                visibility.set_if_neq(Visibility::Inherited);
-                tag.set_if_neq(MeshTag::default());
-                continue;
-            }
+        let end = fog_end(&tag);
+        let hidden = *visibility == Visibility::Hidden;
+        if air.horizon_distance > 0.
+            && scene.is_ground(material)
+            && world.chunks.get(&key).is_some_and(|c| {
+                c.light.is_some() && c.band.start == 0 && c.band.contains(&section)
+            })
+        {
+            mask.cover(key);
         }
-        let end = if *visibility == Visibility::Hidden {
-            *visibility = Visibility::Inherited;
+        let end = if !hidden && end == 0. || air.horizon_distance > 0. && scene.has_backdrop(key) {
+            0.
+        } else if hidden {
             // The nearest corner lies on the camera's side of each center axis.
             (delta.abs() - half).length().max(0.001)
-        } else if tag.value != 0 {
-            f32::from_bits(tag.value) + step
         } else {
-            continue;
+            end + step
         };
+        visibility.set_if_neq(Visibility::Inherited);
         let haze_end = if end >= input.visibility { 0. } else { end };
-        tag.set_if_neq(MeshTag::new(haze_end.to_bits()));
+        tag.set_if_neq(terrain_tag(haze_end, weight));
     }
     scene.set_mask(&mut materials, mask);
 }

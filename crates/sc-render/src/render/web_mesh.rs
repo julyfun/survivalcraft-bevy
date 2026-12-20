@@ -5,7 +5,7 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues},
 };
-use js_sys::{Array, Float32Array, Int32Array, Uint16Array, Uint32Array};
+use js_sys::{Array, Float32Array, Int32Array, Uint8Array, Uint16Array, Uint32Array};
 use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
@@ -170,8 +170,8 @@ fn encode_mesh(mesh: &Mesh) -> Array {
         result.push(&values);
     }
     let packed_colors = match mesh.attribute(ATTRIBUTE_PACKED_COLOR) {
-        Some(VertexAttributeValues::Unorm16x4(values)) => {
-            Uint16Array::from(values.as_flattened()).into()
+        Some(VertexAttributeValues::Unorm8x4(values)) => {
+            Uint8Array::from(values.as_flattened()).into()
         }
         _ => JsValue::NULL,
     };
@@ -213,14 +213,12 @@ fn decode_mesh(data: Array) -> Mesh {
     }
     let packed = data.get(5);
     if !packed.is_null() {
-        let words = packed.unchecked_into::<Uint16Array>().to_vec();
-        let colors: Vec<[u16; 4]> = words
-            .chunks_exact(4)
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect();
+        let bytes = packed.unchecked_into::<Uint8Array>();
+        let mut colors = vec![[0; 4]; bytes.length() as usize / 4];
+        bytes.copy_to(colors.as_flattened_mut());
         mesh.insert_attribute(
             ATTRIBUTE_PACKED_COLOR,
-            VertexAttributeValues::Unorm16x4(colors),
+            VertexAttributeValues::Unorm8x4(colors),
         );
     }
     let indices = data.get(6);
