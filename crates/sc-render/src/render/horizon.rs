@@ -345,24 +345,21 @@ impl Coverage {
             .iter()
             .all(|(k, revision)| tiles.get(k).map(|t| t.revision) == *revision)
     }
-}
 
-struct Batch {
-    plan: Vec<Ring>,
-    meshes: Vec<(Coverage, Option<Mesh>)>,
-}
-
-impl Batch {
-    fn current(&self, plan: &[Ring], missing: &[Ring], tiles: &Tiles) -> bool {
-        self.plan == plan
-            && self
-                .meshes
-                .iter()
-                .map(|(c, _)| c.ring)
-                .eq(missing.iter().copied())
-            && self.meshes.iter().all(|(c, _)| c.current(tiles))
+    // Ring equality includes the finer grid at the seam. Its samples also
+    // participate in the revision check, including missing tiles.
+    fn claim(&self, missing: &mut Vec<Ring>, tiles: &Tiles) -> bool {
+        if let Some(i) = missing.iter().position(|&r| r == self.ring)
+            && self.current(tiles)
+        {
+            missing.swap_remove(i);
+            return true;
+        }
+        false
     }
 }
+
+type Batch = Vec<(Coverage, Option<Mesh>)>;
 
 #[derive(Default)]
 pub(super) struct Horizon {
@@ -409,50 +406,43 @@ impl Horizon {
         meshes: &mut Assets<Mesh>,
         world: &Terrain,
         tiles: &Tiles,
-        plan: Vec<Ring>,
+        mut missing: Vec<Ring>,
     ) {
         let mut keep = Vec::new();
-        let mut missing = Vec::new();
-        for &ring in &plan {
-            if self
-                .visible
-                .iter()
-                .any(|(c, _)| c.ring == ring && c.current(tiles))
-            {
-                keep.push(ring);
-            } else {
-                missing.push(ring);
+        for (coverage, _) in &self.visible {
+            if coverage.claim(&mut missing, tiles) {
+                keep.push(coverage.ring);
             }
         }
+        let mut batch = match &mut self.task {
+            Some(task) if !missing.is_empty() => {
+                let Some(mut batch) = check_ready(task) else {
+                    return;
+                };
+                batch.retain(|(c, _)| c.claim(&mut missing, tiles));
+                batch
+            }
+            _ => Vec::new(),
+        };
         if missing.is_empty() {
             self.task = None;
             if keep.len() != self.visible.len() {
                 self.retain(&keep, commands);
             }
-            return;
-        }
-        if let Some(task) = &mut self.task {
-            let Some(batch) = check_ready(task) else {
-                return;
-            };
-            self.task = None;
-            if batch.current(&plan, &missing, tiles) {
-                self.retain(&keep, commands);
-                for (coverage, mesh) in batch.meshes {
-                    let center = coverage.ring.center;
-                    let entity = mesh.map(|mesh| {
-                        commands
-                            .spawn((
-                                Mesh3d(meshes.add(mesh)),
-                                MeshMaterial3d(self.material.clone()),
-                                Transform::from_xyz(center.x as f32, 0., center.y as f32),
-                            ))
-                            .id()
-                    });
-                    self.visible.push((coverage, entity));
-                }
-                return;
+            for (coverage, mesh) in batch {
+                let center = coverage.ring.center;
+                let entity = mesh.map(|mesh| {
+                    commands
+                        .spawn((
+                            Mesh3d(meshes.add(mesh)),
+                            MeshMaterial3d(self.material.clone()),
+                            Transform::from_xyz(center.x as f32, 0., center.y as f32),
+                        ))
+                        .id()
+                });
+                self.visible.push((coverage, entity));
             }
+            return;
         }
         let tiles = tiles.clone();
         let geo = Geography::new(world.seed, world.continent());
@@ -464,11 +454,8 @@ impl Horizon {
                 flat,
                 seeds: HashMap::new(),
             };
-            let meshes = missing
-                .into_iter()
-                .map(|ring| ring.mesh(&mut surface))
-                .collect();
-            Batch { plan, meshes }
+            batch.extend(missing.into_iter().map(|ring| ring.mesh(&mut surface)));
+            batch
         }));
     }
 
@@ -712,29 +699,62 @@ mod tests {
         let left = TileKey::at(p, 8);
         let right = TileKey::at(IVec2::ZERO, 8);
         let mut tiles = Tiles::from([(left, tile(left, 1, 100))]);
-        let plan = sources(true, true).rings(Vec2::ZERO, 0);
-        let ring = plan[0];
-        let batch = |tiles: &Tiles| Batch {
-            plan: plan.clone(),
-            meshes: vec![ring.mesh(&mut surface(&geo, tiles))],
+        let plan = &sources(true, true).rings(Vec2::ZERO, 0)[..3];
+        let build = |tiles: &Tiles| {
+            let mut sampler = surface(&geo, tiles);
+            plan.iter().map(|r| r.mesh(&mut sampler)).collect::<Batch>()
         };
-        let old = batch(&tiles);
-        assert!(old.current(&plan, &[ring], &tiles));
-        assert!(!old.current(&plan[1..], &[ring], &tiles));
+        let remaining = |batch: &Batch, tiles: &Tiles| {
+            let mut missing = plan.to_vec();
+            for (coverage, _) in batch {
+                coverage.claim(&mut missing, tiles);
+            }
+            missing
+        };
+        let old = build(&tiles);
+        assert!(remaining(&old, &tiles).is_empty());
         tiles.insert(right, tile(right, 2, 200));
-        assert!(!old.current(&plan, &[ring], &tiles));
+        assert!(remaining(&old, &tiles) == plan[..2]);
         let mut deps = Revisions::new();
-        let v = surface(&geo, &tiles).at(ring, p, &mut deps).unwrap();
+        let v = surface(&geo, &tiles).at(plan[0], p, &mut deps).unwrap();
         assert_eq!(v.w, 150.);
         assert_eq!(deps.len(), 2);
-        let old = batch(&tiles);
+        let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);
         tiles.insert(outside, tile(outside, 3, 250));
-        assert!(old.current(&plan, &[ring], &tiles));
+        assert!(remaining(&old, &tiles).is_empty());
         tiles.insert(right, tile(right, 4, 220));
-        assert!(!old.current(&plan, &[ring], &tiles));
+        assert!(remaining(&old, &tiles) == plan[..2]);
         tiles.clear();
-        assert!(!old.current(&plan, &[ring], &tiles));
+        assert!(remaining(&old, &tiles) == plan[..2]);
+    }
+
+    #[test]
+    fn pending_rings_follow_snapped_edges_and_source_settings() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let mut sampler = surface(&geo, &tiles);
+        let s = sources(true, true);
+        let plan = s.rings(Vec2::ZERO, 0);
+        let mut moved = s.rings(Vec2::X * 5., 0);
+        let mut seed = sources(true, false).rings(Vec2::ZERO, 0);
+        for (i, ring) in plan[..3].iter().enumerate() {
+            let (coverage, _) = ring.mesh(&mut sampler);
+            assert_eq!(coverage.claim(&mut moved, &tiles), i == 2);
+            assert!(!coverage.claim(&mut seed, &tiles));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clearing_horizon_drops_pending_batch() {
+        let executor = bevy::tasks::ThreadExecutor::new();
+        let mut h = Horizon {
+            task: Some(executor.spawn(std::future::pending())),
+            ..default()
+        };
+        h.clear(&mut World::new().commands());
+        assert!(h.task.is_none());
     }
 
     #[test]
