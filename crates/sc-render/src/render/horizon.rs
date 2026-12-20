@@ -1,10 +1,12 @@
 //! One snapped grid for streamed and seed-derived terrain.
-use super::Landscape;
-use crate::air_fog_view::{self, FogMaterial};
+use super::{Landscape, TerrainMaterial};
+use crate::air_fog_view;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
+    shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use sc_client::{Player, Session, client::Client, options::Options};
@@ -54,7 +56,7 @@ impl Sources {
         while half * step < near {
             step *= 2;
         }
-        let mut hole = Hole::Voxels(voxel_hole(near, step, Vec2::splat(step as f32)));
+        let mut hole = Hole::None;
         let mut plan = Vec::new();
         loop {
             // Match the native ring that spans this footprint, even on a denser mesh.
@@ -111,7 +113,7 @@ struct Grid {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hole {
-    Voxels(i32),
+    None,
     Finer(IVec2, Grid),
 }
 
@@ -186,65 +188,26 @@ impl Surface<'_> {
     }
 }
 
-// Carving tests cell centers and visibility tests chunk centers. Reserve
-// both half-widths plus the ring's offset from the eye on each axis.
-fn voxel_hole(near: i32, step: i32, offset: Vec2) -> i32 {
-    let margin = offset.abs() + Vec2::splat(8. + step as f32 * 0.5);
-    (near - margin.length().ceil() as i32).max(0)
-}
-
-fn voxel_radius(eye: Vec2, radius: i32, ready: impl Fn(IVec2) -> bool) -> i32 {
-    let center = (eye / 16.).floor().as_ivec2();
-    if !ready(center) {
-        return 0;
-    }
-    let mut limit = (radius * 16).pow(2) as f32;
-    for z in -radius..=radius {
-        for x in -radius..=radius {
-            let key = center + IVec2::new(x, z);
-            let distance = eye.distance_squared((key * 16 + IVec2::splat(8)).as_vec2());
-            if distance < limit && !ready(key) {
-                limit = distance;
-            }
-        }
-    }
-    // Snap down to avoid rebuilding the inner ring on every step.
-    limit.sqrt() as i32 / 16 * 16
-}
-
 impl Ring {
     // Coarse inner edges reuse the fine ring's exact source and spacing.
     fn grid_at(self, p: IVec2) -> Option<(IVec2, Grid)> {
-        match self.hole {
-            Hole::Finer(center, grid) => {
-                let d = (p - center).abs().max_element();
-                let radius = self.half * self.step / 2;
-                if d <= radius {
-                    return (d == radius).then_some((center, grid));
-                }
-            }
-            Hole::Voxels(radius) => {
-                let inner = (radius - self.step).max(0);
-                if (p - self.center).length_squared() < inner * inner {
-                    return None;
-                }
+        if let Hole::Finer(center, grid) = self.hole {
+            let d = (p - center).abs().max_element();
+            let radius = self.half * self.step / 2;
+            if d <= radius {
+                return (d == radius).then_some((center, grid));
             }
         }
         Some((self.center, self.grid))
     }
 
     fn carved(self, offset: IVec2) -> bool {
-        match self.hole {
-            Hole::Voxels(radius) => {
-                (offset.as_vec2() + Vec2::splat(self.step as f32 * 0.5)).length_squared()
-                    < (radius * radius) as f32
-            }
-            Hole::Finer(center, _) => {
-                let local = self.center + offset - center;
-                let radius = self.half * self.step / 2;
-                local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
-            }
-        }
+        let Hole::Finer(center, _) = self.hole else {
+            return false;
+        };
+        let local = self.center + offset - center;
+        let radius = self.half * self.step / 2;
+        local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
     }
 
     fn mesh(self, surface: &mut Surface) -> (Coverage, Option<Mesh>) {
@@ -271,7 +234,7 @@ impl Ring {
             }
         }
         let mut indices = Vec::with_capacity(6 * side * side);
-        let mut gap = f32::INFINITY;
+        let mut cells = vec![0u32; ((side - 1).pow(2)).div_ceil(32)];
         let mut positions = Vec::with_capacity(vertices.len());
         let mut colors = Vec::with_capacity(vertices.len());
         for (i, vertex) in vertices.iter().enumerate() {
@@ -301,15 +264,8 @@ impl Ring {
             let j = i + side;
             if [i, i + 1, j, j + 1].iter().all(|&k| vertices[k].is_some()) {
                 indices.extend([i, j, i + 1, i + 1, j, j + 1].map(|k| k as u16));
-            } else {
-                // Distance from the snapped center to the closest missing cell.
-                gap = gap.min(
-                    offset
-                        .max(-offset - IVec2::splat(self.step))
-                        .max(IVec2::ZERO)
-                        .as_vec2()
-                        .length(),
-                );
+                let cell = z * (side - 1) + x;
+                cells[cell / 32] |= 1 << (cell % 32);
             }
         }
         let mesh = (!indices.is_empty()).then(|| {
@@ -318,7 +274,6 @@ impl Ring {
                 RenderAssetUsages::RENDER_WORLD,
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; side * side])
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
             .with_inserted_indices(Indices::U16(indices))
         });
@@ -326,7 +281,7 @@ impl Ring {
             Coverage {
                 ring: self,
                 revisions,
-                gap,
+                cells,
             },
             mesh,
         )
@@ -336,10 +291,26 @@ impl Ring {
 struct Coverage {
     ring: Ring,
     revisions: Revisions,
-    gap: f32,
+    cells: Vec<u32>,
 }
 
 impl Coverage {
+    // Only emitted quads count. A live tile can be missing on one side of a seam.
+    fn overlaps(&self, key: IVec2) -> bool {
+        let ring = self.ring;
+        let side = 2 * ring.half;
+        let pos = key * 16 - ring.center + IVec2::splat(ring.half * ring.step);
+        let cell = |p: IVec2| p.div_euclid(IVec2::splat(ring.step));
+        let lo = cell(pos).max(IVec2::ZERO);
+        let hi = cell(pos + IVec2::splat(15)).min(IVec2::splat(side - 1));
+        (lo.y..=hi.y).any(|z| {
+            (lo.x..=hi.x).any(|x| {
+                let i = (z * side + x) as usize;
+                self.cells[i / 32] & (1 << (i % 32)) != 0
+            })
+        })
+    }
+
     fn current(&self, tiles: &Tiles) -> bool {
         self.revisions
             .iter()
@@ -359,11 +330,77 @@ impl Coverage {
     }
 }
 
+// Two 64-bit chunk rows per uniform vector, centered on the camera chunk.
+#[derive(Clone, Copy, Default, PartialEq, bevy::render::render_resource::ShaderType)]
+pub(crate) struct ChunkMask {
+    origin: IVec2,
+    rows: [UVec4; 32],
+}
+
+impl ChunkMask {
+    pub(crate) fn new(eye: Vec2) -> Self {
+        Self {
+            origin: (eye / 16.).floor().as_ivec2() - IVec2::splat(32),
+            rows: default(),
+        }
+    }
+
+    pub(crate) fn cover(&mut self, key: IVec2) {
+        let p = (key - self.origin).as_uvec2();
+        if p.max_element() < 64 {
+            self.rows[(p.y / 2) as usize][(2 * (p.y % 2) + p.x / 32) as usize] |= 1 << (p.x % 32);
+        }
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct HorizonMaterial {
+    #[uniform(0)]
+    mask: ChunkMask,
+    #[uniform(1)]
+    light: f32,
+    #[storage(102, read_only, visibility(fragment))]
+    shared_fog: Handle<ShaderBuffer>,
+}
+
+impl Material for HorizonMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/horizon.wesl".into()
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
+impl Landscape {
+    pub(crate) fn is_ground(&self, material: &MeshMaterial3d<TerrainMaterial>) -> bool {
+        material.0 != self.fire_material
+    }
+
+    pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
+        self.horizon
+            .visible
+            .iter()
+            .any(|(c, e)| e.is_some() && c.overlaps(key))
+    }
+
+    pub(crate) fn set_mask(&self, materials: &mut Assets<HorizonMaterial>, mask: ChunkMask) {
+        if let Some(mut mat) = materials.get_mut(&self.horizon.material)
+            && mat.mask != mask
+        {
+            mat.mask = mask;
+        }
+    }
+}
+
 type Batch = Vec<(Coverage, Option<Mesh>)>;
 
 #[derive(Default)]
 pub(super) struct Horizon {
-    material: Handle<FogMaterial>,
+    material: Handle<HorizonMaterial>,
     visible: Vec<(Coverage, Option<Entity>)>,
     task: Option<Task<Batch>>,
 }
@@ -374,20 +411,19 @@ impl Horizon {
         self.retain(&[], commands);
     }
 
-    fn light(&mut self, world: &Terrain, materials: &mut Assets<FogMaterial>) {
+    fn light(&mut self, world: &Terrain, materials: &mut Assets<HorizonMaterial>) {
         let env = &world.environment;
         let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
-        let color = Color::srgb(light, light, light);
         if let Some(mut mat) = materials.get_mut(&self.material) {
-            if mat.base.base_color != color {
-                mat.base.base_color = color;
+            if mat.light != light {
+                mat.light = light;
             }
         } else {
-            self.material = materials.add(air_fog_view::material(StandardMaterial {
-                base_color: color,
-                unlit: true,
-                ..default()
-            }));
+            self.material = materials.add(HorizonMaterial {
+                mask: default(),
+                light,
+                shared_fog: Handle::default(),
+            });
         }
     }
 
@@ -460,7 +496,7 @@ impl Horizon {
         }));
     }
 
-    fn ready_distance(&self, eye: Vec2, near: i32, requested: i32) -> f32 {
+    fn ready_distance(&self, eye: Vec2, requested: i32) -> f32 {
         let Some((outer, _)) = self
             .visible
             .iter()
@@ -471,17 +507,7 @@ impl Horizon {
         };
         let ring = outer.ring;
         let offset = (eye - ring.center.as_vec2()).abs().max_element();
-        let mut covered = (ring.half * ring.step) as f32 - offset.max(ring.step as f32);
-        for (c, _) in &self.visible {
-            let offset = eye - c.ring.center.as_vec2();
-            if let Hole::Voxels(radius) = c.ring.hole
-                && radius > voxel_hole(near, c.ring.step, offset)
-                && c.ring.carved(IVec2::ZERO)
-            {
-                return 0.;
-            }
-            covered = covered.min(c.gap - offset.length());
-        }
+        let covered = (ring.half * ring.step) as f32 - offset.max(ring.step as f32);
         covered.clamp(0., requested as f32)
     }
 }
@@ -491,7 +517,7 @@ pub fn update(
     (client, options, game): (Res<Client>, Res<Options>, Res<Session>),
     world: Res<Terrain>,
     mut scene: ResMut<Landscape>,
-    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<FogMaterial>>),
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
     mut camera: Single<(&Transform, &mut Projection), With<Player>>,
 ) {
@@ -502,12 +528,7 @@ pub fn update(
     sources.seed.enabled &= client.seed_terrain_available;
     let eye = camera.0.translation.xz();
     let requested = sources.distance();
-    let Landscape {
-        horizon,
-        meshes: chunks,
-        cutout_meshes,
-        ..
-    } = &mut *scene;
+    let horizon = &mut scene.horizon;
     air.horizon_distance = if requested == 0 || client.avatar.is_none() {
         horizon.clear(&mut commands);
         0.
@@ -519,28 +540,14 @@ pub fn update(
             horizon.clear(&mut commands);
         }
         horizon.light(&world, &mut materials);
-        let eye_section =
-            (camera.0.translation.y as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
-        let near = voxel_radius(eye, options.mesh_radius(&client), |key| {
-            let Some((chunk, sections)) = world.chunks.get(&key).zip(chunks.get(&key)) else {
-                return false;
-            };
-            // fade_chunks applies this frame's center distance after the horizon update.
-            chunk.light.is_some()
-                && chunk.band.start == 0
-                && chunk.band.contains(&eye_section)
-                && (!sections.is_empty()
-                    || cutout_meshes.contains_key(&key)
-                    || !world.mesh_pending(key))
-        });
         horizon.refresh(
             &mut commands,
             &mut meshes,
             &world,
             &client.horizon_tiles,
-            sources.rings(eye, near),
+            sources.rings(eye, options.mesh_radius(&client) * 16),
         );
-        horizon.ready_distance(eye, near, requested)
+        horizon.ready_distance(eye, requested)
     };
     let far = far(air.horizon_distance);
     if let Projection::Perspective(p) = camera.1.bypass_change_detection()
@@ -649,8 +656,8 @@ mod tests {
         assert_eq!(read(true, true, &tiles), Some(seed));
         assert_eq!(read(false, true, &tiles), None);
         let near = sources(true, true).rings(Vec2::ZERO, 64)[0];
-        assert!(near.carved(IVec2::ZERO));
-        assert!(near.grid_at(near.center).is_none());
+        assert!(!near.carved(IVec2::ZERO));
+        assert!(near.grid_at(near.center).is_some());
         assert!(!near.carved(IVec2::splat(64)));
     }
 
@@ -759,10 +766,10 @@ mod tests {
     }
 
     #[test]
-    fn fog_range_tracks_committed_coverage_and_stops_at_holes() {
+    fn fog_range_tracks_the_outer_ring_independently_of_local_gaps() {
         let geo = Geography::new(1, default());
         let mut h = Horizon::default();
-        let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, 0, d);
+        let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, d);
         assert_eq!(ready(&h, 9728), 0.);
         let build = |s: Sources, tiles: &Tiles, near| {
             let mut sampler = surface(&geo, tiles);
@@ -785,29 +792,23 @@ mod tests {
         assert_eq!(ready(&h, 2048), 2048.);
         tiles.remove(&TileKey::at(IVec2::ZERO, 32));
         h.visible = build(live, &tiles, 0);
-        assert!((160.0..384.).contains(&ready(&h, 2048)));
+        assert_eq!(ready(&h, 2048), 2048.);
+        assert!(!h.visible.iter().any(|(c, _)| c.overlaps(IVec2::splat(16))));
         h.visible = build(sources(true, true), &tiles, 0);
         assert_eq!(ready(&h, 19456), 9728.);
         assert_eq!(ready(&h, 2432), 2432.);
-        assert_eq!(h.ready_distance(Vec2::splat(12000.), 0, 9728), 0.);
+        assert_eq!(h.ready_distance(Vec2::splat(12000.), 9728), 0.);
 
         h.visible = build(sources(true, false), &tiles, 64);
         h.visible.reverse();
-        assert_eq!(h.ready_distance(Vec2::splat(4.), 64, 9728), 9728.);
-        assert_eq!(h.ready_distance(Vec2::splat(5.), 64, 9728), 0.);
-        assert_eq!(h.ready_distance(Vec2::ZERO, 48, 9728), 0.);
-        assert_eq!(h.ready_distance(Vec2::ZERO, 64, 9728), 9728.);
+        for x in [4., 5.] {
+            assert_eq!(h.ready_distance(Vec2::splat(x), 9728), 9728.);
+        }
+        assert!(h.visible.iter().any(|(c, _)| c.overlaps(IVec2::ZERO)));
 
         let mut low = sources(true, false);
         low.seed.quality = Low;
         h.visible = build(low, &tiles, 32);
         assert_eq!(ready(&h, 9728), 9728.);
-    }
-    #[test]
-    fn voxel_hole_stops_before_unmeshed_ground() {
-        let eye = Vec2::new(-8., 8.);
-        assert_eq!(voxel_radius(eye, 4, |_| true), 64);
-        assert_eq!(voxel_radius(eye, 4, |_| false), 0);
-        assert_eq!(voxel_radius(eye, 4, |k| k != IVec2::new(-3, 0)), 32);
     }
 }

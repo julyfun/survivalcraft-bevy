@@ -1,13 +1,11 @@
 //! Shared source fog parameters for world surfaces, models and particles.
-use sc_client::{
-    Player,
-    Session,
-};
 use crate::{
     air_fog::{self, Fog, Input},
-    render::TerrainMaterial,
+    render::{
+        Landscape, TerrainMaterial,
+        horizon::{ChunkMask, HorizonMaterial},
+    },
 };
-use sc_world::terrain::{Terrain, key};
 use bevy::{
     mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
@@ -18,6 +16,8 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use sc_client::{Player, Session};
+use sc_world::terrain::{Terrain, key};
 pub type FogMaterial = ExtendedMaterial<StandardMaterial, FogExtension>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct Uniform {
@@ -206,14 +206,21 @@ pub fn update(
     state.fog = Some(fog);
 }
 
-/// Hidden chunks start at the nearest corner when their center comes into range.
-/// A visible mesh with a zero tag uses the full scene haze.
+/// Resolve visibility and horizon ownership together, before render extraction.
 pub fn fade_chunks(
     air: Res<Presentation>,
     time: Res<Time<Real>>,
+    world: Res<Terrain>,
+    scene: Res<Landscape>,
+    mut materials: ResMut<Assets<HorizonMaterial>>,
     mut chunks: Query<
-        (&Transform, &mut MeshTag, &mut Visibility),
-        With<MeshMaterial3d<TerrainMaterial>>,
+        (
+            &Transform,
+            &MeshMaterial3d<TerrainMaterial>,
+            &mut MeshTag,
+            &mut Visibility,
+        ),
+        With<Mesh3d>,
     >,
 ) {
     let Some(input) = air.input else { return };
@@ -221,12 +228,29 @@ pub fn fade_chunks(
     let half = Vec2::splat(8.);
     let range_squared = input.visibility * input.visibility;
     let step = 32. * time.delta_secs();
-    for (transform, mut tag, mut visibility) in &mut chunks {
+    let mut mask = ChunkMask::new(eye);
+    let section = (input.eye[1] as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
+    for (transform, material, mut tag, mut visibility) in &mut chunks {
         let delta = eye - (transform.translation.xz() + half);
         if delta.length_squared() > range_squared {
             visibility.set_if_neq(Visibility::Hidden);
             tag.set_if_neq(MeshTag::default());
             continue;
+        }
+        let key = (transform.translation.xz() / 16.).as_ivec2();
+        if air.horizon_distance > 0. {
+            if scene.is_ground(material)
+                && world.chunks.get(&key).is_some_and(|c| {
+                    c.light.is_some() && c.band.start == 0 && c.band.contains(&section)
+                })
+            {
+                mask.cover(key);
+            }
+            if (*visibility == Visibility::Hidden || tag.value != 0) && scene.has_backdrop(key) {
+                visibility.set_if_neq(Visibility::Inherited);
+                tag.set_if_neq(MeshTag::default());
+                continue;
+            }
         }
         let end = if *visibility == Visibility::Hidden {
             *visibility = Visibility::Inherited;
@@ -240,4 +264,5 @@ pub fn fade_chunks(
         let haze_end = if end >= input.visibility { 0. } else { end };
         tag.set_if_neq(MeshTag::new(haze_end.to_bits()));
     }
+    scene.set_mask(&mut materials, mask);
 }
