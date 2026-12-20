@@ -22,7 +22,7 @@ pub type FogMaterial = ExtendedMaterial<StandardMaterial, FogExtension>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
 pub struct Uniform {
     pub color: Vec4,
-    /// start, density, vertical distance multiplier, enabled
+    /// start, density, vertical distance multiplier, haze gain (1 = linear, <= 0 = off)
     pub haze: Vec4,
     /// bottom, top, density, fragment-alpha policy (otherwise vertex alpha)
     pub layer: Vec4,
@@ -32,7 +32,7 @@ impl Uniform {
         let c = Color::srgb_u8(fog.color[0], fog.color[1], fog.color[2]).to_linear();
         Self {
             color: Vec4::new(c.red, c.green, c.blue, 1.),
-            haze: Vec4::new(fog.start, fog.density, fog.vertical, 1.),
+            haze: Vec4::new(fog.start, fog.density, fog.vertical, fog.haze_gain()),
             layer: Vec4::new(fog.bottom, fog.top, fog.fog_density, 0.),
         }
     }
@@ -177,6 +177,7 @@ pub fn update(
             top: f.top,
             fog_density: f.fog_density,
             vertical: f.vertical,
+            extended: false,
         },
     );
     let uniform = Uniform::from_fog(&active);

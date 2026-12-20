@@ -51,6 +51,8 @@ pub struct Fog {
     pub top: f32,
     pub fog_density: f32,
     pub vertical: f32,
+    #[serde(default)]
+    pub extended: bool,
 }
 impl Fog {
     pub fn extend_to_horizon(&mut self, rain: f32, distance: f32) {
@@ -58,21 +60,36 @@ impl Fog {
         self.start = lerp(64_f32.min(distance * 0.5), 0., haze);
         self.density = 1. / (lerp(distance, distance.min(384.), haze) - self.start);
         self.vertical = lerp(HORIZON_VERTICAL, 1., haze);
+        self.extended = true;
     }
 
+    pub(crate) fn haze_gain(&self) -> f32 {
+        if self.extended { 4. } else { 1. }
+    }
+
+    fn layer_position(&self, y: f32) -> f32 {
+        ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.)
+    }
     fn integral(&self, y: f32) -> f32 {
-        let t = ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.);
+        let t = self.layer_position(y);
         t * t * (3. - 2. * t) * (self.top - self.bottom) + self.bottom
     }
-    /// Source CPU formula intentionally retains its 0/0 for equal eye/target Y.
-    /// The rendering shader uses the derivative limit for horizontal rays.
     pub fn factor(&self, eye: [f32; 3], point: [f32; 3], haze: bool) -> f32 {
         let mut v = std::array::from_fn(|i| eye[i] - point[i]);
+        let dy = v[1];
         v[1] *= self.vertical;
         let n = length(v);
-        let layer = (self.integral(eye[1]) - self.integral(point[1])) / (eye[1] - point[1]);
+        // Extended views use the shader's horizontal limit of the layer integral.
+        let layer = if self.extended && dy.abs() <= 0.00001 {
+            let t = self.layer_position(eye[1]);
+            6. * t * (1. - t)
+        } else {
+            (self.integral(eye[1]) - self.integral(point[1])) / dy
+        };
         let base = if haze {
-            (self.density * (n - self.start)).clamp(0., 1.)
+            let t = (self.density * (n - self.start)).clamp(0., 1.);
+            let gain = self.haze_gain();
+            gain * t / (1. + (gain - 1.) * t)
         } else {
             0.
         };
@@ -149,6 +166,7 @@ pub fn parameters(input: &Input) -> Fog {
         bottom,
         top: bottom + thickness,
         fog_density: density,
+        extended: false,
         vertical: lerp(
             input.visibility / 256.,
             input.visibility / 128.,

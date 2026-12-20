@@ -22,7 +22,10 @@ fn factor(air:AirFog,eye:vec3<f32>,point:vec3<f32>)->f32 {
     let t=clamp((eye.y-air.layer.x)/(air.layer.y-air.layer.x),0.0,1.0);
     var average=6.0*t*(1.0-t);
     if abs(delta.y)>0.00001 {average=(integral(air,eye.y)-integral(air,point.y))/delta.y;}
-    return clamp(clamp(air.haze.y*(distance-air.haze.x),0.0,1.0)+average*air.layer.z*distance,0.0,1.0);
+    var base=clamp(air.haze.y*(distance-air.haze.x),0.0,1.0);
+    let gain=air.haze.w;
+    if gain>1.0 {base=gain*base/(1.0+(gain-1.0)*base);}
+    return clamp(base+average*air.layer.z*distance,0.0,1.0);
 }
 fn linear_to_srgb(rgb:vec3<f32>)->vec3<f32> {
     let c=max(rgb,vec3<f32>(0.0));
