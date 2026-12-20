@@ -149,9 +149,14 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    fn mark(&mut self, k: TileKey, now: Instant) {
-        let dirty = self.dirty.entry(k).or_insert_with(|| Dirty::new(now));
-        dirty.next = dirty.deadline.min(now + INTERVAL);
+    fn mark(&mut self, chunk: IVec2, max_level: u32, now: Instant) {
+        for step in self.settings.steps().take_while(|s| s.ilog2() <= max_level) {
+            let k = TileKey::at(chunk * 16, step);
+            if self.tiles.contains_key(&k) || self.jobs.contains_key(&k) {
+                let dirty = self.dirty.entry(k).or_insert_with(|| Dirty::new(now));
+                dirty.next = dirty.deadline.min(now + INTERVAL);
+            }
+        }
     }
 
     fn start(&mut self, world: &Terrain, key: TileKey) {
@@ -187,13 +192,7 @@ impl Cache {
         });
         for (key, result) in complete {
             match result {
-                Ok(samples) => {
-                    self.finish(key, samples);
-                    if let Some(dirty) = self.dirty.get_mut(&key) {
-                        dirty.next = now + INTERVAL;
-                        dirty.deadline = dirty.deadline.max(dirty.next);
-                    }
-                }
+                Ok(samples) => self.finish(key, samples),
                 Err(e) => {
                     warn!("Failed to sample terrain {key:?}: {e}");
                     self.dirty.insert(key, Dirty::new(now));
@@ -287,17 +286,11 @@ impl Runtime {
         dead: &mut Vec<usize>,
     ) {
         let cache = &mut self.horizon;
-        let settings = cache.settings;
         let now = self.egress.last;
-        for chunk in self.core.simulation.drain_surface_changes() {
-            for step in settings.steps() {
-                let k = TileKey::at(chunk * 16, step);
-                if cache.tiles.contains_key(&k) || cache.jobs.contains_key(&k) {
-                    cache.mark(k, now);
-                }
-            }
+        for (chunk, max_level) in self.core.simulation.drain_surface_changes() {
+            cache.mark(chunk, max_level, now);
         }
-        if !settings.enabled || ready.is_empty() || self.core.simulation_error.is_some() {
+        if !cache.settings.enabled || ready.is_empty() || self.core.simulation_error.is_some() {
             return;
         }
         let tick = self.core.tick() as usize;
@@ -372,6 +365,15 @@ mod tests {
         assert_eq!(height(&world), 160);
     }
 
+    fn drain_jobs(cache: &mut Cache, world: &Terrain, now: Instant) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !cache.jobs.is_empty() {
+            assert!(Instant::now() < deadline);
+            cache.refresh(world, now);
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn horizon_priority_and_shared_delivery() {
         let (io, mut receiver) = local_pair();
@@ -403,12 +405,7 @@ mod tests {
         let world = Terrain::new(42, true);
         peer.send_horizon(&world, &mut cache, &mut budget).unwrap();
         assert_eq!(cache.jobs.len(), MAX_JOBS);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !cache.jobs.is_empty() {
-            assert!(Instant::now() < deadline);
-            cache.refresh(&world, Instant::now());
-            thread::yield_now();
-        }
+        drain_jobs(&mut cache, &world, Instant::now());
         assert_eq!(cache.tiles.len(), MAX_JOBS);
         peer.send_horizon(&world, &mut cache, &mut budget).unwrap();
         let messages = receiver.receive().unwrap();
@@ -456,17 +453,56 @@ mod tests {
     }
 
     #[test]
+    fn horizon_dirty_tiles_match_resampling() {
+        let mut sim = sc_sim::simulation::AuthorityWorld::new().unwrap();
+        let mut cache = Cache::default();
+        let cells = [(-24, 8), (-32, 0), (-31, 1), (-16, -8), (1, -16), (0, 0)]
+            .map(|(x, z)| IVec3::new(x, 150, z));
+        for p in cells {
+            sim.terrain_mut().ensure(key(p));
+        }
+        for &chunk in sim.terrain().chunks.keys() {
+            for step in cache.settings.steps() {
+                let k = TileKey::at(chunk * 16, step);
+                cache.finish(k, extract(sim.terrain(), k)().unwrap());
+            }
+        }
+        for p in cells {
+            assert!(sim.stage_terrain_edit(p, 3));
+        }
+        let mut fault = None;
+        sim.flush_terrain_changes(Default::default(), false, &mut fault);
+        assert_eq!(fault, None);
+        let changes = sim.drain_surface_changes().collect::<Vec<_>>();
+        assert_eq!(changes.len(), 4);
+        for (chunk, level) in changes {
+            cache.mark(chunk, level, Instant::now());
+        }
+        for (&k, tile) in &cache.tiles {
+            let changed = tile.samples != extract(sim.terrain(), k)().unwrap();
+            assert_eq!(cache.dirty.contains_key(&k), changed, "{k:?}");
+        }
+    }
+
+    #[test]
     fn horizon_coalesces_continuous_edits() {
         let mut cache = Cache::default();
+        let mut world = Terrain::new(42, true);
         let now = Instant::now();
-        let key = TileKey::at(IVec2::ZERO, 4);
+        let key = TileKey::at(IVec2::ZERO, 8);
+        cache.start(&world, key);
+        world.edit(IVec3::new(0, 150, 0), 3);
         for i in 0..5 {
             let t = now + Duration::from_millis(i * 400);
-            cache.mark(key, t);
+            cache.mark(IVec2::ZERO, key.step.ilog2(), t);
             assert!(cache.dirty[&key].next > t);
             assert!(cache.dirty[&key].next <= t + INTERVAL);
         }
         assert_eq!(cache.dirty.len(), 1);
-        assert_eq!(cache.dirty[&key].next, now + Duration::from_secs(2));
+        let due = now + Duration::from_secs(2);
+        assert_eq!(cache.dirty[&key].next, due);
+        drain_jobs(&mut cache, &world, due);
+        assert!(cache.dirty.is_empty());
+        assert_eq!(cache.tiles[&key].samples[0][0], 150);
     }
 }
