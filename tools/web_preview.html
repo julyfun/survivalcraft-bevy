@@ -735,6 +735,14 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
+    window.loadGameSeedGen = () => {
+        try { return localStorage.getItem("survivalcraft-seed-gen") ?? undefined; }
+        catch { return undefined; }
+    };
+    window.saveGameSeedGen = (value) => {
+        try { localStorage.setItem("survivalcraft-seed-gen", value); return true; }
+        catch { return false; }
+    };
     window.loadGameViewDistance = () => {
         try {
             const value = Number(localStorage.getItem("survivalcraft-view-distance"));

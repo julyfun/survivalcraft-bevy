@@ -136,6 +136,8 @@ pub struct Settings {
     pub mode: u8,
     #[serde(rename = "Balance", default)]
     pub balance: crate::balance::Balance,
+    #[serde(rename = "LiveTerrain")]
+    pub live_terrain: crate::horizon::HorizonSettings<crate::horizon::LiveDistance>,
     #[serde(rename = "EnvironmentBehaviorMode")]
     pub environment: u8,
     #[serde(rename = "TimeOfDayMode")]
@@ -201,6 +203,7 @@ impl Default for Settings {
             seed: String::new(),
             mode: 2,
             balance: crate::balance::Balance::default(),
+            live_terrain: Default::default(),
             environment: 0,
             time_mode: 0,
             seasons: true,
@@ -237,6 +240,7 @@ impl Settings {
             original_version: rules.original_serialization_version.clone(),
             mode: rules.mode as u8,
             balance: rules.balance.clone(),
+            live_terrain: rules.live_terrain,
             respawn: rules.adventure_respawn,
             mechanics: rules.survival_mechanics,
             supernatural: rules.supernatural,
@@ -272,6 +276,7 @@ impl Settings {
             original_serialization_version: self.original_version.clone(),
             mode,
             balance: self.balance.clone(),
+            live_terrain: self.live_terrain,
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
             supernatural: self.supernatural,
@@ -431,6 +436,7 @@ impl Settings {
             && self.original_version == other.original_version
             && self.mode == other.mode
             && self.balance == other.balance
+            && self.live_terrain == other.live_terrain
             && self.environment == other.environment
             && self.time_mode == other.time_mode
             && self.seasons == other.seasons
@@ -480,6 +486,28 @@ pub struct ModifyStatus {
     pub upload_enabled: bool,
     pub error_visible: bool,
     pub description_visible: bool,
+}
+
+#[test]
+fn live_terrain_round_trips_through_world_rules() {
+    use crate::horizon::{LiveDistance, VertexQuality};
+    let original = Settings {
+        name: "Hills".into(),
+        ..Settings::default()
+    };
+    let mut edited = original.clone();
+    assert!(edited.live_terrain.enabled);
+    edited.live_terrain.distance = LiveDistance::M4096;
+    assert!(!edited.live_equal(&original));
+    edited.live_terrain.quality = VertexQuality::Ultra;
+    edited.live_terrain.enabled = false;
+    let rules = edited.validate_supported().unwrap();
+    let mut json = serde_json::to_value(&rules).unwrap();
+    let loaded = serde_json::from_value(json.clone()).unwrap();
+    edited.validate_saved(&loaded).unwrap();
+    assert!(original.validate_saved(&loaded).is_err());
+    json["live_terrain"]["distance"] = "M19456".into();
+    assert!(serde_json::from_value::<world_rules::Rules>(json).is_err());
 }
 
 #[test]

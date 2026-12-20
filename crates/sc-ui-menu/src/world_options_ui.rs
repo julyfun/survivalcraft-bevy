@@ -2,7 +2,9 @@
 use super::*;
 use crate::{client_options::state_key, option_rows};
 use bevy::ui_widgets::{SliderRange, SliderStep, SliderValue, ValueChange};
-use sc_core::noise::{BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS, is_flat_terrain, is_island_terrain};
+use sc_core::noise::{
+    BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS, is_flat_terrain, is_island_terrain,
+};
 use sc_ui_hud::ui::pause;
 use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
 
@@ -31,6 +33,7 @@ pub enum Selector {
     Mode,
     Terrain,
     Surface,
+    LiveTerrain(HorizonField),
     Balance,
     JoinAccess,
 }
@@ -43,6 +46,7 @@ impl Selector {
             }
             Self::Terrain => page == Page::WorldOptions && browser.can_edit_terrain(),
             Self::Surface => Self::Terrain.enabled(page, browser) && browser.form.terrain >= 2,
+            Self::LiveTerrain(_) => page == Page::WorldOptions && browser.form.live_terrain.enabled,
             Self::Balance => page == Page::WorldOptions,
             Self::JoinAccess => page == Page::WorldOptions && !browser.is_web_local_world(),
         }
@@ -75,105 +79,83 @@ pub(super) fn selection_dialog(
         Selector::Mode => "ui-world-select-mode",
         Selector::Terrain => "ui-pause-stat-terrain",
         Selector::Surface => "ui-option-surface",
+        Selector::LiveTerrain(field) => field.title(),
         Selector::Balance => "ui-world-select-balance",
         Selector::JoinAccess => "ui-world-select-join-access",
     };
-    frontend::modal_list_dialog(
-        commands,
-        (Text::new(""), Localized(title)),
-        620.,
-        420.,
-        |p| {
-            let mut row = |name: String, description: String, action| {
-                let disabled =
-                    matches!(action, Action::Terrain(mode) if !browser.form.allows_terrain(mode));
-                let node = Node {
-                    width: Val::Percent(100.),
-                    padding: UiRect::axes(px(14.), px(12.)),
-                    flex_shrink: 0.,
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(4.),
-                    ..default()
-                };
-                let mut button = p.spawn((Button, action, node, BackgroundColor(Color::NONE)));
-                button.with_child((
-                    text(&name, 30.),
-                    TextColor(if disabled {
-                        frontend::DISABLED_TEXT
-                    } else {
-                        Color::WHITE
-                    }),
-                    TextLayout::justify(Justify::Center),
-                ));
-                let description = if disabled {
-                    button.insert(InteractionDisabled);
-                    locale.text("ui-option-flat-creative")
-                } else {
-                    button.observe(activate);
-                    description
-                };
-                if !description.is_empty() {
-                    button.with_child((
-                        text(&sc_ui_hud::ui::widen_word_spaces(description, locale), 18.),
-                        TextColor(Color::srgb_u8(144, 144, 144)),
-                        TextLayout::justify(Justify::Center),
-                    ));
-                }
+    option_rows::selection_dialog(commands, title, |p| {
+        let mut row = |name: String, description: String, action| {
+            let disabled =
+                matches!(action, Action::Terrain(mode) if !browser.form.allows_terrain(mode));
+            let description = if disabled {
+                locale.text("ui-option-flat-creative")
+            } else {
+                description
             };
-            match selector {
-                Selector::Terrain => {
-                    for (mode, key) in pause::TERRAIN_KEYS.into_iter().enumerate() {
-                        row(locale.text(key), String::new(), Action::Terrain(mode as u8));
-                    }
-                }
-                Selector::Surface => {
-                    for id in SURFACE_BLOCKS {
-                        row(
-                            pause::block_name(locale, id),
-                            String::new(),
-                            Action::Surface(id),
-                        );
-                    }
-                }
-                Selector::Mode => {
-                    use sc_world::world_browser::{EDIT_MODES, NEW_MODES};
-                    let modes = if page == Page::Properties {
-                        &EDIT_MODES[..]
-                    } else {
-                        &NEW_MODES[..]
-                    };
-                    for &mode in modes {
-                        row(
-                            locale.text(mode_key(mode)),
-                            locale.mode_description(Mode::ALL[mode as usize]),
-                            Action::Choose(mode),
-                        );
-                    }
-                }
-                Selector::Balance => {
-                    for preset in Preset::ALL {
-                        let key = preset_key(preset);
-                        row(
-                            locale.text(key),
-                            locale.text(&format!("{key}-description")),
-                            Action::ChooseBalance(preset),
-                        );
-                    }
-                }
-                Selector::JoinAccess => {
-                    for access in JoinAccess::ALL {
-                        let key = join_access_key(access);
-                        row(
-                            locale.text(key),
-                            locale.text(&format!("{key}-description")),
-                            Action::ChooseJoinAccess(access),
-                        );
-                    }
+            option_rows::selection_row(p, locale, &name, description, action, disabled)
+                .observe(activate);
+        };
+        match selector {
+            Selector::Terrain => {
+                for (mode, key) in pause::TERRAIN_KEYS.into_iter().enumerate() {
+                    row(locale.text(key), String::new(), Action::Terrain(mode as u8));
                 }
             }
-        },
-    )
+            Selector::Surface => {
+                for id in SURFACE_BLOCKS {
+                    row(
+                        pause::block_name(locale, id),
+                        String::new(),
+                        Action::Surface(id),
+                    );
+                }
+            }
+            Selector::Mode => {
+                use sc_world::world_browser::{EDIT_MODES, NEW_MODES};
+                let modes = if page == Page::Properties {
+                    &EDIT_MODES[..]
+                } else {
+                    &NEW_MODES[..]
+                };
+                for &mode in modes {
+                    row(
+                        locale.text(mode_key(mode)),
+                        locale.mode_description(Mode::ALL[mode as usize]),
+                        Action::Choose(mode),
+                    );
+                }
+            }
+            Selector::LiveTerrain(field) => {
+                for (label, settings) in
+                    field.choices(locale, browser.form.live_terrain, LiveDistance::ALL, |d| {
+                        d as i32
+                    })
+                {
+                    row(label, String::new(), Action::ChooseLiveTerrain(settings));
+                }
+            }
+            Selector::Balance => {
+                for preset in Preset::ALL {
+                    let key = preset_key(preset);
+                    row(
+                        locale.text(key),
+                        locale.text(&format!("{key}-description")),
+                        Action::ChooseBalance(preset),
+                    );
+                }
+            }
+            Selector::JoinAccess => {
+                for access in JoinAccess::ALL {
+                    let key = join_access_key(access);
+                    row(
+                        locale.text(key),
+                        locale.text(&format!("{key}-description")),
+                        Action::ChooseJoinAccess(access),
+                    );
+                }
+            }
+        }
+    })
 }
 
 pub(super) fn description_key(option: PlayerOption) -> &'static str {
@@ -501,6 +483,29 @@ pub(super) fn draw(
                 button(p, option.label, state_key(on), Action::Extension(option));
             }
         }
+        let live = form.live_terrain;
+        button(
+            p,
+            "ui-option-live-terrain",
+            state_key(live.enabled),
+            Action::ToggleLiveTerrain,
+        );
+        button_row(
+            p,
+            browser,
+            "ui-option-live-distance",
+            Action::OpenList(Selector::LiveTerrain(HorizonField::Distance)),
+            frontend::button_text(
+                &option_rows::distance_label(locale, live.distance as i32),
+                option_rows::VALUE_SIZE,
+            ),
+        );
+        button(
+            p,
+            "ui-option-live-quality",
+            option_rows::quality_key(live.quality),
+            Action::OpenList(Selector::LiveTerrain(HorizonField::Quality)),
+        );
         button(
             p,
             "ui-option-balance",

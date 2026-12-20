@@ -12,11 +12,12 @@ use bevy::{
     },
 };
 use sc_client::Session;
-use sc_i18n::i18n::Localized;
+use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::{
     self,
     frontend::{self, ButtonStyle},
 };
+use sc_world::horizon::{HorizonSettings, VertexQuality};
 
 pub const HEIGHT: f32 = 60.;
 pub const GAP: f32 = 6.;
@@ -24,12 +25,128 @@ pub const BUTTON_WIDTH: f32 = 310.;
 pub const LABEL_SIZE: f32 = 18.;
 pub const VALUE_SIZE: f32 = 24.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HorizonField {
+    Distance,
+    Quality,
+}
+
+impl HorizonField {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Distance => "ui-select-horizon-distance",
+            Self::Quality => "ui-select-horizon-quality",
+        }
+    }
+
+    pub fn choices<D: Copy>(
+        self,
+        locale: &I18n,
+        current: HorizonSettings<D>,
+        distances: [D; 4],
+        meters: impl Fn(D) -> i32,
+    ) -> [(String, HorizonSettings<D>); 4] {
+        use VertexQuality::*;
+        match self {
+            Self::Distance => distances.map(|distance| {
+                (
+                    distance_label(locale, meters(distance)),
+                    HorizonSettings {
+                        distance,
+                        ..current
+                    },
+                )
+            }),
+            Self::Quality => [Low, Medium, High, Ultra].map(|quality| {
+                (
+                    locale.text(quality_key(quality)),
+                    HorizonSettings { quality, ..current },
+                )
+            }),
+        }
+    }
+}
+
+pub fn distance_label(locale: &I18n, meters: i32) -> String {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("meters", meters);
+    locale.format("ui-setting-distance-value", Some(&args))
+}
+
+pub fn quality_key(quality: VertexQuality) -> &'static str {
+    match quality {
+        VertexQuality::Low => "ui-horizon-low",
+        VertexQuality::Medium => "ui-horizon-medium",
+        VertexQuality::High => "ui-horizon-high",
+        VertexQuality::Ultra => "ui-horizon-ultra",
+    }
+}
+
+pub fn selection_dialog(
+    commands: &mut Commands,
+    title: &'static str,
+    items: impl FnOnce(&mut ChildSpawnerCommands),
+) -> frontend::ModalDialog {
+    frontend::modal_list_dialog(
+        commands,
+        (Text::new(""), Localized(title)),
+        620.,
+        420.,
+        items,
+    )
+}
+
+pub fn description(p: &mut ChildSpawnerCommands, locale: &I18n, value: String) {
+    p.spawn((
+        ui::label(&ui::widen_word_spaces(value, locale), LABEL_SIZE),
+        TextColor(Color::srgb_u8(144, 144, 144)),
+        TextLayout::justify(Justify::Center),
+    ));
+}
+
+pub fn selection_row<'a>(
+    p: &'a mut ChildSpawnerCommands,
+    locale: &I18n,
+    name: &str,
+    details: String,
+    action: impl Component,
+    disabled: bool,
+) -> EntityCommands<'a> {
+    let node = Node {
+        width: Val::Percent(100.),
+        padding: UiRect::axes(px(14.), px(12.)),
+        flex_shrink: 0.,
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        row_gap: px(4.),
+        ..default()
+    };
+    let mut button = p.spawn((Button, action, node, BackgroundColor(Color::NONE)));
+    button.with_child((
+        ui::label(name, 30.),
+        TextColor(if disabled {
+            frontend::DISABLED_TEXT
+        } else {
+            Color::WHITE
+        }),
+        TextLayout::justify(Justify::Center),
+    ));
+    if disabled {
+        button.insert(InteractionDisabled);
+    }
+    if !details.is_empty() {
+        button.with_children(|p| description(p, locale, details));
+    }
+    button
+}
+
 pub fn row(
     parent: &mut ChildSpawnerCommands,
     name: &'static str,
     color: Color,
     controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
+) -> Entity {
+    let mut label = Entity::PLACEHOLDER;
     parent
         .spawn(Node {
             display: Display::Grid,
@@ -44,12 +161,14 @@ pub fn row(
             ..default()
         })
         .with_children(|p| {
-            p.spawn((
-                ui::label("", LABEL_SIZE),
-                Localized(name),
-                TextColor(color),
-                TextLayout::justify(Justify::Right),
-            ));
+            label = p
+                .spawn((
+                    ui::label("", LABEL_SIZE),
+                    Localized(name),
+                    TextColor(color),
+                    TextLayout::justify(Justify::Right),
+                ))
+                .id();
             p.spawn(Node {
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(12.),
@@ -57,6 +176,7 @@ pub fn row(
             })
             .with_children(controls);
         });
+    label
 }
 
 pub fn button() -> impl Bundle {

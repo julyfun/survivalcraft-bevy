@@ -1,5 +1,5 @@
 //! Shared presentation for the world library.
-use crate::server_directory::ServerTarget;
+use crate::{option_rows::HorizonField, server_directory::ServerTarget};
 use sc_client::{
     Page,
     Session,
@@ -10,6 +10,7 @@ use sc_ui_hud::ui::{frontend, label as text};
 use sc_world::{
     balance::{Balance, Preset},
     extensions::{self, Capabilities, WorldOption},
+    horizon::{HorizonSettings, LiveDistance},
     server_management::{
         JoinAccess, DEFAULT_MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
         valid_max_players,
@@ -773,6 +774,8 @@ pub enum Action {
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
     ChooseBalance(Preset),
+    ToggleLiveTerrain,
+    ChooseLiveTerrain(HorizonSettings<LiveDistance>),
     OpenBalanceWeapons,
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
@@ -809,6 +812,8 @@ impl Action {
                 | Self::Extension(_)
                 | Self::ChooseJoinAccess(_)
                 | Self::ChooseBalance(_)
+                | Self::ToggleLiveTerrain
+                | Self::ChooseLiveTerrain(_)
                 | Self::SaveBalanceWeapon
         )
     }
@@ -2698,6 +2703,7 @@ fn activate(
                 | (Selector::Surface, Action::Surface(_))
                 | (Selector::Mode, Action::Choose(_))
                 | (Selector::Balance, Action::ChooseBalance(_))
+                | (Selector::LiveTerrain(_), Action::ChooseLiveTerrain(_))
                 | (Selector::JoinAccess, Action::ChooseJoinAccess(_))
         ))
         || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
@@ -3174,6 +3180,19 @@ fn activate(
         Action::Extension(option) if game.page == Page::WorldOptions => {
             option.toggle(&mut browser.form.extensions);
             browser.options_description = Some(option.description);
+            browser.dirty = true;
+        }
+        Action::ToggleLiveTerrain if game.page == Page::WorldOptions => {
+            browser.form.live_terrain.enabled = !browser.form.live_terrain.enabled;
+            browser.options_description = Some("ui-option-live-terrain-description");
+            browser.dirty = true;
+        }
+        Action::ChooseLiveTerrain(settings)
+            if matches!(browser.selector, Some(Selector::LiveTerrain(_))) =>
+        {
+            browser.selector = None;
+            browser.form.live_terrain = settings;
+            browser.options_description = Some("ui-option-live-terrain-description");
             browser.dirty = true;
         }
         Action::ChooseBalance(preset) if browser.selector == Some(Selector::Balance) => {

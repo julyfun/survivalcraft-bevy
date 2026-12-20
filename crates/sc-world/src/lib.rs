@@ -57,6 +57,7 @@ pub mod generation;
 pub mod health;
 pub mod herding;
 pub mod hit_values;
+pub mod horizon;
 pub mod hotbar;
 pub mod inventory;
 pub mod inventory_modes;

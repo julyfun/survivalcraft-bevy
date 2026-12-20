@@ -1,9 +1,10 @@
 //! Client preferences. Simulation options are passed to the authority at creation.
-use crate::option_rows;
+use crate::option_rows::{self, HorizonField};
 use bevy::{
     input_focus::tab_navigation::{TabGroup, TabIndex},
     picking::hover::PointerCaptureMap,
     prelude::*,
+    ui::InteractionDisabled,
     ui_widgets::{
         Activate, Button, ScrollArea, SliderDragState, SliderRange, SliderStep, SliderValue,
         ValueChange,
@@ -13,6 +14,8 @@ use bevy::{
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
+use sc_ui_hud::ui::panel_motion::Motion;
+use sc_world::horizon::{HorizonSettings, SeedDistance};
 
 pub use sc_client::options::{Controls, Options, ViewDistance};
 
@@ -57,12 +60,19 @@ extern "C" {
     fn load_performance() -> Option<bool>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGamePerformance)]
     fn save_performance(value: bool) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameSeedGen)]
+    fn load_seed_gen() -> Option<String>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameSeedGen)]
+    fn save_seed_gen(value: &str) -> bool;
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub fn load_web() -> Options {
     Options {
         performance: load_performance().unwrap_or(Options::default().performance),
+        seed_gen: load_seed_gen()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
         view_distance: load_view_distance()
             .and_then(ViewDistance::from_meters)
             .unwrap_or_default(),
@@ -119,23 +129,18 @@ struct PageRoot;
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     #[default]
-    Performance,
+    Graphics,
     Controls,
     Interface,
     Audio,
 }
 
 impl Category {
-    const ALL: [Self; 4] = [
-        Self::Performance,
-        Self::Controls,
-        Self::Interface,
-        Self::Audio,
-    ];
+    const ALL: [Self; 4] = [Self::Graphics, Self::Controls, Self::Interface, Self::Audio];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Performance => "ui-settings-performance",
+            Self::Graphics => "ui-settings-graphics",
             Self::Controls => "ui-settings-controls",
             Self::Interface => "ui-settings-interface",
             Self::Audio => "ui-settings-audio",
@@ -148,6 +153,12 @@ struct Section(Category);
 
 #[derive(Component)]
 struct SettingsScroll;
+
+#[derive(Component)]
+struct SeedDialog;
+
+#[derive(Component)]
+struct SeedLabel;
 
 #[derive(Component)]
 struct SaveFailureLabel;
@@ -163,6 +174,8 @@ enum SaveTarget {
     Language = 4,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Performance = 256,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    SeedGen = 512,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Controls = 8,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -188,6 +201,9 @@ impl SaveFailures {
 #[derive(Component, Clone, Copy)]
 pub enum Toggle {
     Section(Category),
+    SeedGen,
+    SeedList(HorizonField),
+    ChooseSeed(HorizonSettings<SeedDistance>),
     Controls,
     Performance,
     Vsync,
@@ -244,20 +260,28 @@ impl Label {
             Self::Button(Toggle::Controls) => "ui-setting-controls",
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
+            Self::Button(Toggle::SeedGen) => "ui-setting-seed-gen",
+            Self::Button(Toggle::SeedList(HorizonField::Distance)) => "ui-setting-seed-distance",
+            Self::Button(Toggle::SeedList(HorizonField::Quality)) => "ui-setting-seed-quality",
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
-            Self::Button(Toggle::Back | Toggle::Section(_)) => unreachable!(),
+            Self::Button(Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_)) => {
+                unreachable!()
+            }
         }
     }
 }
 
 fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
     let label = Label::Button(option);
-    option_rows::row(parent, label.name(), Color::WHITE, |p| {
+    let name = option_rows::row(parent, label.name(), Color::WHITE, |p| {
         p.spawn((option_rows::button(), option, TabIndex(0)))
             .with_child((option_rows::value(), label));
     });
+    if matches!(option, Toggle::SeedList(_)) {
+        parent.commands().entity(name).insert(SeedLabel);
+    }
 }
 
 fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
@@ -295,7 +319,15 @@ pub fn install(app: &mut App) {
             PostUpdate,
             option_rows::position_thumbs.before(bevy::ui::UiSystems::Layout),
         )
-        .add_systems(Update, (update, draw, draw_save_failure).chain());
+        .add_systems(
+            Update,
+            (
+                update.before(sc_ui_hud::ui::navigation),
+                draw,
+                draw_save_failure,
+            )
+                .chain(),
+        );
 }
 
 fn setup(
@@ -366,12 +398,15 @@ fn setup(
                                 },
                             ))
                             .with_children(|p| match category {
-                                Category::Performance => {
+                                Category::Graphics => {
                                     slider(
                                         p,
                                         Setting::Distance,
                                         options.view_distance.index() as f32,
                                     );
+                                    setting_button(p, Toggle::SeedGen);
+                                    setting_button(p, Toggle::SeedList(HorizonField::Distance));
+                                    setting_button(p, Toggle::SeedList(HorizonField::Quality));
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -429,6 +464,18 @@ fn toggle(
     failures: &mut SaveFailures,
 ) {
     match option {
+        Toggle::SeedGen | Toggle::ChooseSeed(_) => {
+            if let Toggle::ChooseSeed(settings) = option {
+                options.seed_gen = settings;
+            } else {
+                options.seed_gen.enabled = !options.seed_gen.enabled;
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            failures.record(
+                SaveTarget::SeedGen,
+                serde_json::to_string(&options.seed_gen).is_ok_and(|json| save_seed_gen(&json)),
+            );
+        }
         Toggle::Performance => {
             options.performance = !options.performance;
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -457,7 +504,7 @@ fn toggle(
             game.sound = !game.sound;
             return;
         }
-        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) => return,
+        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) | Toggle::SeedList(_) => return,
     }
     failures.record(SaveTarget::Options, options.save().is_ok());
 }
@@ -468,7 +515,8 @@ fn toggle(
 )]
 fn activate(
     event: On<Activate>,
-    buttons: Query<&Toggle>,
+    buttons: Query<&Toggle, Without<InteractionDisabled>>,
+    mut dialogs: Query<&mut Motion, With<SeedDialog>>,
     mut options: ResMut<Options>,
     mut game: ResMut<Session>,
     mut category: ResMut<Category>,
@@ -485,7 +533,39 @@ fn activate(
         return;
     };
     let sound = game.sound;
+    if let Ok(mut dialog) = dialogs.single_mut() {
+        if !dialog.open || !matches!(option, Toggle::Back | Toggle::ChooseSeed(_)) {
+            return;
+        }
+        dialog.open = false;
+        if matches!(option, Toggle::Back) {
+            return;
+        }
+    } else if matches!(option, Toggle::ChooseSeed(_)) {
+        return;
+    }
     match option {
+        Toggle::SeedList(field) => {
+            let dialog = option_rows::selection_dialog(&mut commands, field.title(), |p| {
+                option_rows::description(p, &locale, locale.text("ui-setting-seed-description"));
+                for (name, settings) in
+                    field.choices(&locale, options.seed_gen, SeedDistance::ALL, |d| d as i32)
+                {
+                    option_rows::selection_row(
+                        p,
+                        &locale,
+                        &name,
+                        String::new(),
+                        Toggle::ChooseSeed(settings),
+                        false,
+                    );
+                }
+            });
+            commands
+                .entity(dialog.backdrop)
+                .insert((Button, Toggle::Back));
+            commands.entity(dialog.panel).insert(SeedDialog);
+        }
         Toggle::Section(section) => {
             category.set_if_neq(section);
         }
@@ -559,13 +639,14 @@ fn save_sensitivity(
 
 fn slide(
     event: On<ValueChange<f32>>,
+    dialogs: Query<(), With<SeedDialog>>,
     settings: Query<(&Setting, &SliderValue)>,
     mut options: ResMut<Options>,
     mut feedback: option_rows::SliderFeedback,
     mut failures: ResMut<SaveFailures>,
     mut layout: ResMut<sc_ui_hud::ui_layout::Settings>,
 ) {
-    if !active(&feedback.game) {
+    if !active(&feedback.game) || !dialogs.is_empty() {
         return;
     }
     let Ok((&setting, displayed)) = settings.get(event.source) else {
@@ -621,13 +702,20 @@ fn slide(
 }
 
 fn update(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut dialogs: Query<&mut Motion, With<SeedDialog>>,
     mut category: ResMut<Category>,
     mut game: ResMut<Session>,
     mut options: ResMut<Options>,
     mut locale: ResMut<I18n>,
     mut failures: ResMut<SaveFailures>,
 ) {
+    if let Ok(mut dialog) = dialogs.single_mut() {
+        if game.page != Page::Settings || keys.clear_just_pressed(KeyCode::Escape) {
+            dialog.open = false;
+        }
+        return;
+    }
     if game.page != Page::Settings {
         category.set_if_neq(Category::default());
         failures.0 = 0;
@@ -683,7 +771,8 @@ fn draw(
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section)>,
-    mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
+    mut tabs: Query<(Entity, &Toggle, &mut ButtonStyle, Has<InteractionDisabled>)>,
+    mut seed_labels: Query<&mut TextColor, With<SeedLabel>>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -730,7 +819,21 @@ fn draw(
                 Display::None
             });
     }
-    for (option, mut style) in &mut tabs {
+    for mut label in &mut seed_labels {
+        label.set_if_neq(TextColor(if options.seed_gen.enabled {
+            Color::WHITE
+        } else {
+            frontend::DISABLED_TEXT
+        }));
+    }
+    for (entity, option, mut style, disabled) in &mut tabs {
+        if matches!(option, Toggle::SeedList(_)) && disabled == options.seed_gen.enabled {
+            if disabled {
+                commands.entity(entity).remove::<InteractionDisabled>();
+            } else {
+                commands.entity(entity).insert(InteractionDisabled);
+            }
+        }
         if let Toggle::Section(section) = option {
             style.set_if_neq(if *section == *category {
                 ButtonStyle::Warm
@@ -778,6 +881,14 @@ fn draw(
                 },
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
+                Toggle::SeedGen => state_key(options.seed_gen.enabled),
+                Toggle::SeedList(HorizonField::Distance) => {
+                    args.set("meters", options.seed_gen.distance as i32);
+                    "ui-setting-distance-value"
+                }
+                Toggle::SeedList(HorizonField::Quality) => {
+                    option_rows::quality_key(options.seed_gen.quality)
+                }
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {
@@ -787,7 +898,7 @@ fn draw(
                         "ui-setting-fullscreen-enter"
                     }
                 }
-                Toggle::Back | Toggle::Section(_) => continue,
+                Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_) => continue,
             },
         };
         let value = locale.format(key, Some(&args));

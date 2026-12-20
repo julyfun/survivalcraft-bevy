@@ -1,6 +1,7 @@
 //! Client preferences data and persistence (UI lives in `sc-ui-menu::client_options`).
 use crate::keybindings::Keybindings;
 use bevy::prelude::*;
+use sc_world::horizon::{HorizonSettings, SeedDistance};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -56,6 +57,7 @@ impl ViewDistance {
 #[serde(default)]
 pub struct Options {
     pub performance: bool,
+    pub seed_gen: HorizonSettings<SeedDistance>,
     pub vsync: bool,
     pub dark_area_brightness: f32,
     pub move_sensitivity: f32,
@@ -77,6 +79,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             performance: true,
+            seed_gen: HorizonSettings::default(),
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             move_sensitivity: crate::sensitivity::DEFAULT,
@@ -209,6 +212,20 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::Options;
+
+    #[test]
+    fn disabled_seed_gen_preserves_preferences() {
+        use sc_world::horizon::{SeedDistance, VertexQuality};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("options.json");
+        let mut options = Options::load(&path).unwrap();
+        assert!(options.seed_gen.enabled);
+        options.seed_gen.enabled = false;
+        options.seed_gen.distance = SeedDistance::M9728;
+        options.seed_gen.quality = VertexQuality::High;
+        options.save().unwrap();
+        assert_eq!(Options::load(&path).unwrap().seed_gen, options.seed_gen);
+    }
 
     #[test]
     fn dark_area_brightness_defaults_clamps_and_persists() {
