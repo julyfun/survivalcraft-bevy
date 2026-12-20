@@ -1,6 +1,7 @@
 //! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
 use super::*;
 use crate::{
+    horizon::{Tile, TileKey},
     lighting_wire::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::Chunk,
@@ -176,6 +177,7 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
         ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
         ServerMessage::ChunkLight(l) => (0xfe, l.key, l.revision),
         ServerMessage::ChunkDelta { key, revision, .. } => (0xfd, *key, *revision),
+        ServerMessage::HorizonTile(t) => (0xfc, t.key.tile_xz.to_array(), t.revision),
         _ => return Ok(serde_json::to_writer(out, m)?),
     };
     out.push(tag);
@@ -183,6 +185,10 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     out.extend(revision.to_le_bytes());
     match m {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
+        ServerMessage::HorizonTile(t) => {
+            out.extend(t.key.step.to_le_bytes());
+            out.extend(t.samples.iter().flatten().flat_map(|v| v.to_le_bytes()));
+        }
         ServerMessage::ChunkLight(l) => {
             out.extend(l.terrain_revision.to_le_bytes());
             out.extend_from_slice(&l.data);
@@ -203,7 +209,7 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     Ok(())
 }
 pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
-    let Some((&tag @ 0xfd..=0xff, rest)) = src.split_first() else {
+    let Some((&tag @ 0xfc..=0xff, rest)) = src.split_first() else {
         return Ok(serde_json::from_slice(src)?);
     };
     src = rest;
@@ -213,6 +219,31 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
         i32::from_le_bytes(read(&mut src)?),
     ];
     let revision = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
+    if tag == 0xfc {
+        let key = TileKey {
+            tile_xz: bevy::math::IVec2::from_array(key),
+            step: word(&mut src).map_err(io::Error::other)?,
+        };
+        if !key.valid() || src.len() != 256 * 4 {
+            return Err(io::Error::other("Invalid horizon tile"));
+        }
+        let mut samples = [[0; 2]; 256];
+        for [height, color] in &mut samples {
+            *height = word(&mut src).map_err(io::Error::other)?;
+            *color = word(&mut src).map_err(io::Error::other)?;
+            if i32::from(*height) >= sc_core::WORLD_HEIGHT {
+                return Err(io::Error::other("Invalid horizon height"));
+            }
+        }
+        return Ok(ServerMessage::HorizonTile(
+            Tile {
+                key,
+                revision,
+                samples,
+            }
+            .into(),
+        ));
+    }
     if tag == 0xff {
         return Ok(ServerMessage::Chunk(ChunkData {
             key,
@@ -247,6 +278,44 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn horizon_tile_frame() {
+        use bevy::math::IVec2;
+        let mut tile = Tile {
+            key: TileKey::at(IVec2::new(-1, 8192), 512),
+            revision: u64::MAX,
+            samples: [[0; 2]; 256],
+        };
+        assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
+        tile.samples[255] = [sc_core::WORLD_HEIGHT as u16 - 1, 0xf81f];
+        let mut frame = Vec::new();
+        write_message(&mut frame, &ServerMessage::HorizonTile(tile.into())).unwrap();
+        assert_eq!(frame.len(), 1043);
+        assert_eq!(frame[0], 0xfc);
+        for step in 0..=1024u16 {
+            frame[17..19].copy_from_slice(&step.to_le_bytes());
+            let result = read_message(&frame);
+            if [1, 2, 4, 8, 16, 32, 64, 128, 256, 512].contains(&step) {
+                let ServerMessage::HorizonTile(t) = result.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(t.key.step, step);
+                assert_eq!(t.key.tile_xz, IVec2::new(-1, 1));
+                assert_eq!(t.revision, u64::MAX);
+                assert_eq!(t.samples[255], [sc_core::WORLD_HEIGHT as u16 - 1, 0xf81f]);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        frame[17..19].copy_from_slice(&1u16.to_le_bytes());
+        assert!(read_message(&frame[..1042]).is_err());
+        frame.push(0);
+        assert!(read_message(&frame).is_err());
+        frame.pop();
+        frame[19..21].copy_from_slice(&(sc_core::WORLD_HEIGHT as u16).to_le_bytes());
+        assert!(read_message(&frame).is_err());
+    }
+
     #[test]
     fn sparse_binary_roundtrip() {
         let mut c = Chunk::empty();

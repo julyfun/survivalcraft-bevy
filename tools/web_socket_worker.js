@@ -14,7 +14,7 @@ async function decodeCompressed(packet, size) {
             bytes.set(value, size - remaining - value.length);
         }
         if (remaining !== 0) throw new Error("Incorrect game frame size");
-        return bytes[0] >= 0xfd ? bytes : new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+        return bytes[0] >= 0xfc ? bytes : new TextDecoder("utf-8", {fatal: true}).decode(bytes);
     } finally {
         await reader.cancel();
     }

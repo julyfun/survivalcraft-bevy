@@ -2,7 +2,7 @@ import init, {cycle_local, local_input, local_save, start_local, local_tick_ms} 
 import {locationOf, optional, recoverEdit, sidecar, worldLock, writable} from "./web_storage.js";
 
 const packets = [];
-globalThis.sendLocalGamePacket = packet => packets.push(packet[0] >= 0xfd ? packet.slice() : new TextDecoder().decode(packet));
+globalThis.sendLocalGamePacket = packet => packets.push(packet[0] >= 0xfc ? packet.slice() : new TextDecoder().decode(packet));
 
 let timer, finish, backingFile, lastFile, pendingSave, writeJob, queueLimit, credit;
 let regionDirectory, baselineHandle, baselineText, snapshotBaseline;

@@ -312,6 +312,7 @@ mod tests {
     #[test]
     fn binary_terrain_and_json_share_compressed_stream() {
         use sc_world::{
+            horizon::{Tile, TileKey},
             protocol::{ChunkData, ServerMessage::*},
             terrain::Chunk as TerrainChunk,
             terrain_wire::*,
@@ -336,17 +337,31 @@ mod tests {
                 revision: 10,
                 edits: vec![(1, 2)],
             },
+            HorizonTile(
+                Tile {
+                    key: TileKey::at(bevy::math::IVec2::ZERO, 8),
+                    revision: 11,
+                    samples: [[72, 0x1234]; 256],
+                }
+                .into(),
+            ),
         ] {
             tx.send_server(&m).unwrap();
         }
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut messages = Vec::new();
-        while messages.len() < 3 {
+        while messages.len() < 4 {
             assert!(Instant::now() < deadline);
             tx.flush().unwrap();
             messages.extend(rx.receive_server().unwrap());
         }
-        let [Chunk(c), Saved { tick: 13 }, ChunkDelta { edits, .. }] = messages.as_slice() else {
+        let [
+            Chunk(c),
+            Saved { tick: 13 },
+            ChunkDelta { edits, .. },
+            HorizonTile(tile),
+        ] = messages.as_slice()
+        else {
             panic!()
         };
         assert_eq!(
@@ -354,6 +369,7 @@ mod tests {
             7 | (42 << 14)
         );
         assert_eq!(edits, &[(1, 2)]);
+        assert_eq!(tile.samples, [[72, 0x1234]; 256]);
     }
 
     #[test]

@@ -131,18 +131,40 @@ impl Store {
         self.stored_cells(key).map(|_| ())
     }
 
-    pub fn apply(
+    /// Keep only the region tables and unsaved edits needed by a background reader.
+    pub fn snapshot(&self, keys: impl Iterator<Item = IVec2>) -> Self {
+        let mut snapshot = Self {
+            directory: self.directory.clone(),
+            ..Self::default()
+        };
+        for key in keys {
+            let region = region_name(locate(key).0);
+            if let Some(location) = self.index.location(&region) {
+                snapshot
+                    .index
+                    .0
+                    .entry(region)
+                    .or_insert_with(|| location.clone());
+            }
+            if let Some(edits) = self.pending.get(&key) {
+                snapshot.pending.insert(key, edits.clone());
+            }
+        }
+        snapshot
+    }
+
+    pub fn visit_edits(
         &self,
         key: IVec2,
-        chunk: &mut crate::terrain::Chunk,
+        mut apply: impl FnMut(i32, i32, i32, u32),
     ) -> Result<(), String> {
         for (cell, value) in self.stored_cells(key)? {
             let (x, y, z) = crate::sections::cell_coords(cell);
-            chunk.set_value(x, y, z, value);
+            apply(x, y, z, value);
         }
         if let Some(pending) = self.pending.get(&key) {
             for (&p, &value) in pending {
-                chunk.set_value(p.x & 15, p.y, p.z & 15, value);
+                apply(p.x & 15, p.y, p.z & 15, value);
             }
         }
         Ok(())

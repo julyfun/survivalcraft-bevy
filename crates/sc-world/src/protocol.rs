@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 78;
+pub const VERSION: u32 = 79;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -582,6 +582,8 @@ pub enum ServerMessage {
     },
     #[serde(skip)]
     Chunk(ChunkData),
+    #[serde(skip)]
+    HorizonTile(std::sync::Arc<crate::horizon::Tile>),
     #[serde(skip)]
     ChunkDelta {
         key: [i32; 2],

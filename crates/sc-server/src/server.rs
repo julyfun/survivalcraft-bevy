@@ -25,6 +25,7 @@ use std::{
 
 #[cfg(not(target_arch = "wasm32"))]
 mod client_tcp;
+mod horizon;
 
 #[derive(Clone, Copy)]
 pub struct Echo {
@@ -55,6 +56,7 @@ struct EgressBudget {
     bytes_per_sec: f64,
     ceiling: f64,
     tokens: f64,
+    horizon_credit: f64,
     last: Instant,
     limited: bool,
     streamed: bool,
@@ -77,6 +79,7 @@ impl EgressBudget {
             bytes_per_sec,
             ceiling,
             tokens: bytes_per_sec / HZ,
+            horizon_credit: 0.,
             last: Instant::now(),
             limited: false,
             streamed: false,
@@ -101,10 +104,14 @@ impl EgressBudget {
         }
     }
 
-    fn refill(&mut self, now: Instant) {
-        let earned = now.duration_since(self.last).as_secs_f64() * self.bytes_per_sec;
+    fn refill(&mut self, now: Instant) -> f64 {
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        let earned = elapsed * self.bytes_per_sec;
         self.last = now;
+        self.horizon_credit = (self.horizon_credit + earned * 0.15)
+            .min(self.bytes_per_sec * 0.15 / HZ + horizon::FRAME as f64);
         self.tokens = (self.tokens + earned).min(self.bytes_per_sec / HZ);
+        elapsed
     }
 
     fn charge(&mut self, bytes: usize) {
@@ -135,7 +142,8 @@ impl EgressBudget {
 pub fn is_terrain_message(m: &ServerMessage) -> bool {
     matches!(
         m,
-        ServerMessage::Chunk(_)
+        ServerMessage::HorizonTile(_)
+            | ServerMessage::Chunk(_)
             | ServerMessage::ChunkDelta { .. }
             | ServerMessage::LocalChunk { .. }
             | ServerMessage::ChunkLight(_)
@@ -412,6 +420,7 @@ impl SnapshotLag {
 
 #[derive(Default)]
 struct StateSync {
+    horizon: horizon::View,
     lag: SnapshotLag,
     terrain_credit: f64,
     streaming: bool,
@@ -957,6 +966,8 @@ impl TerrainBatch {
                 };
                 if tcp {
                     egress.charge_terrain(i, &mut peer.sync, bytes);
+                } else {
+                    peer.sync.streaming = true;
                 }
                 if !local {
                     peer.prefer_light = !light;
@@ -980,6 +991,7 @@ pub struct Runtime {
     listener: Option<TcpListener>,
     peers: Vec<Peer>,
     egress: EgressBudget,
+    horizon: horizon::Cache,
     stop: Arc<AtomicBool>,
     ticks_left: Option<u64>,
     pub error: Option<String>,
@@ -1063,6 +1075,7 @@ impl Runtime {
             listener,
             peers: Vec::new(),
             egress: EgressBudget::from_env(),
+            horizon: horizon::Cache::default(),
             stop,
             ticks_left: ticks,
             error: None,
@@ -1485,7 +1498,7 @@ impl Runtime {
             );
         }
         let previous_debt = self.egress.tokens.min(0.);
-        self.egress.refill(Instant::now());
+        let elapsed = self.egress.refill(Instant::now());
         self.poll_commands();
         #[cfg(not(target_arch = "wasm32"))]
         if self.world_deleted {
@@ -1494,6 +1507,7 @@ impl Runtime {
         if self.core.simulation.restart_requested() {
             match self.core.restart_adventure() {
                 Ok(()) => {
+                    self.horizon = horizon::Cache::default();
                     let mut reset_dead = Vec::new();
                     for (i, peer) in self.peers.iter_mut().enumerate() {
                         if peer.id.is_none() {
@@ -1550,6 +1564,9 @@ impl Runtime {
         let tick = self.core.tick();
         let events = self.core.simulation.drain_outbox();
         let world_state = self.core.world_state();
+        if let ServerMessage::WorldState { rules, .. } = &world_state {
+            self.configure_horizon(rules.live_terrain);
+        }
         let world_state_encoded = serde_json::to_vec(&world_state).ok();
         let lightning_shown = self.core.simulation.storm().shown.is_some();
         let mut dead = Vec::new();
@@ -1666,6 +1683,7 @@ impl Runtime {
                     };
                     self.egress.charge(bytes);
                     peer.sync.snapshot_tick = tick;
+                    peer.sync.horizon.update(center, self.horizon.settings);
                 }
                 if asleep || peer.io.backlogged() {
                     return Ok(());
@@ -1754,6 +1772,7 @@ impl Runtime {
         for &(i, _, _) in &ready {
             let sync = &mut self.peers[i].sync;
             sync.streaming = false;
+            sync.horizon.refill(elapsed);
             sync.terrain_credit =
                 (sync.terrain_credit + share).min(self.egress.bytes_per_sec / HZ / streams);
         }
@@ -1781,7 +1800,7 @@ impl Runtime {
                 }
             }
         }
-        for (i, id, _) in ready {
+        for &(i, id, _) in &ready {
             let peer = &mut self.peers[i];
             if dead.contains(&i) || peer.sync.lag.pressure > 0 {
                 continue;
@@ -1800,6 +1819,7 @@ impl Runtime {
                 dead.push(i);
             }
         }
+        self.stream_horizon(&mut ready, &mut dead);
         dead.sort_unstable();
         for i in dead.into_iter().rev() {
             if let Some(id) = self.peers[i].id {
@@ -1948,6 +1968,7 @@ impl Runtime {
                 let mut config = sc_sim::world_extensions::saved_config(&path)?;
                 config.natural_spawning = self.core.simulation.natural_spawning();
                 self.core = Core::open(config, catalog)?;
+                self.horizon = horizon::Cache::default();
                 Ok(ManagementReply::Updated)
             }
             Action::DeleteWorld { world, password } => {
@@ -2578,7 +2599,7 @@ mod transport_tests {
         assert_eq!(offsets[49].length_squared(), 16);
     }
 
-    fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
+    pub(super) fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let client = TcpStream::connect(listener.local_addr()?)?;
         let (server, _) = listener.accept()?;

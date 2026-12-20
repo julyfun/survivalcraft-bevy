@@ -150,7 +150,7 @@ async def from_server(reader, ws, forward_compressed):
                 await ws.send_bytes(payload)
                 continue
             raw = decompress_frame(payload) if compressed else payload
-            if raw and raw[0] >= 0xfd:
+            if raw and raw[0] >= 0xfc:
                 await ws.send_bytes(bytes(4) + raw)
                 continue
             packet = raw.decode()

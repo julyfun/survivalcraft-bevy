@@ -88,8 +88,10 @@ impl SourceWorld {
         })
     }
     pub fn chunk(&self, k: IVec2) -> io::Result<Option<Chunk>> {
-        let file = self
-            .path
+        Self::read_chunk(&self.path, k)
+    }
+    pub fn read_chunk(path: &Path, k: IVec2) -> io::Result<Option<Chunk>> {
+        let file = path
             .join("Regions")
             .join(format!("Region {},{}.dat", k.x >> 4, k.y >> 4));
         let mut file = match File::open(file) {

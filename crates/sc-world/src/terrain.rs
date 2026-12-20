@@ -468,7 +468,10 @@ impl Terrain {
                 }
             });
         let mut chunk = imported.unwrap_or_else(|| self.generate(k));
-        if let Err(error) = self.storage_mut().apply(k, &mut chunk) {
+        if let Err(error) = self
+            .storage_mut()
+            .visit_edits(k, |x, y, z, v| chunk.set_value(x, y, z, v))
+        {
             self.storage_error
                 .get_or_insert_with(|| format!("Cannot load terrain chunk {k}: {error}"));
         }

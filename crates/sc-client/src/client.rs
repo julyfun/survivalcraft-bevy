@@ -7,6 +7,7 @@ use crate::{
 };
 use sc_sim::authority::Core;
 use sc_world::{
+    horizon::{Tile, TileKey},
     locomotion,
     moving_blocks::{self, Set},
     protocol::*,
@@ -19,7 +20,7 @@ use std::{
     fs,
     net::SocketAddr,
     path::Path,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub struct Client {
     pub input: Input,
     pub view_directed_flight: bool,
     pub seed_terrain_available: bool,
+    pub horizon_tiles: HashMap<TileKey, Arc<Tile>>,
     pub dig_pressed: bool,
     pub can_mount: bool,
     pub riding: Option<sc_world::riding::RidingView>,
@@ -249,6 +251,7 @@ impl Client {
             input: Input::default(),
             view_directed_flight: false,
             seed_terrain_available: false,
+            horizon_tiles: HashMap::new(),
             dig_pressed: false,
             can_mount: false,
             riding: None,
@@ -764,6 +767,7 @@ impl Client {
         self.incoming.clear();
         self.extensions.clear();
         self.deferred_terrain.clear();
+        self.horizon_tiles.clear();
         self.pending.clear();
         self.tracked.clear();
         self.move_sounds.clear();
@@ -1334,7 +1338,20 @@ pub fn receive(
                 }
             }
             ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
+            ServerMessage::HorizonTile(tile) => {
+                if client
+                    .terrain_center()
+                    .is_some_and(|center| game.rules.live_terrain.contains(center, tile.key))
+                    && client
+                        .horizon_tiles
+                        .get(&tile.key)
+                        .is_none_or(|old| old.revision < tile.revision)
+                {
+                    client.horizon_tiles.insert(tile.key, tile);
+                }
+            }
             ServerMessage::WorldReset { tick } => {
+                client.horizon_tiles.clear();
                 client.extensions.clear();
                 client.clear_pause_statistics();
                 client.moving.clear();
@@ -1433,6 +1450,9 @@ pub fn receive(
                 if let Err(reason) = sc_world::extensions::require_installed(&rules.extensions) {
                     client.connection_lost(&mut game, &locale, reason.into());
                     return;
+                }
+                if game.rules.live_terrain != rules.live_terrain {
+                    client.horizon_tiles.clear();
                 }
                 game.rules = rules;
                 game.lightning = lightning;
@@ -1550,7 +1570,15 @@ pub fn receive(
                 }
                 game.elapsed = elapsed;
                 game.game_time = game_time;
+                let previous = client.terrain_center();
                 client.avatar = Some(AvatarTarget::from(&you));
+                if let Some(center) = client.terrain_center()
+                    && Some(center) != previous
+                {
+                    client
+                        .horizon_tiles
+                        .retain(|&k, _| game.rules.live_terrain.contains(center, k));
+                }
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
                 }
@@ -2479,6 +2507,11 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     let immediate = partition_tcp_messages(
         vec![
             chunk(3),
+            ServerMessage::HorizonTile(Arc::new(Tile {
+                key: TileKey::at(IVec2::ZERO, 4),
+                revision: 7,
+                samples: [[0; 2]; 256],
+            })),
             ServerMessage::Pong { nonce: 7 },
             ServerMessage::WorldReset { tick: 10 },
             chunk(4),

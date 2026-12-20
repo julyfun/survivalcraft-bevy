@@ -3,6 +3,48 @@ use bevy::math::IVec2;
 use sc_core::noise::Geography;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TileKey {
+    pub tile_xz: IVec2,
+    pub step: u16,
+}
+
+impl TileKey {
+    pub fn at(point: IVec2, step: u16) -> Self {
+        let width = 16 * i32::from(step);
+        Self {
+            tile_xz: point.div_euclid(IVec2::splat(width)),
+            step,
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        self.step.is_power_of_two()
+            && self.step <= 512
+            && self
+                .tile_xz
+                .to_array()
+                .into_iter()
+                .all(|v| v.checked_mul(16 * i32::from(self.step)).is_some())
+    }
+
+    pub fn origin(self) -> IVec2 {
+        self.tile_xz * (16 * i32::from(self.step))
+    }
+}
+
+#[derive(Debug)]
+pub struct Tile {
+    pub key: TileKey,
+    pub revision: u64,
+    /// Row-major world height and linear RGB565, X varying fastest.
+    pub samples: [[u16; 2]; 256],
+}
+
+impl Tile {
+    pub const BYTES: usize = 1 + 8 + 8 + 2 + 256 * 4;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VertexQuality {
     Low,
@@ -85,6 +127,45 @@ impl Default for HorizonSettings<SeedDistance> {
 impl Default for HorizonSettings<LiveDistance> {
     fn default() -> Self {
         Self::initial(LiveDistance::M1024, LiveDistance::M2048)
+    }
+}
+
+impl HorizonSettings<LiveDistance> {
+    pub fn steps(self) -> impl Iterator<Item = u16> {
+        let (half, first) = self.quality.grid();
+        std::iter::successors(self.enabled.then_some(first as u16), move |&step| {
+            ((half - 1) * i32::from(step) < self.distance as i32).then_some(step * 2)
+        })
+    }
+
+    // Include the snapped ring for every eye position in this player chunk.
+    fn bounds(self, center: IVec2, step: u16) -> (IVec2, IVec2) {
+        let margin = IVec2::splat((self.quality.grid().0 + 1) * i32::from(step));
+        let start = center * 16;
+        (
+            TileKey::at(start - margin, step).tile_xz,
+            TileKey::at(start + IVec2::splat(15) + margin, step).tile_xz,
+        )
+    }
+
+    pub fn contains(self, center: IVec2, key: TileKey) -> bool {
+        if !self.steps().any(|s| s == key.step) {
+            return false;
+        }
+        let (lo, hi) = self.bounds(center, key.step);
+        key.tile_xz.cmpge(lo).all() && key.tile_xz.cmple(hi).all()
+    }
+
+    pub fn tiles(self, center: IVec2) -> impl Iterator<Item = TileKey> {
+        self.steps().flat_map(move |step| {
+            let (lo, hi) = self.bounds(center, step);
+            (lo.y..=hi.y).flat_map(move |z| {
+                (lo.x..=hi.x).map(move |x| TileKey {
+                    tile_xz: IVec2::new(x, z),
+                    step,
+                })
+            })
+        })
     }
 }
 
