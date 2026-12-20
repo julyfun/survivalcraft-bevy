@@ -90,9 +90,8 @@ fn extract(
                         Some(c) => surface(c, p),
                         None => sample(&geo, flat, p),
                     };
-                    let rgb = ((r * 31.).round() as u16) << 11
-                        | ((g * 63.).round() as u16) << 5
-                        | (b * 31.).round() as u16;
+                    let channel = |v: f32, max: f32| (v.clamp(0., 1.) * max).round() as u16;
+                    let rgb = channel(r, 31.) << 11 | channel(g, 63.) << 5 | channel(b, 31.);
                     samples[(z * 16 + x) as usize] = [height as u16, rgb];
                 }
             }
