@@ -15,12 +15,17 @@ use sc_world::{catalog::Catalog, creature_roaming::normalize_angle, riding::Ridi
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 pub const LAYER: usize = 4;
+const HAND_FAR: f32 = 16.;
 
-pub fn projection() -> Projection {
+pub fn world_projection() -> Projection {
+    projection(crate::render::horizon::far(0.))
+}
+
+fn projection(far: f32) -> Projection {
     Projection::Perspective(PerspectiveProjection {
         fov: 80f32.to_radians(),
         near: 0.1,
-        far: 24_000.,
+        far,
         ..default()
     })
 }
@@ -110,7 +115,7 @@ fn spawn_camera_attachments(
         bevy::light::cluster::ClusterConfig::Single,
         Tonemapping::None,
         DebandDither::Disabled,
-        projection(),
+        projection(HAND_FAR),
         Transform::IDENTITY,
         RenderLayers::layer(LAYER),
     ));
@@ -201,6 +206,9 @@ pub fn sync_overlay_camera(
         }
         if added || main_proj.is_changed() {
             *proj = (*main_proj).clone();
+            if let Projection::Perspective(p) = &mut *proj {
+                p.far = HAND_FAR;
+            }
         }
         if added || main_msaa.is_changed() {
             *msaa = *main_msaa;
@@ -618,7 +626,7 @@ mod overlay_camera_tests {
                     ..default()
                 },
                 target,
-                projection(),
+                world_projection(),
                 Msaa::Sample4,
             ))
             .id();

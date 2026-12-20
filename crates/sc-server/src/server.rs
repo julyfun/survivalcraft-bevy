@@ -710,9 +710,7 @@ impl Peer {
         let bytes = self.io.send_counted(&ServerMessage::Welcome {
             world_id: core.online.as_ref().map_or(core.world_id, |o| o.id),
             view_directed_flight: true,
-            seed_lod: core.simulation.terrain().source.is_none()
-                && (matches!(self.io, ServerIo::Local { .. })
-                    || std::env::var("SC_ALLOW_SEED_LOD").as_deref() == Ok("1")),
+            seed_terrain_available: core.simulation.terrain().source.is_none(),
             view_radius_limit: Some(self.view_radius_limit),
             stats: core.stats_view(id),
             rules: core.rules(),

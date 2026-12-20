@@ -15,6 +15,7 @@ pub struct SkyLayer(pub u8);
 pub struct Override(pub Option<Frame>);
 #[derive(Clone, Copy)]
 struct Cache {
+    backdrop: f32,
     flash: f32,
     time: f32,
     rain: f32,
@@ -180,6 +181,7 @@ pub fn update(
         }
         return;
     }
+    let backdrop = crate::render::horizon::backdrop(air.horizon_distance);
     let mut frame = if let Some(f) = &qa.0 {
         f.clone()
     } else {
@@ -187,6 +189,7 @@ pub fn update(
             return;
         };
         if !qa.is_changed()
+            && display.cache.is_some_and(|old| old.backdrop == backdrop)
             && layers.iter().any(|(_, _, v)| *v != Visibility::Hidden)
             && display.frame.as_ref().is_some_and(|previous| {
                 previous.input == input
@@ -200,6 +203,7 @@ pub fn update(
     };
     let density = crate::air_fog::parameters(&frame.input).fog_density;
     let key = Cache {
+        backdrop,
         flash: frame.input.flash,
         time: frame.input.time,
         rain: frame.input.rain,
@@ -273,10 +277,11 @@ pub fn update(
     if refresh {
         display.cache = Some(key);
         display.updates += 1;
+    } else if let Some(cache) = &mut display.cache {
+        cache.backdrop = backdrop;
     }
     // Keep sky geometry behind distant terrain while preserving angular size.
     let eye = Vec3::from_array(frame.input.eye);
-    let backdrop = 23_000.;
     for (layer, mut transform, mut visibility) in &mut layers {
         if layer.0 == 1 {
             visibility.set_if_neq(if frame.sky_fog >= 1. {

@@ -83,6 +83,7 @@ pub fn material(base: StandardMaterial) -> FogMaterial {
 }
 #[derive(Resource, Default)]
 pub struct Presentation {
+    pub(crate) horizon_distance: f32,
     pub input: Option<Input>,
     pub fog: Option<Fog>,
     pub terrain_materials: usize,
@@ -161,8 +162,8 @@ pub fn update(
         (radius * 16) as f32,
     );
     let mut fog = air_fog::parameters(&input);
-    if client.seed_lod {
-        fog.extend_to_horizon(input.rain, crate::render::horizon::DISTANCE);
+    if state.horizon_distance > input.visibility {
+        fog.extend_to_horizon(input.rain, state.horizon_distance);
     }
     let enabled = liquid.active.is_none();
     state.height_enabled = enabled;

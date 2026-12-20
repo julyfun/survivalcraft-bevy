@@ -2,6 +2,8 @@
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 
+pub(crate) const HORIZON_VERTICAL: f32 = 0.55;
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -53,9 +55,9 @@ pub struct Fog {
 impl Fog {
     pub fn extend_to_horizon(&mut self, rain: f32, distance: f32) {
         let haze = (rain + 30. * self.fog_density).clamp(0., 1.);
-        self.start = lerp(64., 0., haze);
-        self.density = 1. / (lerp(distance, 384., haze) - self.start);
-        self.vertical = lerp(0.55, 1., haze);
+        self.start = lerp(64_f32.min(distance * 0.5), 0., haze);
+        self.density = 1. / (lerp(distance, distance.min(384.), haze) - self.start);
+        self.vertical = lerp(HORIZON_VERTICAL, 1., haze);
     }
 
     fn integral(&self, y: f32) -> f32 {

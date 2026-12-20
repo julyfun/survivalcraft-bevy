@@ -561,7 +561,7 @@ pub(crate) fn spawn_world_camera(commands: &mut Commands, position: Vec3, body: 
         Visibility::Visible,
         Tonemapping::None,
         DebandDither::Disabled,
-        first_person::projection(),
+        first_person::world_projection(),
         Transform::from_translation(position).with_rotation(rotation),
         DistanceFog {
             color: Color::srgb(0.46, 0.68, 0.91),
