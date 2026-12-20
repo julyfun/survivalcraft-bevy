@@ -39,6 +39,7 @@ struct Snapshot {
     messages: Vec<String>,
 }
 pub fn verify() -> Result<serde_json::Value, String> {
+    const SOURCE_HEIGHT: f32 = 256.;
     let profiles = sc_world::health::Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
@@ -46,17 +47,20 @@ pub fn verify() -> Result<serde_json::Value, String> {
     )
     .read_to_end(&mut raw)
     .map_err(|e| e.to_string())?;
-    let source: Source = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    let mut source: Source = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     if source.format != "HEALTH24/1" {
         return Err("Health reference identity".into());
     }
     let (mut frames, mut comparisons, mut deaths, mut particles) = (0, 0, 0, 0);
     let mut differences = Vec::new();
-    for trace in &source.traces {
+    for trace in &mut source.traces {
         let (mut health, mut air, mut state) = (trace.initial, 1., State::default());
         let mut count = 0;
         let mut despawn = false;
-        for (i, f) in trace.frames.iter().enumerate() {
+        for (i, f) in trace.frames.iter_mut().enumerate() {
+            if f.context.y >= SOURCE_HEIGHT {
+                f.context.y += sc_core::WORLD_HEIGHT as f32 - SOURCE_HEIGHT;
+            }
             if f.injury {
                 state.injure(
                     &mut health,

@@ -278,8 +278,7 @@ impl Ring {
             let (x, z) = (i % side, i / side);
             let offset = (IVec2::new(x as i32, z as i32) - IVec2::splat(half)) * self.step;
             let v = vertex.unwrap_or_default();
-            let mut shade = 1.;
-            if x > 0
+            let slope = if x > 0
                 && z > 0
                 && x + 1 < side
                 && z + 1 < side
@@ -288,11 +287,12 @@ impl Ring {
                     vertices[i + 1],
                     vertices[i - side],
                     vertices[i + side],
-                ]
-            {
-                let slope = (a.w - b.w + c.w - d.w) / (self.step as f32 * 2.);
-                shade = 0.78 + 0.22 * slope.clamp(-1., 1.);
-            }
+                ] {
+                (a.w - b.w + c.w - d.w) / (self.step as f32 * 2.)
+            } else {
+                0.
+            };
+            let shade = 0.78 + 0.22 * slope.clamp(-1., 1.);
             positions.push([offset.x as f32, v.w, offset.y as f32]);
             colors.push([v.x * shade, v.y * shade, v.z * shade, 1.]);
             if x + 1 == side || z + 1 == side || self.carved(offset) {
@@ -375,7 +375,8 @@ impl Horizon {
     }
 
     fn light(&mut self, world: &Terrain, materials: &mut Assets<FogMaterial>) {
-        let light = 0.04 + 0.96 * world.environment.sky;
+        let env = &world.environment;
+        let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
         let color = Color::srgb(light, light, light);
         if let Some(mut mat) = materials.get_mut(&self.material) {
             if mat.base.base_color != color {

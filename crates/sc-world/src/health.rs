@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
+const AIR_LIMIT: f32 = sc_core::WORLD_HEIGHT as f32 + 3.;
+const WORLD_LIMIT: f32 = sc_core::WORLD_HEIGHT as f32 + 40.;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub breathing: String,
@@ -338,7 +341,7 @@ impl State {
         }
         match p.breathing.as_str() {
             "Air" => {
-                *air = if c.eye_fluid || c.y > 259. {
+                *air = if c.eye_fluid || c.y > AIR_LIMIT {
                     (*air - c.dt / p.air_capacity).clamp(0., 1.)
                 } else {
                     1.
@@ -388,7 +391,7 @@ impl State {
             );
         }
         self.was_standing = c.standing.is_some() || c.standing_body;
-        if (c.y < 0. || c.y > 296.) && periodic(2.) {
+        if (c.y < 0. || c.y > WORLD_LIMIT) && periodic(2.) {
             self.injure(health, 0.1, c.invulnerable, true, "Left the world");
             if c.player {
                 effects.push(Effect::ComeBack);
