@@ -5,12 +5,15 @@ use bevy::math::IVec2;
 // The continent density lattice spans only the original terrain band.
 pub(crate) const GENERATION_HEIGHT: i32 = 256;
 
+pub(crate) fn flat_climate(settings: &sc_core::noise::Continent) -> (u8, u8) {
+    let climate = |offset: f32| (12 + offset as i32).clamp(0, 15) as u8;
+    (climate(settings.temperature), climate(settings.humidity))
+}
+
 pub fn flat(geo: &Geography, k: IVec2) -> Chunk {
     let settings = geo.continent();
     let mut out = Chunk::empty();
-    let climate = |offset: f32| (12 + offset as i32).clamp(0, 15) as u8;
-    out.climate
-        .fill((climate(settings.temperature), climate(settings.humidity)));
+    out.climate.fill(flat_climate(settings));
     let surface = settings.terrain_block as u16;
     let fill = if surface == 8 { 2 } else { surface };
     let level = settings.terrain_level;

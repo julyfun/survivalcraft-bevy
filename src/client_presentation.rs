@@ -620,7 +620,7 @@ pub(super) fn install(
                     sun,
                     liquid_fog_ui::update,
                     world_fog_view::sync,
-                    render::horizon::update,
+                    render::horizon::update.after(world_texture::loaded),
                     air_fog_view::update,
                     air_fog_view::fade_chunks,
                     sky::update,

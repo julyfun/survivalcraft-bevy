@@ -129,10 +129,12 @@ impl Chunk {
     pub fn id(&self, x: i32, y: i32, z: i32) -> u16 {
         self.cells.get(x as usize, y, z as usize)
     }
-    pub fn tint(&self, x: i32, y: i32, z: i32, id: u16, top: bool) -> [f32; 4] {
-        let (t, h) = self.climate[(x + 16 * z) as usize];
-        tint_color(id, t, h, y, top)
-    }
+}
+pub fn seasonal_climate((t, h): (u8, u8), season: (i32, i32)) -> (u8, u8) {
+    (
+        (i32::from(t) + season.0).max(0) as u8,
+        (i32::from(h) + season.1).max(0) as u8,
+    )
 }
 pub fn tint_color(id: u16, t: u8, h: u8, y: i32, top: bool) -> [f32; 4] {
     let colors = match (id, top) {
@@ -334,27 +336,29 @@ impl Terrain {
     pub fn mesh_halo(k: IVec2) -> impl Iterator<Item = IVec2> {
         (-1..=1).flat_map(move |x| (-1..=1).map(move |z| k + IVec2::new(x, z)))
     }
-    pub fn set_environment(&mut self, view: crate::calendar::View) {
-        let changed = (
+    pub fn season(&self) -> (i32, i32) {
+        (
             self.environment.season_temperature,
             self.environment.season_humidity,
-        ) != (view.season_temperature, view.season_humidity);
+        )
+    }
+    pub fn set_environment(&mut self, view: crate::calendar::View) {
+        let changed = self.season() != (view.season_temperature, view.season_humidity);
         self.environment = view;
         if changed {
             self.partial.clear();
             self.dirty.extend(self.chunks.keys().copied());
         }
     }
+    pub fn climate_at(&self, p: IVec3) -> Option<(u8, u8)> {
+        let c = self.chunks.get(&key(p))?;
+        let climate = c.climate[((p.x & 15) + 16 * (p.z & 15)) as usize];
+        Some(seasonal_climate(climate, self.season()))
+    }
     pub fn tint_at(&self, p: IVec3, id: u16, top: bool) -> [f32; 4] {
-        let Some(c) = self.chunks.get(&key(p)) else {
+        let Some((t, h)) = self.climate_at(p) else {
             return [1.; 4];
         };
-        if self.environment.season_temperature == 0 && self.environment.season_humidity == 0 {
-            return c.tint(p.x & 15, p.y, p.z & 15, id, top);
-        }
-        let (t, h) = c.climate[((p.x & 15) + 16 * (p.z & 15)) as usize];
-        let t = (i32::from(t) + self.environment.season_temperature).max(0) as u8;
-        let h = (i32::from(h) + self.environment.season_humidity).max(0) as u8;
         tint_color(id, t, h, p.y, top)
     }
     pub fn light_at(&self, p: IVec3) -> u8 {

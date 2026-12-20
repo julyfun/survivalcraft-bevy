@@ -341,7 +341,7 @@ mod tests {
                 Tile {
                     key: TileKey::at(bevy::math::IVec2::ZERO, 8),
                     revision: 11,
-                    samples: [[72, 0x1234]; 256],
+                    samples: [[72, 0, 8, 0, 0, 0, 0x9c]; 256],
                 }
                 .into(),
             ),
@@ -369,7 +369,7 @@ mod tests {
             7 | (42 << 14)
         );
         assert_eq!(edits, &[(1, 2)]);
-        assert_eq!(tile.samples, [[72, 0x1234]; 256]);
+        assert_eq!(tile.samples, [[72, 0, 8, 0, 0, 0, 0x9c]; 256]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub struct WorldAtlas {
     pub image: Handle<Image>,
     pub source: Handle<Image>,
     pub source_pixels: Vec<u8>,
+    pub(crate) averages: std::sync::Arc<[Vec3]>,
 }
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Assets<Image>>) {
     let source = assets.load("imported/Textures/Blocks.png");
@@ -24,10 +25,11 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
         image,
         source,
         source_pixels: Vec::new(),
+        averages: default(),
     });
 }
 
-pub fn prepare(image: &mut Image) -> Result<(), &'static str> {
+pub fn prepare(image: &mut Image) -> Result<[Vec3; 256], &'static str> {
     let size = image.texture_descriptor.size;
     if size.width != size.height
         || !size.width.is_power_of_two()
@@ -43,12 +45,28 @@ pub fn prepare(image: &mut Image) -> Result<(), &'static str> {
     // Stop before a mip pixel could combine neighboring atlas tiles. Higher
     // resolution replacement atlases retain the original maximum LOD policy.
     let levels = 5.min((size.width / 16).ilog2() + 1);
+    let bytes = image
+        .data
+        .as_mut()
+        .ok_or("World atlas has no CPU source pixels")?;
+    let width = size.width as usize;
+    let pixels = bytes
+        .get(..width * width * 4)
+        .ok_or("World atlas pixel length mismatch")?;
+    let mut sums = [[0u64; 4]; 256];
+    let tile = width / 16;
+    for (row, strip) in pixels.chunks_exact(tile * 4).enumerate() {
+        let sum = &mut sums[row / width * 16 + row % 16];
+        for rgba in strip.chunks_exact(4) {
+            let alpha = u64::from(rgba[3]);
+            for c in 0..3 {
+                sum[c] += u64::from(rgba[c]) * alpha;
+            }
+            sum[3] += alpha;
+        }
+    }
     if image.texture_descriptor.mip_level_count == 1 {
-        let bytes = image
-            .data
-            .as_mut()
-            .ok_or("World atlas has no CPU source pixels")?;
-        if bytes.len() != size.width as usize * size.height as usize * 4 {
+        if bytes.len() != pixels.len() {
             return Err("World atlas pixel length mismatch");
         }
         let mut side = size.width as usize;
@@ -90,7 +108,14 @@ pub fn prepare(image: &mut Image) -> Result<(), &'static str> {
         lod_max_clamp: (levels - 1) as f32,
         ..default()
     });
-    Ok(())
+    Ok(sums.map(|[r, g, b, a]| {
+        let rgb = Vec3::new(r as f32, g as f32, b as f32) / (255. * a.max(1) as f32);
+        if image.texture_descriptor.format.is_srgb() {
+            rgb
+        } else {
+            Color::linear_rgb(rgb.x, rgb.y, rgb.z).to_srgba().to_vec3()
+        }
+    }))
 }
 
 pub fn loaded(
@@ -98,7 +123,7 @@ pub fn loaded(
     mut atlas: ResMut<WorldAtlas>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let mut refresh = atlas.source_pixels.is_empty() && images.get(&atlas.source).is_some();
+    let mut refresh = atlas.source_pixels.is_empty() || atlas.is_changed();
     for event in events.read() {
         let id = match event {
             AssetEvent::Added { id }
@@ -118,13 +143,15 @@ pub fn loaded(
     };
     let mut filtered = image.clone();
     match prepare(&mut filtered) {
-        Ok(()) => {
+        Ok(averages) => {
             if let Some(data) = &image.data {
                 atlas.source_pixels.clone_from(data);
             }
             if let Err(error) = images.insert(atlas.image.id(), filtered) {
                 warn!("Cannot replace filtered terrain atlas: {error}");
+                return;
             }
+            atlas.averages = averages.into();
         }
         Err(error) => warn!("{error}"),
     }
@@ -160,7 +187,8 @@ fn mip_levels_never_combine_tiles_and_keep_pixel_magnification() {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    prepare(&mut image).unwrap();
+    let averages = prepare(&mut image).unwrap();
+    assert_eq!(averages[0], Vec3::X);
     assert_eq!(image.texture_descriptor.mip_level_count, 5);
     let bytes = image.data.as_ref().unwrap();
     assert_eq!(
@@ -193,4 +221,41 @@ fn mip_levels_never_combine_tiles_and_keep_pixel_magnification() {
     let original = bytes.clone();
     prepare(&mut image).unwrap();
     assert_eq!(image.data.as_ref().unwrap(), &original);
+}
+
+#[test]
+fn only_source_events_replace_the_palette() {
+    let mut images = Assets::<Image>::default();
+    let source = images.add(Image::new_fill(
+        bevy::render::render_resource::Extent3d {
+            width: 32,
+            height: 32,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[120, 30, 10, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    ));
+    let image = images.reserve_handle();
+    let mut app = App::new();
+    app.add_message::<AssetEvent<Image>>()
+        .insert_resource(images)
+        .insert_resource(WorldAtlas {
+            image: image.clone(),
+            source: source.clone(),
+            source_pixels: vec![],
+            averages: default(),
+        })
+        .add_systems(Update, loaded);
+    app.update();
+    let first = app.world().resource::<WorldAtlas>().averages.clone();
+    assert_eq!(first.len(), 256);
+    for handle in [&image, &source] {
+        app.world_mut()
+            .write_message(AssetEvent::Modified { id: handle.id() });
+        app.update();
+        let current = &app.world().resource::<WorldAtlas>().averages;
+        assert_eq!(std::sync::Arc::ptr_eq(&first, current), handle == &image);
+    }
 }

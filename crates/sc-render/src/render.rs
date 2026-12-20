@@ -1131,18 +1131,13 @@ impl<'a> BlockMesher<'a> {
             return;
         }
 
-        let cotton = (id == 204)
-            .then(|| sc_world::block_properties::world_debris(world, value, cell.as_vec3(), 1.))
-            .flatten();
-        let leaf_tint =
-            crate::leaves::supported(value).then(|| crate::leaves::world_color(world, cell, value));
+        let fixed = fixed_material(value, cell, || world.climate_at(cell));
         let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 119 | 174 | 204);
         let water_plant = matches!(id, 232 | 233);
-        let paint = sc_world::block_properties::terrain_paint(value);
         let cube_is_opaque = !plant
             && !water_plant
             && fluid_surface.is_none()
-            && leaf_tint.is_none()
+            && !crate::leaves::supported(value)
             && !matches!(id, 17 | 44 | 60 | 61 | 168 | 208 | 261)
             && world.collidable[id as usize]
             && !sc_world::lighting::block(value).transparent;
@@ -1178,100 +1173,24 @@ impl<'a> BlockMesher<'a> {
             }
             let out = self.output(!cube_is_opaque);
             let offset = out.pos.len() as u32;
-            let slot = match id {
-                _ if let Some((slot, _)) = paint => slot,
-                131 | 244 => {
-                    if data & 7 == 7 {
-                        11
-                    } else {
-                        28
+            let (slot, tint) = fixed.unwrap_or_else(|| {
+                let slot = match id {
+                    232 if plant => 104,
+                    233 if plant => 105,
+                    _ => {
+                        let base = face_slot(&world.tiles, value, face);
+                        match fluid_surface {
+                            Some(s) if face == 4 => base.wrapping_add_signed(s.texture_offset),
+                            Some(_) if face < 4 => base + 16,
+                            _ => base,
+                        }
                     }
-                }
-                8 if data != 0 && face < 4 => 68,
-                _ if let Some(bark) = wood_bark_tile(id) => {
-                    let cut = match data & 3 {
-                        0 => face >= 4,
-                        1 => face == 0 || face == 2,
-                        _ => face == 1 || face == 3,
-                    };
-                    if cut { 21 } else { bark }
-                }
-                17 => {
-                    if face == 5 {
-                        4
-                    } else {
-                        212
-                    }
-                }
-                19 => 85,
-                119 => [56, 72, 73, 73, 72, 110]
-                    .get(data as usize)
-                    .copied()
-                    .unwrap_or(56),
-                168 => {
-                    if face == 4 {
-                        if data & 2 != 0 { 53 } else { 37 }
-                    } else {
-                        2
-                    }
-                }
-                216 => {
-                    if face == (data & 7) as usize {
-                        59
-                    } else {
-                        42
-                    }
-                }
-                174 => rye_tile(value),
-                204 => cotton.as_ref().map_or(30, |spec| spec.slot as u32),
-                232 if plant => 104,
-                233 if plant => 105,
-                8 => tile(id, face),
-                _ if crate::leaves::supported(value) => crate::leaves::tile(value),
-                45 => sc_world::chest::face_texture(value, face),
-                _ if sc_electric::wire_through::supported(value) => {
-                    sc_electric::wire_through::tile(value, face)
-                }
-                _ => {
-                    let base = world.tiles[id as usize] as i32;
-                    if let Some(s) = &fluid_surface {
-                        (base
-                            + if face == 4 {
-                                s.texture_offset
-                            } else if face < 4 {
-                                16
-                            } else {
-                                0
-                            }) as u32
-                    } else {
-                        base as u32
-                    }
-                }
-            };
-            let tint_id = if fluid_surface.is_some() && sc_world::fluids::is_water(id) {
-                18
-            } else if id == 174 && data & 8 != 0 {
-                19
-            } else if id == 261 {
-                12
-            } else {
-                id
-            };
-            let mut tint = paint
-                .map(|(_, color)| color)
-                .or(leaf_tint)
-                .unwrap_or_else(|| world.tint_at(cell, tint_id, face == 4));
-            if pumpkin {
-                tint = if data & 7 == 7 {
-                    Color::srgb_u8(160, 160, 160).to_linear().to_f32_array()
-                } else {
-                    [1.; 4]
                 };
-            }
-            if let Some(spec) = &cotton {
-                let [r, g, b, a] = spec.color;
-                tint = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
-            }
+                (
+                    slot,
+                    world.tint_at(cell, tint_id(value, fluid_surface.is_some()), face == 4),
+                )
+            });
             let face_factor = if plant { 1. } else { FACE_SHADE[face] };
             // An MSAA fragment can shade just outside its triangle.
             // Retain the face's atlas tile so it cannot sample a neighbor.
@@ -1371,6 +1290,86 @@ impl<'a> BlockMesher<'a> {
         }
     }
 }
+fn fixed_material(
+    value: u32,
+    cell: IVec3,
+    climate: impl FnOnce() -> Option<(u8, u8)>,
+) -> Option<(u32, [f32; 4])> {
+    let id = (value & 1023) as u16;
+    match id {
+        131 | 244 => Some(if value >> 14 & 7 == 7 {
+            (11, Color::srgb_u8(160, 160, 160).to_linear().to_f32_array())
+        } else {
+            (28, [1.; 4])
+        }),
+        204 => {
+            let (t, h) = climate()?;
+            let spec =
+                sc_world::block_properties::debris(value, cell.as_vec3(), 1., t.into(), h.into())?;
+            let [r, g, b, a] = spec.color;
+            Some((
+                spec.slot as u32,
+                Color::srgba_u8(r, g, b, a).to_linear().to_f32_array(),
+            ))
+        }
+        _ if crate::leaves::supported(value) => {
+            let tint = climate().map_or([1.; 4], |(t, h)| {
+                sc_world::terrain::tint_color(id, t, h, cell.y, true)
+            });
+            Some((
+                crate::leaves::tile(value),
+                crate::leaves::color(value, tint, Some(cell)),
+            ))
+        }
+        _ => sc_world::block_properties::terrain_paint(value),
+    }
+}
+
+fn face_slot(tiles: &[u8; 1024], value: u32, face: usize) -> u32 {
+    let id = (value & 1023) as u16;
+    let data = value >> 14;
+    match id {
+        8 if data != 0 && face < 4 => 68,
+        _ if let Some(bark) = wood_bark_tile(id) => {
+            let cut = match data & 3 {
+                0 => face >= 4,
+                1 => face == 0 || face == 2,
+                _ => face == 1 || face == 3,
+            };
+            if cut { 21 } else { bark }
+        }
+        17 if face == 5 => 4,
+        17 => 212,
+        19 => 85,
+        119 => [56, 72, 73, 73, 72, 110]
+            .get(data as usize)
+            .copied()
+            .unwrap_or(56),
+        168 if face != 4 => 2,
+        168 if data & 2 != 0 => 53,
+        168 => 37,
+        216 if face == (data & 7) as usize => 59,
+        216 => 42,
+        174 => rye_tile(value),
+        204 => 30,
+        8 => tile(id, face),
+        45 => sc_world::chest::face_texture(value, face),
+        _ if sc_electric::wire_through::supported(value) => {
+            sc_electric::wire_through::tile(value, face)
+        }
+        _ => tiles[id as usize] as u32,
+    }
+}
+
+fn tint_id(value: u32, fluid: bool) -> u16 {
+    match (value & 1023) as u16 {
+        id if fluid && sc_world::fluids::is_water(id) => 18,
+        174 if value >> 14 & 8 != 0 => 19,
+        261 => 12,
+        id => id,
+    }
+}
+
 fn compact_indices(indices: Vec<u32>, vertex_count: usize) -> Indices {
     if vertex_count <= usize::from(u16::MAX) {
         Indices::U16(indices.into_iter().map(|i| i as u16).collect())

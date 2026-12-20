@@ -1,6 +1,6 @@
 //! One snapped grid for streamed and seed-derived terrain.
 use super::{Landscape, TerrainMaterial};
-use crate::air_fog_view;
+use crate::{air_fog_view, world_texture::WorldAtlas};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -12,7 +12,9 @@ use bevy::{
 use sc_client::{Player, Session, client::Client, options::Options};
 use sc_core::noise::Geography;
 use sc_world::{
-    horizon::{HorizonSettings, LiveDistance, SeedDistance, Tile, TileKey, VertexQuality, sample},
+    horizon::{
+        HorizonSettings, LiveDistance, Sample, SeedDistance, Tile, TileKey, VertexQuality, sample,
+    },
     terrain::Terrain,
 };
 
@@ -146,7 +148,36 @@ fn interpolate(p: IVec2, step: i32, mut point: impl FnMut(IVec2) -> Option<Vec4>
     })
 }
 
+struct Palette {
+    averages: Arc<[Vec3]>,
+    slots: [u8; 1024],
+    season: (i32, i32),
+}
+
+impl Palette {
+    fn vertex(&self, p: IVec2, sample: Sample) -> Vec4 {
+        let value = sample.block_value;
+        let cell = IVec3::new(p.x, sample.height as i32, p.y);
+        let (t, h) = sc_world::terrain::seasonal_climate(sample.climate, self.season);
+        let (slot, tint) =
+            super::fixed_material(value, cell, || Some((t, h))).unwrap_or_else(|| {
+                let id = super::tint_id(value, true);
+                (
+                    super::face_slot(&self.slots, value, 4),
+                    sc_world::terrain::tint_color(id, t, h, cell.y, true),
+                )
+            });
+        let [r, g, b, _] = tint;
+        let rgb = Color::linear_rgb(r, g, b).to_srgba().to_vec3() * self.averages[slot as usize];
+        Color::srgb(rgb.x, rgb.y, rgb.z)
+            .to_linear()
+            .to_vec4()
+            .with_w(sample.height)
+    }
+}
+
 struct Surface<'a> {
+    palette: Palette,
     tiles: &'a Tiles,
     geo: &'a Geography,
     flat: bool,
@@ -163,22 +194,14 @@ impl Surface<'_> {
                 let tile = self.tiles.get(&key);
                 revisions.insert(key, tile.map(|t| t.revision));
                 let local = (q - key.origin()) / layer.step;
-                let [height, rgb] = tile?.samples[(local.x + 16 * local.y) as usize];
-                Some(Vec4::new(
-                    (rgb >> 11) as f32 / 31.,
-                    ((rgb >> 5) & 63) as f32 / 63.,
-                    (rgb & 31) as f32 / 31.,
-                    height as f32,
-                ))
+                let bytes = tile?.samples[(local.x + 16 * local.y) as usize];
+                Some(self.palette.vertex(q, Sample::decode(bytes)))
             })
         {
             return Some(value);
         }
         let layer = grid.seed.filter(|l| distance <= l.radius)?;
-        let generate = |q| {
-            let (height, [r, g, b, _]) = sample(self.geo, self.flat, q);
-            Vec4::new(r, g, b, height)
-        };
+        let generate = |q| self.palette.vertex(q, sample(self.geo, self.flat, q));
         if layer.step <= ring.step {
             return Some(generate(p));
         }
@@ -255,7 +278,7 @@ impl Ring {
             } else {
                 0.
             };
-            let shade = 0.78 + 0.22 * slope.clamp(-1., 1.);
+            let shade = 1. + 0.12 * slope.clamp(-1., 1.);
             positions.push([offset.x as f32, v.w, offset.y as f32]);
             colors.push([v.x * shade, v.y * shade, v.z * shade, 1.]);
             if x + 1 == side || z + 1 == side || self.carved(offset) {
@@ -403,12 +426,22 @@ pub(super) struct Horizon {
     material: Handle<HorizonMaterial>,
     visible: Vec<(Coverage, Option<Entity>)>,
     task: Option<Task<Batch>>,
+    season: (i32, i32),
+    recolor: bool,
 }
 
 impl Horizon {
     pub(super) fn clear(&mut self, commands: &mut Commands) {
         self.task = None;
         self.retain(&[], commands);
+    }
+
+    fn update_colors(&mut self, season: (i32, i32), atlas_changed: bool) {
+        if atlas_changed || self.season != season {
+            self.season = season;
+            self.task = None;
+            self.recolor = true;
+        }
     }
 
     fn light(&mut self, world: &Terrain, materials: &mut Assets<HorizonMaterial>) {
@@ -443,11 +476,12 @@ impl Horizon {
         meshes: &mut Assets<Mesh>,
         world: &Terrain,
         tiles: &Tiles,
+        atlas: &WorldAtlas,
         mut missing: Vec<Ring>,
     ) {
         let mut keep = Vec::new();
         for (coverage, _) in &self.visible {
-            if coverage.claim(&mut missing, tiles) {
+            if !self.recolor && coverage.claim(&mut missing, tiles) {
                 keep.push(coverage.ring);
             }
         }
@@ -462,6 +496,7 @@ impl Horizon {
             _ => Vec::new(),
         };
         if missing.is_empty() {
+            self.recolor = false;
             self.task = None;
             if keep.len() != self.visible.len() {
                 self.retain(&keep, commands);
@@ -484,8 +519,14 @@ impl Horizon {
         let tiles = tiles.clone();
         let geo = Geography::new(world.seed, world.continent());
         let flat = world.flat;
+        let palette = Palette {
+            averages: atlas.averages.clone(),
+            slots: world.tiles,
+            season: self.season,
+        };
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let mut surface = Surface {
+                palette,
                 tiles: &tiles,
                 geo: &geo,
                 flat,
@@ -515,7 +556,7 @@ impl Horizon {
 pub fn update(
     mut commands: Commands,
     (client, options, game): (Res<Client>, Res<Options>, Res<Session>),
-    world: Res<Terrain>,
+    (world, atlas): (Res<Terrain>, Res<WorldAtlas>),
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
@@ -529,7 +570,8 @@ pub fn update(
     let eye = camera.0.translation.xz();
     let requested = sources.distance();
     let horizon = &mut scene.horizon;
-    air.horizon_distance = if requested == 0 || client.avatar.is_none() {
+    air.horizon_distance = if requested == 0 || client.avatar.is_none() || atlas.averages.is_empty()
+    {
         horizon.clear(&mut commands);
         0.
     } else {
@@ -539,12 +581,14 @@ pub fn update(
         }) {
             horizon.clear(&mut commands);
         }
+        horizon.update_colors(world.season(), atlas.is_changed());
         horizon.light(&world, &mut materials);
         horizon.refresh(
             &mut commands,
             &mut meshes,
             &world,
             &client.horizon_tiles,
+            &atlas,
             sources.rings(eye, options.mesh_radius(&client) * 16),
         );
         horizon.ready_distance(eye, requested)
@@ -619,7 +663,16 @@ mod tests {
     }
 
     fn surface<'a>(geo: &'a Geography, tiles: &'a Tiles) -> Surface<'a> {
+        let mut averages = vec![Vec3::ONE; 256];
+        averages[18] = Vec3::X;
+        let mut slots = [0; 1024];
+        slots[7] = 18;
         Surface {
+            palette: Palette {
+                averages: averages.into(),
+                slots,
+                season: (0, 0),
+            },
             geo,
             tiles,
             flat: true,
@@ -631,7 +684,12 @@ mod tests {
         Arc::new(Tile {
             key,
             revision,
-            samples: [[height, 0xf81f]; 256],
+            samples: [Sample {
+                height: height as f32,
+                block_value: 7,
+                climate: (12, 12),
+            }
+            .encode(); 256],
         })
     }
 
@@ -649,7 +707,7 @@ mod tests {
         assert!(read(false, false, &tiles).is_none());
         let seed = read(true, false, &tiles).unwrap();
         assert_ne!(seed.w, 180.);
-        let live = Vec4::new(1., 0., 1., 180.);
+        let live = Vec4::new(1., 0., 0., 180.);
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
         tiles.clear();
@@ -755,12 +813,20 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn clearing_horizon_drops_pending_batch() {
+    fn atlas_and_season_changes_cancel_pending_colors() {
         let executor = bevy::tasks::ThreadExecutor::new();
         let mut h = Horizon {
             task: Some(executor.spawn(std::future::pending())),
             ..default()
         };
+        h.update_colors((0, 0), false);
+        assert!(h.task.is_some() && !h.recolor);
+        h.update_colors((0, 0), true);
+        assert!(h.task.is_none() && h.recolor);
+        h.task = Some(executor.spawn(std::future::pending()));
+        h.update_colors((1, 0), false);
+        assert!(h.task.is_none());
+        h.task = Some(executor.spawn(std::future::pending()));
         h.clear(&mut World::new().commands());
         assert!(h.task.is_none());
     }

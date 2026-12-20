@@ -1,4 +1,3 @@
-use crate::terrain::tint_color;
 use bevy::math::IVec2;
 use sc_core::noise::Geography;
 use serde::{Deserialize, Serialize};
@@ -33,16 +32,40 @@ impl TileKey {
     }
 }
 
+// Keep cached tiles in wire layout, without per-sample alignment padding.
+pub type Samples = [[u8; 7]; 256];
+
 #[derive(Debug)]
 pub struct Tile {
     pub key: TileKey,
     pub revision: u64,
-    /// Row-major world height and linear RGB565, X varying fastest.
-    pub samples: [[u16; 2]; 256],
+    pub samples: Samples,
 }
 
 impl Tile {
-    pub const BYTES: usize = 1 + 8 + 8 + 2 + 256 * 4;
+    pub const BYTES: usize = 1 + 8 + 8 + 2 + size_of::<Samples>();
+}
+
+pub struct Sample {
+    pub height: f32,
+    pub block_value: u32,
+    pub climate: (u8, u8),
+}
+
+impl Sample {
+    pub fn encode(self) -> [u8; 7] {
+        let [lo, hi] = (self.height as u16).to_le_bytes();
+        let [a, b, c, d] = self.block_value.to_le_bytes();
+        [lo, hi, a, b, c, d, self.climate.0 << 4 | self.climate.1]
+    }
+
+    pub fn decode([lo, hi, a, b, c, d, climate]: [u8; 7]) -> Self {
+        Self {
+            height: u16::from_le_bytes([lo, hi]) as f32,
+            block_value: u32::from_le_bytes([a, b, c, d]),
+            climate: (climate >> 4, climate & 15),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +192,7 @@ impl HorizonSettings<LiveDistance> {
     }
 }
 
-pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> (f32, [f32; 4]) {
+pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
     let [x, z] = p.as_vec2().to_array();
     let settings = geo.continent();
     let sea = settings.ocean_level() as f32;
@@ -179,24 +202,29 @@ pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> (f32, [f32; 4]) {
         } else {
             1.
         };
-        (height, (12, 12))
+        (height, crate::generation::flat_climate(settings))
     } else {
         (geo.height(x, z, geo.shore(x, z)), geo.climate(x, z))
     };
     let (t, h) = climate;
-    let color = if height < sea {
-        if flat && settings.ocean_block == 92 {
-            [0.8, 0.16, 0.02, 1.]
+    let block_value = if height < sea {
+        if flat {
+            settings.ocean_block as u32
         } else {
-            tint_color(18, t, h, sea as i32, true)
+            18
         }
+    } else if flat {
+        settings.terrain_block as u32
     } else if height > 120. && crate::generation::frozen(t, height as i32) {
-        [0.72, 0.79, 0.84, 1.]
-    } else if (t > 8 && h < 8) || (flat && settings.terrain_block == 7) {
-        [0.57, 0.45, 0.26, 1.]
+        62
+    } else if t > 8 && h < 8 {
+        7
     } else {
-        tint_color(8, t, h, height as i32, true)
+        8
     };
-    // Voxel top faces are at y + 1. Keep overlapping terrain below them.
-    (height.max(sea), color)
+    Sample {
+        height: height.max(sea),
+        block_value,
+        climate,
+    }
 }

@@ -61,13 +61,6 @@ pub fn color(value: u32, climate: [f32; 4], cell: Option<IVec3>) -> [f32; 4] {
     };
     linear(rgb)
 }
-pub fn world_color(world: &sc_world::terrain::Terrain, p: IVec3, value: u32) -> [f32; 4] {
-    color(
-        value,
-        world.tint_at(p, (value & 1023) as u16, true),
-        Some(p),
-    )
-}
 /// A white winter cube supplies the source's actual per-face lighting, with no
 /// division by a climate channel near zero. All seasonal values share its shape.
 pub fn mesh(value: u32, mode: crate::draw_models::Mode, tint: [f32; 4]) -> Option<Mesh> {

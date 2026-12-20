@@ -1,7 +1,7 @@
 //! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
 use super::*;
 use crate::{
-    horizon::{Tile, TileKey},
+    horizon::{Sample, Samples, Tile, TileKey},
     lighting_wire::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::Chunk,
@@ -187,7 +187,7 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
         ServerMessage::HorizonTile(t) => {
             out.extend(t.key.step.to_le_bytes());
-            out.extend(t.samples.iter().flatten().flat_map(|v| v.to_le_bytes()));
+            out.extend_from_slice(t.samples.as_flattened());
         }
         ServerMessage::ChunkLight(l) => {
             out.extend(l.terrain_revision.to_le_bytes());
@@ -224,15 +224,15 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
             tile_xz: bevy::math::IVec2::from_array(key),
             step: word(&mut src).map_err(io::Error::other)?,
         };
-        if !key.valid() || src.len() != 256 * 4 {
+        if !key.valid() || src.len() != size_of::<Samples>() {
             return Err(io::Error::other("Invalid horizon tile"));
         }
-        let mut samples = [[0; 2]; 256];
-        for [height, color] in &mut samples {
-            *height = word(&mut src).map_err(io::Error::other)?;
-            *color = word(&mut src).map_err(io::Error::other)?;
-            if i32::from(*height) >= sc_core::WORLD_HEIGHT {
-                return Err(io::Error::other("Invalid horizon height"));
+        let mut samples = [[0; 7]; 256];
+        samples.as_flattened_mut().copy_from_slice(src);
+        for &bytes in &samples {
+            let sample = Sample::decode(bytes);
+            if sample.height >= sc_core::WORLD_HEIGHT as f32 || sample.block_value & 0x3c00 != 0 {
+                return Err(io::Error::other("Invalid horizon sample"));
             }
         }
         return Ok(ServerMessage::HorizonTile(
@@ -284,13 +284,20 @@ mod tests {
         let mut tile = Tile {
             key: TileKey::at(IVec2::new(-1, 8192), 512),
             revision: u64::MAX,
-            samples: [[0; 2]; 256],
+            samples: [[0; 7]; 256],
         };
         assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
-        tile.samples[255] = [sc_core::WORLD_HEIGHT as u16 - 1, 0xf81f];
+        tile.samples[255] = Sample {
+            height: (sc_core::WORLD_HEIGHT - 1) as f32,
+            block_value: 0xfedc_8123,
+            climate: (13, 6),
+        }
+        .encode();
         let mut frame = Vec::new();
         write_message(&mut frame, &ServerMessage::HorizonTile(tile.into())).unwrap();
-        assert_eq!(frame.len(), 1043);
+        assert_eq!(frame.len(), 19 + 256 * 7);
+        assert_eq!(frame.len(), Tile::BYTES);
+        assert_eq!(&frame[frame.len() - 5..], &[0x23, 0x81, 0xdc, 0xfe, 0xd6]);
         assert_eq!(frame[0], 0xfc);
         for step in 0..=1024u16 {
             frame[17..19].copy_from_slice(&step.to_le_bytes());
@@ -302,16 +309,23 @@ mod tests {
                 assert_eq!(t.key.step, step);
                 assert_eq!(t.key.tile_xz, IVec2::new(-1, 1));
                 assert_eq!(t.revision, u64::MAX);
-                assert_eq!(t.samples[255], [sc_core::WORLD_HEIGHT as u16 - 1, 0xf81f]);
+                let sample = Sample::decode(t.samples[255]);
+                assert_eq!(sample.height, (sc_core::WORLD_HEIGHT - 1) as f32);
+                assert_eq!(sample.block_value, 0xfedc_8123);
+                assert_eq!(sample.climate, (13, 6));
             } else {
                 assert!(result.is_err());
             }
         }
         frame[17..19].copy_from_slice(&1u16.to_le_bytes());
-        assert!(read_message(&frame[..1042]).is_err());
+        assert!(read_message(&frame[..frame.len() - 1]).is_err());
+        assert!(read_message(&frame[..19 + 256 * 4]).is_err());
         frame.push(0);
         assert!(read_message(&frame).is_err());
         frame.pop();
+        frame[22] = 4;
+        assert!(read_message(&frame).is_err());
+        frame[22] = 0;
         frame[19..21].copy_from_slice(&(sc_core::WORLD_HEIGHT as u16).to_le_bytes());
         assert!(read_message(&frame).is_err());
     }
