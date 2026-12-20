@@ -215,7 +215,8 @@ impl Cache {
 
 impl Peer {
     fn horizon_ready(&self, center: IVec2, egress: &EgressBudget) -> bool {
-        !self.sync.streaming
+        (!self.sync.streaming
+            || (matches!(self.io, ServerIo::Tcp(_)) && self.sync.terrain_credit >= FRAME as f64))
             && self.sync.lag.pressure == 0
             && !self.io.backlogged()
             && !self.io.terrain_backlogged()
@@ -247,6 +248,9 @@ impl Peer {
                     .send_replaceable_counted(&ServerMessage::HorizonTile(tile.clone()))?
                 {
                     *sent = tile.revision;
+                    if self.sync.streaming {
+                        self.sync.terrain_credit -= bytes as f64;
+                    }
                     view.credit -= bytes as f64;
                     egress.horizon_credit -= bytes as f64;
                     egress.charge(bytes);
@@ -435,19 +439,31 @@ mod tests {
         budget.refill(now + Duration::from_millis(110));
         assert_eq!(budget.horizon_credit, 0.11 * 64. * 1024. * 0.15);
         assert!(peer.horizon_ready(center, &budget));
+        peer.sync.streaming = true;
+        peer.sync.terrain_credit = (FRAME - 1) as f64;
+        assert!(!peer.horizon_ready(center, &budget));
+        peer.sync.terrain_credit = FRAME as f64;
+        assert!(peer.horizon_ready(center, &budget));
+        let world = Terrain::new(1, true);
         let mut cache = Cache::default();
         let key = TileKey::at(center, 4);
-        cache.finish(key, [[80, 1]; 256]);
         peer.sync.horizon.wanted.push((key, 0));
         let (global, player, total) = (
             budget.horizon_credit,
             peer.sync.horizon.credit,
             budget.tokens,
         );
-        peer.send_horizon(&Terrain::new(1, true), &mut cache, &mut budget)
-            .unwrap();
+        peer.send_horizon(&world, &mut cache, &mut budget).unwrap();
+        assert!(cache.jobs.contains_key(&key));
+        assert_eq!(budget.tokens, total);
+        assert_eq!(peer.sync.terrain_credit, FRAME as f64);
+        drain_jobs(&mut cache, &world, budget.last);
+        peer.send_horizon(&world, &mut cache, &mut budget).unwrap();
         let bytes = total - budget.tokens;
         assert!(bytes > 0. && bytes < FRAME as f64);
+        assert_eq!(FRAME as f64 - bytes, peer.sync.terrain_credit);
+        assert_eq!(budget.terrain_cursor, 0);
+        assert!(!budget.streamed);
         assert_eq!(global - bytes, budget.horizon_credit);
         assert_eq!(player - bytes, peer.sync.horizon.credit);
     }
