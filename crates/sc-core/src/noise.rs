@@ -265,6 +265,9 @@ impl Geography {
         )
     }
     pub fn height(&self, x: f32, z: f32, shore: f32) -> f32 {
+        self.height_and_ridge(x, z, shore).0
+    }
+    pub fn height_and_ridge(&self, x: f32, z: f32, shore: f32) -> (f32, f32) {
         let sat = |x: f32| x.clamp(0., 1.);
         let [mx, mz] = self.offsets[2];
         let [rx, rz] = self.offsets[3];
@@ -295,7 +298,8 @@ impl Geography {
         let relief = -50. * ocean + 1. + 8. * broad - 6. * low
             + 220. * mountains * detail
             + 32. * hills * oct(x, z, 0.014, 1, 1.93, 0.5);
-        (64. + relief.min(relief + (bed - relief) * river)).clamp(10., 251.)
+        let height = (64. + relief.min(relief + (bed - relief) * river)).clamp(10., 251.);
+        (height, ridge)
     }
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

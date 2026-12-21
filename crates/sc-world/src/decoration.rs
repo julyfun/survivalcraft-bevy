@@ -24,6 +24,9 @@ fn collidable(id: u16) -> bool {
 fn transparent(id: u16) -> bool {
     RULES[id as usize] & 2 != 0
 }
+pub(crate) fn supports_snow(id: u16) -> bool {
+    RULES[id as usize] & 4 != 0
+}
 fn fluid(id: u16) -> bool {
     RULES[id as usize] & 8 != 0
 }
@@ -810,7 +813,7 @@ fn snow(geo: &Geography, k: IVec2, c: &mut Chunk) {
                         c.set(x, y + 1, z, 61);
                     }
                 }
-            } else if RULES[id as usize] & 4 != 0 {
+            } else if supports_snow(id) {
                 c.set(x, y + 1, z, 61);
             }
             if id == 8 {

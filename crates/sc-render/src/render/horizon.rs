@@ -128,8 +128,29 @@ struct Ring {
     grid: Grid,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Vertex {
+    height: f32,
+    rgb: Vec3,
+    land: f32,
+}
+
+impl Vertex {
+    fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            height: self.height.lerp(other.height, t),
+            rgb: self.rgb.lerp(other.rgb, t),
+            land: self.land.lerp(other.land, t),
+        }
+    }
+}
+
 // Never require a neighboring tile when its interpolation weight is zero.
-fn interpolate(p: IVec2, step: i32, mut point: impl FnMut(IVec2) -> Option<Vec4>) -> Option<Vec4> {
+fn interpolate(
+    p: IVec2,
+    step: i32,
+    mut point: impl FnMut(IVec2) -> Option<Vertex>,
+) -> Option<Vertex> {
     let offset = p.rem_euclid(IVec2::splat(step));
     let base = p - offset;
     let mut row = |q| {
@@ -155,7 +176,7 @@ struct Palette {
 }
 
 impl Palette {
-    fn vertex(&self, p: IVec2, sample: Sample) -> Vec4 {
+    fn vertex(&self, p: IVec2, sample: Sample) -> Vertex {
         let value = sample.block_value;
         let cell = IVec3::new(p.x, sample.height as i32, p.y);
         let (t, h) = sc_world::terrain::seasonal_climate(sample.climate, self.season);
@@ -169,10 +190,15 @@ impl Palette {
             });
         let [r, g, b, _] = tint;
         let rgb = Color::linear_rgb(r, g, b).to_srgba().to_vec3() * self.averages[slot as usize];
-        Color::srgb(rgb.x, rgb.y, rgb.z)
-            .to_linear()
-            .to_vec4()
-            .with_w(sample.height)
+        Vertex {
+            height: sample.height,
+            rgb: Color::srgb(rgb.x, rgb.y, rgb.z).to_linear().to_vec3(),
+            land: if sc_world::fluids::is_water((value & 1023) as u16) {
+                0.
+            } else {
+                1.
+            },
+        }
     }
 }
 
@@ -181,11 +207,11 @@ struct Surface<'a> {
     tiles: &'a Tiles,
     geo: &'a Geography,
     flat: bool,
-    seeds: HashMap<IVec2, Vec4>,
+    seeds: HashMap<IVec2, Vertex>,
 }
 
 impl Surface<'_> {
-    fn at(&mut self, ring: Ring, p: IVec2, revisions: &mut Revisions) -> Option<Vec4> {
+    fn at(&mut self, ring: Ring, p: IVec2, revisions: &mut Revisions) -> Option<Vertex> {
         let (center, grid) = ring.grid_at(p)?;
         let distance = (p - center).abs().max_element();
         if let Some(layer) = grid.live.filter(|l| distance <= l.radius)
@@ -212,13 +238,16 @@ impl Surface<'_> {
 }
 
 impl Ring {
+    fn inner_distance(self, p: IVec2, center: IVec2) -> i32 {
+        (p - center).abs().max_element() - self.half * self.step / 2
+    }
+
     // Coarse inner edges reuse the fine ring's exact source and spacing.
     fn grid_at(self, p: IVec2) -> Option<(IVec2, Grid)> {
         if let Hole::Finer(center, grid) = self.hole {
-            let d = (p - center).abs().max_element();
-            let radius = self.half * self.step / 2;
-            if d <= radius {
-                return (d == radius).then_some((center, grid));
+            let d = self.inner_distance(p, center);
+            if d <= 0 {
+                return (d == 0).then_some((center, grid));
             }
         }
         Some((self.center, self.grid))
@@ -253,7 +282,7 @@ impl Ring {
             ] {
                 vertices[k] = vertices[k - d]
                     .zip(vertices[k + d])
-                    .map(|(a, b)| (a + b) * 0.5);
+                    .map(|(a, b)| a.lerp(b, 0.5));
             }
         }
         let mut indices = Vec::with_capacity(6 * side * side);
@@ -264,29 +293,42 @@ impl Ring {
             let (x, z) = (i % side, i / side);
             let offset = (IVec2::new(x as i32, z as i32) - IVec2::splat(half)) * self.step;
             let v = vertex.unwrap_or_default();
-            let slope = if x > 0
-                && z > 0
-                && x + 1 < side
-                && z + 1 < side
+            // Fade the slope term to zero on both sides of each shared edge.
+            let mut edge = half * self.step - offset.abs().max_element();
+            if let Hole::Finer(center, _) = self.hole {
+                edge = edge.min(self.inner_distance(self.center + offset, center));
+            }
+            let shade = if edge > 0
                 && let [Some(a), Some(b), Some(c), Some(d)] = [
                     vertices[i - 1],
                     vertices[i + 1],
                     vertices[i - side],
                     vertices[i + side],
                 ] {
-                (a.w - b.w + c.w - d.w) / (self.step as f32 * 2.)
+                let span = 2. * self.step as f32;
+                let dx = (b.height - a.height) / span;
+                let dz = (d.height - c.height) / span;
+                let normal = Vec3::new(-dx, 1., -dz).normalize();
+                let contrast = (normal - Vec3::Y).dot(Vec3::new(0.12, 0.16, 0.08));
+                1. + contrast * (edge as f32 / span).min(1.)
             } else {
-                0.
+                1.
             };
-            let shade = 1. + 0.12 * slope.clamp(-1., 1.);
-            positions.push([offset.x as f32, v.w, offset.y as f32]);
-            colors.push([v.x * shade, v.y * shade, v.z * shade, 1.]);
+            positions.push([offset.x as f32, v.height, offset.y as f32]);
+            colors.push((v.rgb * shade).extend(v.land).to_array());
             if x + 1 == side || z + 1 == side || self.carved(offset) {
                 continue;
             }
             let j = i + side;
-            if [i, i + 1, j, j + 1].iter().all(|&k| vertices[k].is_some()) {
-                indices.extend([i, j, i + 1, i + 1, j, j + 1].map(|k| k as u16));
+            if let [Some(a), Some(b), Some(c), Some(d)] =
+                [vertices[i], vertices[i + 1], vertices[j], vertices[j + 1]]
+            {
+                let triangles = if (a.height - d.height).abs() < (b.height - c.height).abs() {
+                    [i, j, j + 1, i, j + 1, i + 1]
+                } else {
+                    [i, j, i + 1, i + 1, j, j + 1]
+                };
+                indices.extend(triangles.map(|k| k as u16));
                 let cell = z * (side - 1) + x;
                 cells[cell / 32] |= 1 << (cell % 32);
             }
@@ -718,8 +760,12 @@ mod tests {
         };
         assert!(read(false, false, &tiles).is_none());
         let seed = read(true, false, &tiles).unwrap();
-        assert_ne!(seed.w, 180.);
-        let live = Vec4::new(1., 0., 0., 180.);
+        assert_ne!(seed.height, 180.);
+        let live = Vertex {
+            height: 180.,
+            rgb: Vec3::X,
+            land: 1.,
+        };
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
         tiles.clear();
@@ -795,7 +841,7 @@ mod tests {
         assert!(remaining(&old, &tiles) == plan[..2]);
         let mut deps = Revisions::new();
         let v = surface(&geo, &tiles).at(plan[0], p, &mut deps).unwrap();
-        assert_eq!(v.w, 150.);
+        assert_eq!(v.height, 150.);
         assert_eq!(deps.len(), 2);
         let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);

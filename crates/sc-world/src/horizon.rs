@@ -1,3 +1,4 @@
+use crate::generation;
 use bevy::math::IVec2;
 use sc_core::noise::Geography;
 use serde::{Deserialize, Serialize};
@@ -196,35 +197,46 @@ pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
     let [x, z] = p.as_vec2().to_array();
     let settings = geo.continent();
     let sea = settings.ocean_level() as f32;
-    let (height, climate) = if flat {
+    if flat {
         let height = if geo.flat_shore(x, z) >= 0. {
             settings.terrain_level as f32
         } else {
             1.
         };
-        (height, crate::generation::flat_climate(settings))
-    } else {
-        (geo.height(x, z, geo.shore(x, z)), geo.climate(x, z))
-    };
-    let (t, h) = climate;
+        return Sample {
+            height: height.max(sea),
+            block_value: if height < sea {
+                settings.ocean_block
+            } else {
+                settings.terrain_block
+            } as u32,
+            climate: generation::flat_climate(settings),
+        };
+    }
+    let shore = geo.shore(x, z);
+    let (height, ridge) = geo.height_and_ridge(x, z, shore);
+    let climate @ (temp, humidity) = geo.climate(x, z);
     let block_value = if height < sea {
-        if flat {
-            settings.ocean_block as u32
-        } else {
-            18
-        }
-    } else if flat {
-        settings.terrain_block as u32
-    } else if height > 120. && crate::generation::frozen(t, height as i32) {
-        62
-    } else if t > 8 && h < 8 {
-        7
+        18
     } else {
-        8
+        let high = height as i32;
+        let sandy = generation::sandy(climate, ridge, || shore);
+        let ground = if generation::cover_depth(high, ridge, humidity).1 == 0 {
+            if sandy { 4 } else { 3 }
+        } else if sandy {
+            generation::sand_cover(temp)
+        } else {
+            8
+        };
+        if generation::frozen(temp, high) && crate::decoration::supports_snow(ground) {
+            61
+        } else {
+            ground
+        }
     };
     Sample {
         height: height.max(sea),
-        block_value,
+        block_value: u32::from(block_value),
         climate,
     }
 }

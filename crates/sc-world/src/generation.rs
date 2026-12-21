@@ -66,6 +66,10 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
     out
 }
 
+pub(crate) fn sandy((temp, humidity): (u8, u8), ridge: f32, shore: impl FnOnce() -> f32) -> bool {
+    ridge < 0.97 && ((temp > 8 && humidity < 8) || shore().abs() < 16.)
+}
+
 // GenerateChunkContentsPass1/2: density on a 4 x 8 x 4 lattice.
 // Preserve the original incremental X, then Z, then Y interpolation order;
 // independent lerps change rounding and can flip the sign at rock/air boundaries.
@@ -76,8 +80,8 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
         for (gz, column) in plane.iter_mut().enumerate() {
             let x = (origin.x + gx as i32 * 4) as f32;
             let z = (origin.y + z1 + gz as i32 * 4) as f32;
-            let height = geo.height(x, z, geo.shore(x, z));
-            let scale = 0.04 + (1. - 0.04) * ((geo.ridge(x, z) - 0.84) / (1. - 0.84)).clamp(0., 1.);
+            let (height, ridge) = geo.height_and_ridge(x, z, geo.shore(x, z));
+            let scale = 0.04 + (1. - 0.04) * ((ridge - 0.84) / (1. - 0.84)).clamp(0., 1.);
             for (gy, d) in column.iter_mut().enumerate() {
                 let y = (gy * 8) as f32;
                 let turbulence = 55.
@@ -116,8 +120,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
                         let wz = (origin.y + z) as f32;
                         let (temp, humidity) = out.climate[(x + 16 * z) as usize];
                         let ridge = geo.ridge(wx, wz);
-                        let sandy = ((temp > 8 && humidity < 8) || geo.shore(wx, wz).abs() < 16.)
-                            && ridge < 0.97;
+                        let sandy = sandy((temp, humidity), ridge, || geo.shore(wx, wz));
                         let f = ridge - 0.01 * humidity as f32;
                         let sand_limit = 100. + (0. - 100.) * f;
                         let granite_limit = 300. + (30. - 300.) * f;
@@ -150,12 +153,23 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
     }
 }
 
+pub(crate) fn cover_depth(high: i32, ridge: f32, humidity: u8) -> (i32, i32) {
+    let thin = (((ridge - 0.9) / 0.1).clamp(0., 1.)
+        - ((humidity as f32 - 3.) / 12.).clamp(0., 1.)
+        + 2. * ((high as f32 - 100.) * 0.05).clamp(0., 1.))
+    .clamp(0., 1.);
+    ((4. - 4. * thin) as i32, (7. - 7. * thin) as i32)
+}
+
+pub(crate) fn sand_cover(temp: u8) -> u16 {
+    if temp > 4 && temp < 7 { 6 } else { 7 }
+}
+
 // Pass 3 surface cover and downward fluids, after caves/pockets/minerals.
 fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
     let origin = k * 16;
     let mut random =
         Random::new(seed.wrapping_add(k.x.wrapping_add(101i32.wrapping_mul(k.y)) as u32));
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     for x in 0..16 {
         for z in 0..16 {
             let Some(high) = (0..GENERATION_HEIGHT - 1)
@@ -168,7 +182,7 @@ fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
             let ridge = geo.ridge((origin.x + x) as f32, (origin.y + z) as f32);
             let underwater = out.id(x, high + 1, z) == 18;
             let cover = if out.id(x, high, z) == 4 {
-                if temp > 4 && temp < 7 { 6 } else { 7 }
+                sand_cover(temp)
             } else if high > 120 && frozen(temp, high) {
                 62
             } else if (high < 66
@@ -183,16 +197,11 @@ fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
             } else {
                 2
             };
-            let thin = (((ridge - 0.9) / 0.1).clamp(0., 1.)
-                - ((humidity as f32 - 3.) / 12.).clamp(0., 1.)
-                + 2. * ((high as f32 - 100.) * 0.05).clamp(0., 1.))
-            .clamp(0., 1.);
             let depth = if cover == 62 {
                 1
             } else {
-                random
-                    .range(lerp(4., 0., thin) as i32, lerp(7., 0., thin) as i32)
-                    .min(high)
+                let (min, max) = cover_depth(high, ridge, humidity);
+                random.range(min, max).min(high)
             };
             for y in high + 1 - depth..=high {
                 if out.id(x, y, z) != 0 {
