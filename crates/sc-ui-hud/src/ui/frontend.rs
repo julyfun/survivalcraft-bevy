@@ -491,33 +491,39 @@ fn list_dialog_contents(
     parent: &mut ChildSpawnerCommands,
     title: impl Bundle,
     width: f32,
-    height: f32,
+    max_list_height: f32,
     items: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> Entity {
     let mut scroll = Entity::PLACEHOLDER;
-    parent.spawn((
-        title,
-        TextFont::from_font_size(20.),
-        TextColor(Color::WHITE),
-        shadow(),
-        Node {
-            margin: UiRect::bottom(Val::Px(8.)),
-            ..default()
-        },
-        Pickable::IGNORE,
-    ));
     parent
         .spawn(dialog_frame(Node {
             width: Val::Px(width),
             max_width: Val::Percent(94.),
-            height: Val::Px(height),
-            max_height: Val::Percent(82.),
-            position_type: PositionType::Relative,
+            max_height: Val::Vh(82.),
+            flex_direction: FlexDirection::Column,
             overflow: Overflow::clip(),
             ..default()
         }))
         .with_children(|p| {
-            scroll = scroll_area(p, items);
+            p.spawn((
+                title,
+                TextFont::from_font_size(20.),
+                TextColor(Color::WHITE),
+                TextLayout::justify(Justify::Center),
+                shadow(),
+                Node {
+                    margin: UiRect::all(px(8.)),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+            p.spawn(Node {
+                max_height: px(max_list_height),
+                min_height: px(0.),
+                ..default()
+            })
+            .with_children(|p| scroll = scroll_area(p, items));
         });
     scroll
 }
