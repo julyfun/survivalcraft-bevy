@@ -547,6 +547,45 @@ mod tests {
         (world, seed)
     }
     #[test]
+    fn only_a_new_authority_step_consumes_the_prediction_interval() {
+        let (world, mut seed) = scene();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut p = Prediction::default();
+        p.reconcile(seed.clone(), &world, start, true, 0.);
+        let edge = Input {
+            jump: true,
+            ..Input::default()
+        };
+        p.advance(&world, &edge, at(29), Some(Vec3::ZERO));
+        let partial = p.accumulator;
+        p.reconcile(seed.clone(), &world, at(29), false, 0.);
+        assert_eq!(p.accumulator, partial);
+        seed.frame += 1;
+        p.reconcile(seed.clone(), &world, at(29), false, 0.);
+        let idle = Input::default();
+        p.advance(&world, &idle, at(35), Some(Vec3::ZERO));
+        assert_eq!(p.last_steps(), 0);
+        p.advance(&world, &idle, at(64), Some(Vec3::ZERO));
+        assert_eq!(p.last_steps(), 1);
+        assert!(p.steps[0].input.jump);
+        p.advance(&world, &idle, at(98), Some(Vec3::ZERO));
+        assert!(!p.steps[1].input.jump);
+
+        seed.input_frame = p.frame();
+        seed.frame = p.frame() + 3;
+        p.reconcile(seed.clone(), &world, at(211), false, 0.);
+        p.advance(&world, &idle, at(211), Some(Vec3::ZERO));
+        assert_eq!(p.last_steps(), 1);
+        p.advance(&world, &edge, at(240), Some(Vec3::ZERO));
+        seed.frame = p.frame() + 1;
+        p.reconcile(seed, &world, at(241), false, 0.);
+        p.advance(&world, &idle, at(246), Some(Vec3::ZERO));
+        assert_eq!(p.last_steps(), 1);
+        assert!(p.steps[0].input.jump);
+    }
+
+    #[test]
     fn local_input_moves_without_waiting_for_delayed_server_then_freezes_on_outage() {
         let (world, seed) = scene();
         let start = Instant::now();

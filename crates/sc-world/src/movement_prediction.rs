@@ -214,6 +214,20 @@ impl Prediction {
                 carried_crouch ^= popped.input.toggle_crouch;
             }
         }
+        // A hold tick must not keep postponing the next unsent input.
+        if !reset
+            && self.steps.is_empty()
+            && seed.frame > self.frame
+            && seed.input_frame >= self.frame
+            && let Some(clock) = &mut self.clock
+        {
+            self.accumulator = 0.;
+            // The snapshot covers the stall. Keep one tick for the current input.
+            let tick = std::time::Duration::from_secs_f32(DT);
+            if now.saturating_duration_since(*clock) > tick {
+                *clock = now - tick;
+            }
+        }
         self.frame = self.frame.max(seed.frame).max(seed.input_frame);
         let mut body = seed.body.clone();
         body.motion = seed.motion.clone();
