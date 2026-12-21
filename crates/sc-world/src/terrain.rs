@@ -67,9 +67,7 @@ impl Chunk {
         })
     }
     pub fn top_y(&self, x: i32, z: i32) -> Option<i32> {
-        self.cells
-            .top_nonzero_y((x & 15) as usize, (z & 15) as usize)
-            .map(|y| y as i32)
+        self.cells.top_y(x, z, |id| id != 0)
     }
     pub fn section_column(&self, sy: i32, x: i32, z: i32) -> [u16; 16] {
         self.cells.column(sy, x, z)
@@ -130,6 +128,14 @@ impl Chunk {
         self.cells.get(x as usize, y, z as usize)
     }
 }
+pub(crate) fn pack_climate((t, h): (u8, u8)) -> u8 {
+    t << 4 | h
+}
+
+pub fn unpack_climate(byte: u8) -> (u8, u8) {
+    (byte >> 4, byte & 15)
+}
+
 pub fn seasonal_climate((t, h): (u8, u8), season: (i32, i32)) -> (u8, u8) {
     (
         (i32::from(t) + season.0).max(0) as u8,

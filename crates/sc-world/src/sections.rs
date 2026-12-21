@@ -290,16 +290,16 @@ impl BlockSections {
         }
     }
 
-    pub fn top_nonzero_y(&self, x: usize, z: usize) -> Option<usize> {
-        let base = (x + 16 * z) * 16;
+    pub(crate) fn top_y(&self, x: i32, z: i32, matches: impl Fn(u16) -> bool) -> Option<i32> {
+        let base = cell_index(x, 0, z) as usize;
         self.0.iter().rev().find_map(|(&sy, s)| {
             if let BlockSection::Uniform(id) = s.blocks {
-                return (id != 0).then_some(sy as usize * 16 + 15);
+                return matches(id).then_some(i32::from(sy) * 16 + 15);
             }
             (0..16)
                 .rev()
-                .find(|&ly| s.blocks.get(base + ly) != 0)
-                .map(|ly| sy as usize * 16 + ly)
+                .find(|&ly| matches(s.blocks.get(base + ly)))
+                .map(|ly| i32::from(sy) * 16 + ly as i32)
         })
     }
 

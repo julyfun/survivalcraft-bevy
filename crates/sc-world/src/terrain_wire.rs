@@ -1,10 +1,10 @@
 //! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
 use super::*;
 use crate::{
-    horizon::{Sample, Samples, Tile, TileKey},
+    horizon::{Cover, Sample, Samples, Tile, TileKey},
     lighting_wire::Packet,
     protocol::{ChunkData, ServerMessage},
-    terrain::Chunk,
+    terrain::{Chunk, pack_climate, unpack_climate},
 };
 use std::io;
 
@@ -37,7 +37,7 @@ pub fn encode_chunk(c: &Chunk) -> Vec<u8> {
     {
         out.extend(v.to_le_bytes());
     }
-    out.extend(c.climate.iter().map(|&(t, h)| (t << 4) | h));
+    out.extend(c.climate.map(pack_climate));
     for (&sy, s) in &c.cells.0 {
         out.extend(sy.to_le_bytes());
         let (n, ids, data): (u16, &[u16], &[u8]) = match &s.blocks {
@@ -74,7 +74,7 @@ pub fn decode_chunk(mut src: &[u8]) -> Result<Chunk, String> {
         }
         c.hidden.push(sy);
     }
-    c.climate = take(&mut src)?.map(|b| (b >> 4, b & 15));
+    c.climate = take(&mut src)?.map(unpack_climate);
     while !src.is_empty() {
         let sy = word(&mut src)?;
         if !c.known_section(sy) || c.cells.0.contains_key(&sy) {
@@ -187,7 +187,12 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
         ServerMessage::HorizonTile(t) => {
             out.extend(t.key.step.to_le_bytes());
-            out.extend_from_slice(t.samples.as_flattened());
+            out.reserve(size_of::<Samples>());
+            for s in &t.samples {
+                out.extend(s.height.to_le_bytes());
+                out.extend(s.block_value.to_le_bytes());
+                out.extend([s.climate, s.cover as u8]);
+            }
         }
         ServerMessage::ChunkLight(l) => {
             out.extend(l.terrain_revision.to_le_bytes());
@@ -227,13 +232,29 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
         if !key.valid() || src.len() != size_of::<Samples>() {
             return Err(io::Error::other("Invalid horizon tile"));
         }
-        let mut samples = [[0; 7]; 256];
-        samples.as_flattened_mut().copy_from_slice(src);
-        for &bytes in &samples {
-            let sample = Sample::decode(bytes);
-            if sample.height >= sc_core::WORLD_HEIGHT as f32 || sample.block_value & 0x3c00 != 0 {
+        let mut samples = [Sample::default(); 256];
+        for (sample, &[lo, hi, a, b, c, d, climate, cover]) in
+            samples.iter_mut().zip(src.as_chunks::<8>().0)
+        {
+            let height = u16::from_le_bytes([lo, hi]);
+            let block_value = u32::from_le_bytes([a, b, c, d]);
+            let cover = match cover {
+                0 => Cover::None,
+                1 => Cover::Snow,
+                _ => return Err(io::Error::other("Invalid horizon cover")),
+            };
+            if !sc_core::is_valid_y(i32::from(height) + i32::from(cover == Cover::Snow))
+                || block_value & 0x3c00 != 0
+                || block_value & 1023 == 61
+            {
                 return Err(io::Error::other("Invalid horizon sample"));
             }
+            *sample = Sample {
+                height,
+                block_value,
+                climate,
+                cover,
+            };
         }
         return Ok(ServerMessage::HorizonTile(
             Tile {
@@ -284,20 +305,24 @@ mod tests {
         let mut tile = Tile {
             key: TileKey::at(IVec2::new(-1, 8192), 512),
             revision: u64::MAX,
-            samples: [[0; 7]; 256],
+            samples: [Sample::default(); 256],
         };
         assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
-        tile.samples[255] = Sample {
-            height: (sc_core::WORLD_HEIGHT - 1) as f32,
+        let snow = Sample {
+            height: (sc_core::WORLD_HEIGHT - 2) as u16,
             block_value: 0xfedc_8123,
-            climate: (13, 6),
-        }
-        .encode();
+            climate: pack_climate((13, 6)),
+            cover: Cover::Snow,
+        };
+        tile.samples[255] = snow;
         let mut frame = Vec::new();
         write_message(&mut frame, &ServerMessage::HorizonTile(tile.into())).unwrap();
-        assert_eq!(frame.len(), 19 + 256 * 7);
+        assert_eq!(frame.len(), 19 + 256 * 8);
         assert_eq!(frame.len(), Tile::BYTES);
-        assert_eq!(&frame[frame.len() - 5..], &[0x23, 0x81, 0xdc, 0xfe, 0xd6]);
+        assert_eq!(
+            &frame[frame.len() - 8..],
+            &[0xfe, 0x3f, 0x23, 0x81, 0xdc, 0xfe, 0xd6, 1]
+        );
         assert_eq!(frame[0], 0xfc);
         for step in 0..=1024u16 {
             frame[17..19].copy_from_slice(&step.to_le_bytes());
@@ -309,20 +334,24 @@ mod tests {
                 assert_eq!(t.key.step, step);
                 assert_eq!(t.key.tile_xz, IVec2::new(-1, 1));
                 assert_eq!(t.revision, u64::MAX);
-                let sample = Sample::decode(t.samples[255]);
-                assert_eq!(sample.height, (sc_core::WORLD_HEIGHT - 1) as f32);
-                assert_eq!(sample.block_value, 0xfedc_8123);
-                assert_eq!(sample.climate, (13, 6));
+                assert_eq!(t.samples[255], snow);
+                assert_eq!(t.samples[0], Sample::default());
             } else {
                 assert!(result.is_err());
             }
         }
         frame[17..19].copy_from_slice(&1u16.to_le_bytes());
         assert!(read_message(&frame[..frame.len() - 1]).is_err());
-        assert!(read_message(&frame[..19 + 256 * 4]).is_err());
+        assert!(read_message(&frame[..19 + 256 * 7]).is_err());
         frame.push(0);
         assert!(read_message(&frame).is_err());
         frame.pop();
+        frame[26] = 2;
+        assert!(read_message(&frame).is_err());
+        frame[26] = 0;
+        frame[21] = 61;
+        assert!(read_message(&frame).is_err());
+        frame[21] = 0;
         frame[22] = 4;
         assert!(read_message(&frame).is_err());
         frame[22] = 0;

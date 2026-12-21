@@ -185,9 +185,10 @@ struct Palette {
 
 impl Palette {
     fn vertex(&self, p: IVec2, sample: Sample) -> Vertex {
-        let value = sample.block_value;
+        let value = sample.top_value();
         let cell = IVec3::new(p.x, sample.height as i32, p.y);
-        let (t, h) = sc_world::terrain::seasonal_climate(sample.climate, self.season);
+        let climate = sc_world::terrain::unpack_climate(sample.climate);
+        let (t, h) = sc_world::terrain::seasonal_climate(climate, self.season);
         let (slot, tint) =
             super::fixed_material(value, cell, || Some((t, h))).unwrap_or_else(|| {
                 let id = super::tint_id(value, true);
@@ -200,7 +201,7 @@ impl Palette {
         let rgb = Color::linear_rgb(r, g, b).to_srgba().to_vec3() * self.averages[slot as usize];
         Vertex {
             slot,
-            height: sample.height,
+            height: f32::from(sample.height),
             rgb: Color::srgb(rgb.x, rgb.y, rgb.z).to_linear().to_vec3(),
             land: if sc_world::fluids::is_water((value & 1023) as u16) {
                 0.
@@ -229,8 +230,8 @@ impl Surface<'_> {
                 let tile = self.tiles.get(&key);
                 revisions.insert(key, tile.map(|t| t.revision));
                 let local = (q - key.origin()) / layer.step;
-                let bytes = tile?.samples[(local.x + 16 * local.y) as usize];
-                Some(self.palette.vertex(q, Sample::decode(bytes)))
+                let sample = tile?.samples[(local.x + 16 * local.y) as usize];
+                Some(self.palette.vertex(q, sample))
             })
         {
             return Some(value);
@@ -782,11 +783,11 @@ mod tests {
             key,
             revision,
             samples: [Sample {
-                height: height as f32,
+                height,
                 block_value: 7,
-                climate: (12, 12),
-            }
-            .encode(); 256],
+                climate: 0xcc,
+                cover: sc_world::horizon::Cover::None,
+            }; 256],
         })
     }
 

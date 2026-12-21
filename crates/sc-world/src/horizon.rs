@@ -1,4 +1,7 @@
-use crate::generation;
+use crate::{
+    generation,
+    terrain::{Chunk, pack_climate},
+};
 use bevy::math::IVec2;
 use sc_core::noise::Geography;
 use serde::{Deserialize, Serialize};
@@ -33,8 +36,7 @@ impl TileKey {
     }
 }
 
-// Keep cached tiles in wire layout, without per-sample alignment padding.
-pub type Samples = [[u8; 7]; 256];
+pub type Samples = [Sample; 256];
 
 #[derive(Debug)]
 pub struct Tile {
@@ -47,24 +49,53 @@ impl Tile {
     pub const BYTES: usize = 1 + 8 + 8 + 2 + size_of::<Samples>();
 }
 
-pub struct Sample {
-    pub height: f32,
-    pub block_value: u32,
-    pub climate: (u8, u8),
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Cover {
+    #[default]
+    None = 0,
+    Snow = 1,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Sample {
+    pub block_value: u32,
+    pub height: u16,
+    pub climate: u8,
+    pub cover: Cover,
+}
+
+const _: () = assert!(size_of::<Sample>() == 8);
+
 impl Sample {
-    pub fn encode(self) -> [u8; 7] {
-        let [lo, hi] = (self.height as u16).to_le_bytes();
-        let [a, b, c, d] = self.block_value.to_le_bytes();
-        [lo, hi, a, b, c, d, self.climate.0 << 4 | self.climate.1]
+    pub fn from_column(chunk: &Chunk, p: IVec2) -> Self {
+        let [x, z] = (p & IVec2::splat(15)).to_array();
+        let climate = pack_climate(chunk.climate[(x + 16 * z) as usize]);
+        let Some(y) = chunk.cells.top_y(x, z, |id| {
+            !matches!(id, 0 | 61) && !crate::raycast::cross(id)
+        }) else {
+            return Self {
+                climate,
+                ..Self::default()
+            };
+        };
+        Self {
+            height: y as u16,
+            block_value: chunk.value(x, y, z),
+            climate,
+            cover: if chunk.id(x, y + 1, z) == 61 {
+                Cover::Snow
+            } else {
+                Cover::None
+            },
+        }
     }
 
-    pub fn decode([lo, hi, a, b, c, d, climate]: [u8; 7]) -> Self {
-        Self {
-            height: u16::from_le_bytes([lo, hi]) as f32,
-            block_value: u32::from_le_bytes([a, b, c, d]),
-            climate: (climate >> 4, climate & 15),
+    pub fn top_value(self) -> u32 {
+        match self.cover {
+            Cover::Snow => 61,
+            Cover::None => self.block_value,
         }
     }
 }
@@ -213,13 +244,14 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
             1.
         };
         return Sample {
-            height: height.max(sea),
+            height: height.max(sea) as u16,
             block_value: if height < sea {
                 settings.ocean_block
             } else {
                 settings.terrain_block
             } as u32,
-            climate: generation::flat_climate(settings),
+            climate: pack_climate(generation::flat_climate(settings)),
+            cover: Cover::None,
         };
     }
     let shore = geo.shore(x, z);
@@ -239,8 +271,8 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
             height * 0.5 + (tap(x - r, z) + tap(x + r, z) + tap(x, z - r) + tap(x, z + r)) * 0.125;
     }
     let climate @ (temp, humidity) = geo.climate(x, z);
-    let block_value = if height < sea {
-        18
+    let (block_value, cover) = if height < sea {
+        (18, Cover::None)
     } else {
         let high = height as i32;
         let sandy = generation::sandy(climate, ridge, || shore);
@@ -251,22 +283,44 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
         } else {
             8
         };
-        if generation::frozen(temp, high) && crate::decoration::supports_snow(ground) {
-            61
+        let cover = if generation::frozen(temp, high) && crate::decoration::supports_snow(ground) {
+            Cover::Snow
         } else {
-            ground
-        }
+            Cover::None
+        };
+        (ground, cover)
     };
     Sample {
-        height: height.max(sea),
+        height: height.max(sea) as u16,
         block_value: u32::from(block_value),
-        climate,
+        climate: pack_climate(climate),
+        cover,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predicted_snow_keeps_its_ground() {
+        let geo = Geography::new(
+            1,
+            sc_core::noise::Continent {
+                temperature: -16.,
+                ..Default::default()
+            },
+        );
+        for step in [None, Some(4)] {
+            let snow = (0..512)
+                .step_by(16)
+                .map(|x| sample_with_footprint(&geo, false, IVec2::splat(x), step))
+                .find(|s| s.cover == Cover::Snow)
+                .unwrap();
+            assert_eq!(snow.top_value(), 61);
+            assert!(matches!(snow.block_value, 3 | 4 | 6 | 7 | 8 | 67));
+        }
+    }
 
     #[test]
     fn detail_tracks_solid_columns_and_filters_only_coarse_land() {
@@ -291,8 +345,8 @@ mod tests {
                     }
                     filtered |= fine.height != coarse.height;
                     assert_eq!(
-                        sample(&geo, true, p).encode(),
-                        sample_with_footprint(&geo, true, p, Some(16)).encode()
+                        sample(&geo, true, p),
+                        sample_with_footprint(&geo, true, p, Some(16))
                     );
                 }
             }

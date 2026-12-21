@@ -1134,7 +1134,7 @@ impl<'a> BlockMesher<'a> {
         }
 
         let fixed = fixed_material(value, cell, || world.climate_at(cell));
-        let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 119 | 174 | 204);
+        let plant = pumpkin || sc_world::raycast::cross(id);
         let water_plant = matches!(id, 232 | 233);
         let cube_is_opaque = !plant
             && !water_plant

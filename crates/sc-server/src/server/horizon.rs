@@ -3,23 +3,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPoolBuilder, futures::check_re
 use sc_world::{
     horizon::{LiveSettings as Settings, Sample, Samples, Tile, TileKey, sample},
     regions::SourceWorld,
-    terrain::{Chunk, Terrain},
+    terrain::Terrain,
 };
 
 pub(super) const FRAME: usize = Tile::BYTES + 4;
 const MAX_TILES: usize = 16_384;
 const MAX_JOBS: usize = 4;
 const INTERVAL: Duration = Duration::from_millis(500);
-
-fn surface(chunk: &Chunk, p: IVec2) -> Sample {
-    let [x, z] = (p & IVec2::splat(15)).to_array();
-    let y = chunk.top_y(x, z).unwrap_or(0);
-    Sample {
-        height: y as f32,
-        block_value: chunk.value(x, y, z),
-        climate: chunk.climate[(x + 16 * z) as usize],
-    }
-}
 
 // Group samples by chunk so only one reconstructed chunk lives at a time.
 fn extract(
@@ -49,7 +39,7 @@ fn extract(
     let (seed, flat, continent) = (world.seed, world.flat, world.continent());
     move || {
         let geo = sc_core::noise::Geography::new(seed, continent);
-        let mut samples = [[0; 7]; 256];
+        let mut samples = [Sample::default(); 256];
         for (first, k) in groups {
             let mut chunk = resident.remove(&k);
             if chunk.is_none() {
@@ -72,10 +62,9 @@ fn extract(
                 for x in first.x..first.x + span {
                     let p = key.origin() + IVec2::new(x, z) * step;
                     samples[(z * 16 + x) as usize] = match &chunk {
-                        Some(c) => surface(c, p),
+                        Some(c) => Sample::from_column(c, p),
                         None => sample(&geo, flat, p),
-                    }
-                    .encode();
+                    };
                 }
             }
         }
@@ -311,8 +300,9 @@ impl Runtime {
 mod tests {
     use super::*;
     use sc_world::{
-        horizon::{HorizonQuality, LiveDistance},
+        horizon::{Cover, HorizonQuality, LiveDistance},
         region_store::{self, Store},
+        terrain::Chunk,
     };
 
     #[test]
@@ -325,7 +315,7 @@ mod tests {
         let p = IVec3::new(-1, 150, -1);
         let k = key(p);
         let tile = TileKey::at(p.xz(), 1);
-        let height = |w: &Terrain| Sample::decode(extract(w, tile)().unwrap()[255]).height as u16;
+        let height = |w: &Terrain| extract(w, tile)().unwrap()[255].height;
         assert!(height(&world) < 150);
         world
             .storage_mut()
@@ -344,12 +334,28 @@ mod tests {
             .extend([(p, 0), (p - IVec3::Y, 3)]);
         assert_eq!(height(&world), 149);
         assert!(world.chunks.is_empty());
-        world
-            .chunks
-            .entry(k)
-            .or_insert_with(Chunk::empty)
-            .set(15, 160, 15, 3);
-        assert_eq!(height(&world), 160);
+        let mut chunk = Chunk::empty();
+        let ground = 8 | (1 << 14);
+        chunk.set_value(15, 159, 15, ground);
+        chunk.set(15, 160, 15, 61);
+        chunk.set(15, 8000, 15, 19);
+        world.chunks.insert(k, chunk);
+        let snow = extract(&world, tile)().unwrap()[255];
+        assert_eq!(
+            (snow.height, snow.block_value, snow.cover),
+            (159, ground, Cover::Snow)
+        );
+        assert_eq!(snow.top_value(), 61);
+        world.chunks.get_mut(&k).unwrap().set(15, 160, 15, 20);
+        let bare = extract(&world, tile)().unwrap()[255];
+        assert_eq!(
+            bare,
+            Sample {
+                cover: Cover::None,
+                ..snow
+            }
+        );
+        assert_eq!(bare.top_value(), ground);
     }
 
     fn drain_jobs(cache: &mut Cache, world: &Terrain, now: Instant) {
@@ -402,7 +408,7 @@ mod tests {
         assert!(Arc::ptr_eq(tile, &cache.tiles[&tile.key]));
         cache.finish(tile.key, tile.samples);
         assert!(Arc::ptr_eq(tile, &cache.tiles[&tile.key]));
-        cache.finish(tile.key, [[1; 7]; 256]);
+        cache.finish(tile.key, [Sample::default(); 256]);
         assert!(cache.tiles[&tile.key].revision > tile.revision);
     }
 
@@ -418,11 +424,11 @@ mod tests {
         let dt = budget.refill(now + Duration::from_millis(50));
         peer.sync.horizon.refill(dt);
         assert_eq!(peer.sync.horizon.credit, 0.05 * 24. * 1024.);
+        assert!((budget.horizon_credit - dt * 64. * 1024. * 0.15).abs() < 1e-6);
         assert!(!peer.horizon_ready(center, &budget));
         peer.sync
             .horizon
-            .refill(budget.refill(now + Duration::from_millis(200)));
-        assert!((budget.horizon_credit - 0.2 * 64. * 1024. * 0.15).abs() < 1e-6);
+            .refill(budget.refill(now + Duration::from_secs(1)));
         assert!(peer.horizon_ready(center, &budget));
         peer.sync.streaming = true;
         peer.sync.terrain_credit = (FRAME - 1) as f64;
@@ -504,6 +510,6 @@ mod tests {
         assert_eq!(cache.dirty[&key].next, due);
         drain_jobs(&mut cache, &world, due);
         assert!(cache.dirty.is_empty());
-        assert_eq!(Sample::decode(cache.tiles[&key].samples[0]).height, 150.);
+        assert_eq!(cache.tiles[&key].samples[0].height, 150);
     }
 }

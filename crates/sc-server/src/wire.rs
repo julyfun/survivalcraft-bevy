@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn binary_terrain_and_json_share_compressed_stream() {
         use sc_world::{
-            horizon::{Tile, TileKey},
+            horizon::{Cover, Sample, Tile, TileKey},
             protocol::{ChunkData, ServerMessage::*},
             terrain::Chunk as TerrainChunk,
             terrain_wire::*,
@@ -324,6 +324,12 @@ mod tests {
         let mut chunk = TerrainChunk::empty();
         chunk.set_value(2, 8000, 3, 7 | (42 << 14));
         let key = [-2, 7];
+        let samples = [Sample {
+            height: 72,
+            block_value: 8,
+            climate: 0x9c,
+            cover: Cover::Snow,
+        }; 256];
         for m in [
             Chunk(ChunkData {
                 key,
@@ -341,7 +347,7 @@ mod tests {
                 Tile {
                     key: TileKey::at(bevy::math::IVec2::ZERO, 8),
                     revision: 11,
-                    samples: [[72, 0, 8, 0, 0, 0, 0x9c]; 256],
+                    samples,
                 }
                 .into(),
             ),
@@ -369,7 +375,7 @@ mod tests {
             7 | (42 << 14)
         );
         assert_eq!(edits, &[(1, 2)]);
-        assert_eq!(tile.samples, [[72, 0, 8, 0, 0, 0, 0x9c]; 256]);
+        assert_eq!(tile.samples, samples);
     }
 
     #[test]
