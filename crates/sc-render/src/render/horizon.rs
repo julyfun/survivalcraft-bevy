@@ -1,5 +1,5 @@
 //! One snapped grid for streamed and seed-derived terrain.
-use super::{Landscape, TerrainMaterial};
+use super::{CORNERS, FACE_SHADE, Landscape, TerrainMaterial};
 use crate::{air_fog_view, world_texture::WorldAtlas};
 use bevy::{
     asset::RenderAssetUsages,
@@ -16,7 +16,7 @@ use sc_client::{
 };
 use sc_core::noise::Geography;
 use sc_world::{
-    horizon::{HorizonQuality, LiveSettings, Sample, Tile, TileKey, sample_with_footprint},
+    horizon::{Cover, HorizonQuality, LiveSettings, Sample, Tile, TileKey, sample_with_footprint},
     terrain::Terrain,
 };
 
@@ -65,7 +65,7 @@ impl Sources {
         while half * step < near {
             step *= 2;
         }
-        let mut hole = Hole::None;
+        let mut finer = None;
         let mut plan = Vec::new();
         loop {
             let center = (eye / (2 * step) as f32).round().as_ivec2() * (2 * step);
@@ -76,7 +76,9 @@ impl Sources {
             let live = self.live.distance as i32;
             let radius = (half * step).min(if target <= live { target + step } else { live });
             let grid = Grid {
-                seed_step: self.options.seed_fill.then_some(step / factor),
+                center,
+                step: step / factor,
+                seed: self.options.seed_fill,
                 live: if self.live.enabled && (half - 1) * step / 2 < live {
                     let extent = IVec2::splat(radius);
                     self.live
@@ -90,17 +92,14 @@ impl Sources {
                 },
             };
             plan.push(Ring {
-                center,
                 half: half * factor,
-                step: step / factor,
-                edge_stride: if dense && plan.len() == 1 { 4 } else { 2 },
-                hole,
                 grid,
+                finer,
             });
             if (half - 1) * step >= target {
                 return plan;
             }
-            hole = Hole::Finer(center, grid);
+            finer = Some(grid);
             step *= 2;
         }
     }
@@ -114,102 +113,23 @@ struct Layer {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Grid {
-    seed_step: Option<i32>,
+    center: IVec2,
+    step: i32,
+    seed: bool,
     live: Option<Layer>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Hole {
-    None,
-    Finer(IVec2, Grid),
-}
-
-#[derive(Clone, Copy, PartialEq)]
 struct Ring {
-    center: IVec2,
     half: i32,
-    step: i32,
-    edge_stride: usize,
-    hole: Hole,
     grid: Grid,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Vertex {
-    height: f32,
-    rgb: Vec3,
-    land: f32,
-    slot: u32,
-}
-
-impl Vertex {
-    fn lerp(self, other: Self, t: f32) -> Self {
-        Self {
-            height: self.height.lerp(other.height, t),
-            rgb: self.rgb.lerp(other.rgb, t),
-            land: self.land.lerp(other.land, t),
-            slot: if t < 0.5 { self.slot } else { other.slot },
-        }
-    }
-}
-
-// Never require a neighboring tile when its interpolation weight is zero.
-fn interpolate(
-    p: IVec2,
-    step: i32,
-    mut point: impl FnMut(IVec2) -> Option<Vertex>,
-) -> Option<Vertex> {
-    let offset = p.rem_euclid(IVec2::splat(step));
-    let base = p - offset;
-    let mut row = |q| {
-        let a = point(q)?;
-        Some(if offset.x == 0 {
-            a
-        } else {
-            a.lerp(point(q + IVec2::X * step)?, offset.x as f32 / step as f32)
-        })
-    };
-    let a = row(base)?;
-    Some(if offset.y == 0 {
-        a
-    } else {
-        a.lerp(row(base + IVec2::Y * step)?, offset.y as f32 / step as f32)
-    })
+    finer: Option<Grid>,
 }
 
 struct Palette {
     averages: Arc<[Vec3]>,
     slots: [u8; 1024],
     season: (i32, i32),
-}
-
-impl Palette {
-    fn vertex(&self, p: IVec2, sample: Sample) -> Vertex {
-        let value = sample.top_value();
-        let cell = IVec3::new(p.x, sample.height as i32, p.y);
-        let climate = sc_world::terrain::unpack_climate(sample.climate);
-        let (t, h) = sc_world::terrain::seasonal_climate(climate, self.season);
-        let (slot, tint) =
-            super::fixed_material(value, cell, || Some((t, h))).unwrap_or_else(|| {
-                let id = super::tint_id(value, true);
-                (
-                    super::face_slot(&self.slots, value, 4),
-                    sc_world::terrain::tint_color(id, t, h, cell.y, true),
-                )
-            });
-        let [r, g, b, _] = tint;
-        let rgb = Color::linear_rgb(r, g, b).to_srgba().to_vec3() * self.averages[slot as usize];
-        Vertex {
-            slot,
-            height: f32::from(sample.height),
-            rgb: Color::srgb(rgb.x, rgb.y, rgb.z).to_linear().to_vec3(),
-            land: if sc_world::fluids::is_water((value & 1023) as u16) {
-                0.
-            } else {
-                1.
-            },
-        }
-    }
 }
 
 struct Surface<'a> {
@@ -220,158 +140,250 @@ struct Surface<'a> {
     high: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Column {
+    p: IVec2,
+    sample: Sample,
+}
+
+impl Column {
+    fn height(self) -> f32 {
+        f32::from(self.sample.height)
+            + if self.sample.cover == Cover::Snow {
+                1.125
+            } else {
+                1.
+            }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Face {
+    low: f32,
+    high: f32,
+    dir: usize,
+    id: u16,
+    slot: u32,
+    tint: [u8; 3],
+}
+
 impl Surface<'_> {
-    fn at(&self, ring: Ring, p: IVec2, revisions: &mut Revisions) -> Option<Vertex> {
-        let (center, grid) = ring.grid_at(p)?;
-        let distance = (p - center).abs().max_element();
-        if let Some(layer) = grid.live.filter(|l| distance <= l.radius)
-            && let Some(value) = interpolate(p, layer.step, |q| {
-                let key = TileKey::at(q, layer.step as u16);
-                let tile = self.tiles.get(&key);
-                revisions.insert(key, tile.map(|t| t.revision));
-                let local = (q - key.origin()) / layer.step;
-                let sample = tile?.samples[(local.x + 16 * local.y) as usize];
-                Some(self.palette.vertex(q, sample))
-            })
-        {
-            return Some(value);
+    fn at(&self, grid: Grid, p: IVec2, revisions: &mut Revisions) -> Option<Sample> {
+        let distance = (p - grid.center).abs().max_element();
+        if let Some(layer) = grid.live.filter(|l| distance <= l.radius) {
+            let key = TileKey::at(p, layer.step as u16);
+            let tile = self.tiles.get(&key);
+            revisions.insert(key, tile.map(|t| t.revision));
+            if let Some(tile) = tile {
+                let local = (p - key.origin()) / layer.step;
+                return Some(tile.samples[(local.x + 16 * local.y) as usize]);
+            }
         }
-        let step = grid.seed_step?;
-        let seed = sample_with_footprint(self.geo, self.flat, p, self.high.then_some(step));
-        Some(self.palette.vertex(p, seed))
+        grid.seed
+            .then(|| sample_with_footprint(self.geo, self.flat, p, self.high.then_some(grid.step)))
+    }
+
+    fn face(&self, column: Column, dir: usize, low: f32) -> Face {
+        let Column { p, sample } = column;
+        let value = if dir == 4 {
+            sample.top_value()
+        } else {
+            sample.block_value
+        };
+        let id = (value & 1023) as u16;
+        let cell = IVec3::new(p.x, sample.height as i32, p.y);
+        let climate = sc_world::terrain::unpack_climate(sample.climate);
+        let (t, h) = sc_world::terrain::seasonal_climate(climate, self.palette.season);
+        let (slot, [r, g, b, _]) = super::fixed_material(value, cell, || Some((t, h)))
+            .unwrap_or_else(|| {
+                let fluid = sc_world::fluids::max_level(id).map(|_| 0);
+                super::face_material(&self.palette.slots, value, dir, false, fluid, |id, top| {
+                    sc_world::terrain::tint_color(id, t, h, cell.y, top)
+                })
+            });
+        let tint = Color::linear_rgb(r, g, b).to_srgba().to_vec3();
+        Face {
+            low,
+            high: column.height(),
+            dir,
+            id,
+            slot,
+            tint: tint.to_array().map(|v| (v * 63.).round() as u8),
+        }
+    }
+
+    fn wall(&self, dir: usize, a: Option<Column>, b: Option<Column>) -> Option<Face> {
+        let (a, b) = (a?, b?);
+        if a.height() > b.height() {
+            Some(self.face(a, dir, b.height()))
+        } else if a.height() < b.height() {
+            Some(self.face(b, dir + 2, a.height()))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct Quads {
+    positions: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    tiles: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+impl Quads {
+    fn push(&mut self, surface: &Surface, p: IVec2, size: IVec2, face: Face) {
+        let base = self.positions.len() as u32;
+        let origin = Vec3::new(p.x as f32, face.low, p.y as f32);
+        let span = Vec3::new(size.x as f32, face.high - face.low, size.y as f32);
+        self.positions.extend(
+            CORNERS[face.dir].map(|c| (origin + span * IVec3::from_array(c).as_vec3()).to_array()),
+        );
+        let avg = surface.palette.averages[face.slot as usize];
+        let tint = Vec3::from_array(face.tint.map(f32::from)) / 63.;
+        let rgb = avg * tint * FACE_SHADE[face.dir];
+        // Alpha packs the face direction and a land bit for the chunk mask and detail.
+        let code = 2 * face.dir + usize::from(!sc_world::fluids::is_water(face.id));
+        self.colors.extend([rgb.extend(code as f32).to_array(); 4]);
+        if surface.high {
+            self.tiles
+                .extend([[face.slot as f32, avg.element_sum() / 3.]; 4]);
+        }
+        self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+
+    fn mesh(self) -> Option<Mesh> {
+        if self.indices.is_empty() {
+            return None;
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_indices(Indices::U32(self.indices));
+        if !self.tiles.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.tiles);
+        }
+        Some(mesh)
     }
 }
 
 impl Ring {
-    fn inner_distance(self, p: IVec2, center: IVec2) -> i32 {
-        (p - center).abs().max_element() - self.half * self.step / 2
-    }
-
-    // Coarse inner edges reuse the fine ring's exact source and spacing.
-    fn grid_at(self, p: IVec2) -> Option<(IVec2, Grid)> {
-        if let Hole::Finer(center, grid) = self.hole {
-            let d = self.inner_distance(p, center);
-            if d <= 0 {
-                return (d == 0).then_some((center, grid));
-            }
-        }
-        Some((self.center, self.grid))
-    }
-
-    fn carved(self, offset: IVec2) -> bool {
-        let Hole::Finer(center, _) = self.hole else {
+    fn carved(self, p: IVec2) -> bool {
+        let Some(finer) = self.finer else {
             return false;
         };
-        let local = self.center + offset - center;
-        let radius = self.half * self.step / 2;
+        let local = p - finer.center;
+        let radius = self.half * self.grid.step / 2;
         local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
     }
 
     fn mesh(self, surface: &Surface) -> (Coverage, Option<Mesh>) {
-        let half = self.half;
-        let side = (2 * half + 1) as usize;
-        let mut vertices = Vec::with_capacity(side * side);
         let mut revisions = Revisions::new();
-        for z in -half..=half {
-            for x in -half..=half {
-                let p = self.center + IVec2::new(x, z) * self.step;
-                vertices.push(surface.at(self, p, &mut revisions));
-            }
-        }
-        let stride = self.edge_stride;
-        for i in 1..side - 1 {
-            let rem = i % stride;
-            if rem == 0 {
-                continue;
-            }
-            for (k, d) in [
-                (i, 1),
-                (side * (side - 1) + i, 1),
-                (i * side, side),
-                (i * side + side - 1, side),
-            ] {
-                vertices[k] = vertices[k - rem * d]
-                    .zip(vertices[k + (stride - rem) * d])
-                    .map(|(a, b)| a.lerp(b, rem as f32 / stride as f32));
-            }
-        }
-        let mut indices = Vec::with_capacity(6 * side * side);
-        let mut cells = vec![0u32; ((side - 1).pow(2)).div_ceil(32)];
-        let mut positions = Vec::with_capacity(vertices.len());
-        let mut colors = Vec::with_capacity(vertices.len());
-        for (i, vertex) in vertices.iter().enumerate() {
-            let (x, z) = (i % side, i / side);
-            let offset = (IVec2::new(x as i32, z as i32) - IVec2::splat(half)) * self.step;
-            let v = vertex.unwrap_or_default();
-            // Fade the slope term to zero on both sides of each shared edge.
-            let mut edge = half * self.step - offset.abs().max_element();
-            if let Hole::Finer(center, _) = self.hole {
-                edge = edge.min(self.inner_distance(self.center + offset, center));
-            }
-            let shade = if edge > 0
-                && let [Some(a), Some(b), Some(c), Some(d)] = [
-                    vertices[i - 1],
-                    vertices[i + 1],
-                    vertices[i - side],
-                    vertices[i + side],
-                ] {
-                let span = 2. * self.step as f32;
-                let dx = (b.height - a.height) / span;
-                let dz = (d.height - c.height) / span;
-                let normal = Vec3::new(-dx, 1., -dz).normalize();
-                let contrast = (normal - Vec3::Y).dot(Vec3::new(0.12, 0.16, 0.08));
-                1. + contrast * (edge as f32 / span).min(1.)
-            } else {
-                1.
-            };
-            positions.push([offset.x as f32, v.height, offset.y as f32]);
-            colors.push((v.rgb * shade).extend(v.land).to_array());
-            if x + 1 == side || z + 1 == side || self.carved(offset) {
-                continue;
-            }
-            let j = i + side;
-            if let [Some(a), Some(b), Some(c), Some(d)] =
-                [vertices[i], vertices[i + 1], vertices[j], vertices[j + 1]]
-            {
-                let triangles = if (a.height - d.height).abs() < (b.height - c.height).abs() {
-                    [i, j, j + 1, i, j + 1, i + 1]
-                } else {
-                    [i, j, i + 1, i + 1, j, j + 1]
-                };
-                indices.extend(triangles.map(|k| k as u16));
-                let cell = z * (side - 1) + x;
-                cells[cell / 32] |= 1 << (cell % 32);
-            }
-        }
-        let mesh = (!indices.is_empty()).then(|| {
-            let mut mesh = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::RENDER_WORLD,
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-            .with_inserted_indices(Indices::U16(indices));
-            if surface.high {
-                let tiles: Vec<_> = vertices
-                    .iter()
-                    .map(|v| {
-                        let slot = v.unwrap_or_default().slot;
-                        let mean = surface.palette.averages[slot as usize].element_sum() / 3.;
-                        [slot as f32, mean]
-                    })
-                    .collect();
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, tiles);
-            }
-            mesh
-        });
+        let (cells, quads) = self.build(surface, |grid, p| surface.at(grid, p, &mut revisions));
         (
             Coverage {
                 ring: self,
                 revisions,
                 cells,
             },
-            mesh,
+            quads.mesh(),
         )
+    }
+
+    fn build(
+        self,
+        surface: &Surface,
+        mut sample: impl FnMut(Grid, IVec2) -> Option<Sample>,
+    ) -> (Vec<u32>, Quads) {
+        let side = (2 * self.half) as usize;
+        let Grid { step, center, .. } = self.grid;
+        let origin = IVec2::splat(-self.half * step);
+        let offset = |i: usize| origin + IVec2::new((i % side) as i32, (i / side) as i32) * step;
+        let mut cells = vec![0u32; (side * side).div_ceil(32)];
+        let mut columns = Vec::with_capacity(side * side);
+        let mut tops = Vec::with_capacity(side * side);
+        for i in 0..side * side {
+            let p = center + offset(i);
+            let column = if self.carved(p) {
+                None
+            } else {
+                sample(self.grid, p).map(|sample| Column { p, sample })
+            };
+            columns.push(column);
+            tops.push(column.map(|c| {
+                cells[i / 32] |= 1 << (i % 32);
+                surface.face(c, 4, c.height())
+            }));
+        }
+
+        let mut quads = Quads::default();
+        for i in 0..tops.len() {
+            let Some(face) = tops[i] else { continue };
+            let width = tops[i..(i / side + 1) * side]
+                .iter()
+                .take_while(|&&f| f == Some(face))
+                .count();
+            let mut height = 0;
+            for row in tops[i..].chunks_mut(side) {
+                if !row[..width].iter().all(|&f| f == Some(face)) {
+                    break;
+                }
+                row[..width].fill(None);
+                height += 1;
+            }
+            quads.push(
+                surface,
+                offset(i),
+                IVec2::new(width as i32, height) * step,
+                face,
+            );
+        }
+
+        let mut walls = Vec::with_capacity(side);
+        for (dir, across, along, stride) in
+            [(1, IVec2::X, IVec2::Y, 1), (0, IVec2::Y, IVec2::X, side)]
+        {
+            for line in 1..side {
+                walls.clear();
+                let start = origin + across * line as i32 * step;
+                for k in 0..side {
+                    let i = line * stride + k * (side / stride);
+                    let (a, b) = (columns[i - stride], columns[i]);
+                    let p = center + start + along * k as i32 * step;
+                    // Only the outer ring emits the seam, at the inner ring's spacing.
+                    if let Some(fine) = self.finer
+                        && a.is_some() != b.is_some()
+                        && self.carved(if a.is_none() { p - across * step } else { p })
+                    {
+                        let first = if a.is_none() {
+                            p - across * fine.step
+                        } else {
+                            p
+                        };
+                        for j in 0..step / fine.step {
+                            let q = first + along * j * fine.step;
+                            let c = sample(fine, q).map(|sample| Column { p: q, sample });
+                            walls.push((fine.step, surface.wall(dir, a.or(c), b.or(c))));
+                        }
+                    } else {
+                        walls.push((step, surface.wall(dir, a, b)));
+                    }
+                }
+                let mut p = start;
+                for run in walls.chunk_by(|a, b| a.1 == b.1) {
+                    let size = along * run.iter().map(|w| w.0).sum::<i32>();
+                    if let Some(face) = run[0].1 {
+                        quads.push(surface, p, size, face);
+                    }
+                    p += size;
+                }
+            }
+        }
+        (cells, quads)
     }
 }
 
@@ -386,8 +398,8 @@ impl Coverage {
     fn overlaps(&self, key: IVec2) -> bool {
         let ring = self.ring;
         let side = 2 * ring.half;
-        let pos = key * 16 - ring.center + IVec2::splat(ring.half * ring.step);
-        let cell = |p: IVec2| p.div_euclid(IVec2::splat(ring.step));
+        let pos = key * 16 - ring.grid.center + IVec2::splat(ring.half * ring.grid.step);
+        let cell = |p: IVec2| p.div_euclid(IVec2::splat(ring.grid.step));
         let lo = cell(pos).max(IVec2::ZERO);
         let hi = cell(pos + IVec2::splat(15)).min(IVec2::splat(side - 1));
         (lo.y..=hi.y).any(|z| {
@@ -596,7 +608,7 @@ impl Horizon {
                 self.retain(&keep, commands);
             }
             for (coverage, mesh) in batch {
-                let center = coverage.ring.center;
+                let center = coverage.ring.grid.center;
                 let entity = mesh.map(|mesh| {
                     commands
                         .spawn((
@@ -637,13 +649,13 @@ impl Horizon {
             .visible
             .iter()
             .filter(|(_, e)| e.is_some())
-            .max_by_key(|(c, _)| c.ring.step)
+            .max_by_key(|(c, _)| c.ring.grid.step)
         else {
             return 0.;
         };
         let ring = outer.ring;
-        let offset = (eye - ring.center.as_vec2()).abs().max_element();
-        let covered = (ring.half * ring.step) as f32 - offset.max(ring.step as f32);
+        let offset = (eye - ring.grid.center.as_vec2()).abs().max_element();
+        let covered = (ring.half * ring.grid.step) as f32 - offset.max(ring.grid.step as f32);
         covered.clamp(0., requested as f32)
     }
 }
@@ -672,7 +684,7 @@ pub fn update(
             subscription,
         };
         if horizon.visible.iter().any(|(c, _)| {
-            (!settings.seed_fill && c.ring.grid.seed_step.is_some())
+            (!settings.seed_fill && c.ring.grid.seed)
                 || (!sources.live.enabled && c.ring.grid.live.is_some())
         }) {
             horizon.clear(&mut commands);
@@ -708,10 +720,10 @@ mod tests {
     use sc_world::horizon::{HorizonQuality::*, LiveDistance};
 
     #[test]
-    fn seed_rings_cover_each_preset_with_u16_indices() {
+    fn seed_rings_cover_each_preset_with_merged_tops() {
         let geo = Geography::new(1, default());
         let eye = Vec2::new(-1031.5, 511.9);
-        for (quality, vertices) in [(Low, 625), (Medium, 1681), (High, 1681), (Ultra, 6561)] {
+        for quality in HorizonQuality::ALL {
             for distance in HorizonDistance::ALL {
                 let mut s = sources(true, false);
                 s.options.quality = quality;
@@ -723,22 +735,22 @@ mod tests {
                 }
                 let outer = plan.last().unwrap();
                 let target = distance as i32;
-                let radius = (outer.half - 1) * outer.step;
+                let radius = (outer.half - 1) * outer.grid.step;
                 assert!(radius >= target && radius / 2 < target);
                 assert!(far(target as f32) > backdrop(target as f32));
                 for pair in plan.windows(2) {
-                    assert_eq!(pair[0].step * pair[0].edge_stride as i32, pair[1].step);
-                    assert_eq!(pair[0].center % pair[1].step, IVec2::ZERO);
-                    assert!(pair[1].hole == Hole::Finer(pair[0].center, pair[0].grid));
+                    assert!(matches!(pair[1].grid.step / pair[0].grid.step, 2 | 4));
+                    assert_eq!(pair[0].grid.center % pair[1].grid.step, IVec2::ZERO);
+                    assert!(pair[1].finer == Some(pair[0].grid));
                 }
                 let mesh = outer.mesh(&surface(&geo, &Tiles::new())).1.unwrap();
-                assert_eq!(mesh.count_vertices(), vertices);
-                let Some(Indices::U16(indices)) = mesh.indices() else {
+                assert!(mesh.count_vertices() < (2 * outer.half).pow(2) as usize);
+                let Some(Indices::U32(indices)) = mesh.indices() else {
                     panic!()
                 };
                 assert_eq!(
-                    indices.iter().copied().max().map(usize::from),
-                    Some(vertices - 1)
+                    indices.iter().max().copied().unwrap() as usize + 1,
+                    mesh.count_vertices()
                 );
             }
         }
@@ -761,13 +773,11 @@ mod tests {
     }
 
     fn surface<'a>(geo: &'a Geography, tiles: &'a Tiles) -> Surface<'a> {
-        let mut averages = vec![Vec3::ONE; 256];
-        averages[18] = Vec3::X;
         let mut slots = [0; 1024];
         slots[7] = 18;
         Surface {
             palette: Palette {
-                averages: averages.into(),
+                averages: vec![Vec3::ONE; 256].into(),
                 slots,
                 season: (0, 0),
             },
@@ -792,6 +802,120 @@ mod tests {
     }
 
     #[test]
+    fn snow_and_ground_merge_without_losing_the_cliff_or_chunk_coverage() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let mut sampler = surface(&geo, &tiles);
+        sampler.high = true;
+        sampler.palette.slots[61] = 42;
+        let ring = sources(true, false).rings(Vec2::ZERO, 0)[0];
+        let (cells, mesh) = ring.build(&sampler, |_, p| {
+            Some(if p.x < 0 {
+                Sample {
+                    height: 90,
+                    block_value: 8,
+                    cover: Cover::Snow,
+                    ..default()
+                }
+            } else {
+                Sample {
+                    height: 80,
+                    block_value: 7,
+                    ..default()
+                }
+            })
+        });
+        assert_eq!(mesh.positions.len(), 12);
+        assert_eq!(mesh.indices.len(), 18);
+        assert!(mesh.positions[..4].iter().all(|p| p[1] == 91.125));
+        assert!(mesh.positions[4..8].iter().all(|p| p[1] == 81.));
+        assert_eq!(mesh.tiles[0][0], 42.);
+        assert_eq!(mesh.tiles[8][0], super::super::tile(8, 1) as f32);
+        assert_eq!(
+            mesh.colors[8],
+            Vec3::splat(FACE_SHADE[1]).extend(3.).to_array()
+        );
+        assert_eq!(mesh.positions[8], [0., 81., 80.]);
+        assert_eq!(mesh.positions[10], [0., 91.125, -80.]);
+        let coverage = Coverage {
+            ring,
+            cells,
+            revisions: default(),
+        };
+        for x in -6..=5 {
+            assert_eq!(coverage.overlaps(IVec2::new(x, 0)), (-5..5).contains(&x));
+        }
+    }
+
+    #[test]
+    fn shifted_seams_close_once_per_fine_cell_in_both_directions() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let sampler = surface(&geo, &tiles);
+        let mut s = sources(true, false);
+        s.options.quality = High;
+        let rings = s.rings(Vec2::new(-917.5, 31.8), 64);
+        for ring in &rings[1..=2] {
+            let fine = ring.finer.unwrap();
+            let radius = ring.half * ring.grid.step / 2;
+            let (_, mesh) = ring.build(&sampler, |g, p| {
+                let height = if g == fine {
+                    let q = (p - fine.center) / fine.step;
+                    if (q.x + q.y) & 1 == 0 { 79 } else { 81 }
+                } else {
+                    80
+                };
+                Some(Sample {
+                    height,
+                    block_value: 7,
+                    ..default()
+                })
+            });
+            let mut sides = [0; 4];
+            let mut area = 0;
+            for quad in mesh.positions.chunks_exact(4) {
+                let [a, b, c, _] = std::array::from_fn(|i| Vec3::from_array(quad[i]));
+                let n = (b - a).cross(c - a);
+                if n.y != 0. {
+                    area += n.y as i32;
+                } else {
+                    assert_eq!(n.length(), fine.step as f32);
+                    let mid = (a + c) * 0.5;
+                    let p = ring.grid.center - fine.center + mid.xz().as_ivec2();
+                    assert_eq!(p.abs().max_element(), radius);
+                    assert_eq!(n.xz().dot(p.as_vec2()) > 0., mid.y > 81.);
+                    let axis = if p.x.abs() == radius { 0 } else { 2 };
+                    sides[axis + usize::from(p.max_element() == radius)] += 1;
+                }
+            }
+            assert_eq!(area, 12 * radius * radius);
+            assert_eq!(sides, [2 * radius / fine.step; 4]);
+        }
+    }
+
+    #[test]
+    fn alternating_ultra_columns_exceed_u16_without_wrapping() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let sampler = surface(&geo, &tiles);
+        let mut s = sources(true, false);
+        s.options.quality = Ultra;
+        let ring = s.rings(Vec2::ZERO, 0)[0];
+        let (_, mesh) = ring.build(&sampler, |_, p| {
+            Some(Sample {
+                height: 80 + ((p.x + p.y) & 1) as u16,
+                block_value: 7,
+                ..default()
+            })
+        });
+        let n = 2 * ring.half as u32;
+        let vertices = 4 * (n * n + 2 * n * (n - 1));
+        assert!(vertices > u16::MAX.into());
+        assert_eq!(mesh.positions.len(), vertices as usize);
+        assert_eq!(mesh.indices.iter().max(), Some(&(vertices - 1)));
+    }
+
+    #[test]
     fn detail_refines_near_rings_without_changing_live_or_shared_edges() {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
@@ -809,16 +933,13 @@ mod tests {
         assert!(low[3..] == high[3..]);
         for (i, (&a, &b)) in low.iter().zip(&high).enumerate() {
             assert!(a.grid.live == b.grid.live);
-            assert_eq!(a.half * a.step, b.half * b.step);
-            assert_eq!(b.step, if i < 2 { a.step / 2 } else { a.step });
+            assert_eq!(a.half * a.grid.step, b.half * b.grid.step);
+            assert_eq!(
+                b.grid.step,
+                if i < 2 { a.grid.step / 2 } else { a.grid.step }
+            );
         }
-        for rings in high.windows(2) {
-            let [a, b] = [rings[0], rings[1]];
-            assert_eq!(a.step * a.edge_stride as i32, b.step);
-            let p = a.center + IVec2::X * a.half * a.step;
-            let mut deps = Revisions::new();
-            assert_eq!(sampler.at(a, p, &mut deps), sampler.at(b, p, &mut deps));
-        }
+        assert_eq!(high[2].grid.step, 4 * high[1].grid.step);
         let mesh = high[1].mesh(&sampler).1.unwrap();
         assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
     }
@@ -832,17 +953,12 @@ mod tests {
         let read = |seed, live, tiles: &Tiles| {
             let plan = sources(seed, live).rings(Vec2::ZERO, 0);
             let ring = *plan.first()?;
-            surface(&geo, tiles).at(ring, p, &mut Revisions::new())
+            surface(&geo, tiles).at(ring.grid, p, &mut Revisions::new())
         };
         assert!(read(false, false, &tiles).is_none());
         let seed = read(true, false, &tiles).unwrap();
-        assert_ne!(seed.height, 180.);
-        let live = Vertex {
-            slot: 18,
-            height: 180.,
-            rgb: Vec3::X,
-            land: 1.,
-        };
+        assert_ne!(seed.height, 180);
+        let live = tiles[&key].samples[0];
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
         let mut s = sources(true, true);
@@ -850,13 +966,12 @@ mod tests {
         let ring = s.rings(Vec2::ZERO, 0)[0];
         let mut sampler = surface(&geo, &tiles);
         sampler.high = true;
-        assert_eq!(sampler.at(ring, p, &mut Revisions::new()), Some(live));
+        assert_eq!(sampler.at(ring.grid, p, &mut Revisions::new()), Some(live));
         tiles.clear();
         assert_eq!(read(true, true, &tiles), Some(seed));
         assert_eq!(read(false, true, &tiles), None);
         let near = sources(true, true).rings(Vec2::ZERO, 64)[0];
         assert!(!near.carved(IVec2::ZERO));
-        assert!(near.grid_at(near.center).is_some());
         assert!(!near.carved(IVec2::splat(64)));
     }
 
@@ -895,8 +1010,11 @@ mod tests {
                             let plan = s.rings(eye, 64);
                             let mut prev = None;
                             for (i, ring) in plan.iter().enumerate() {
-                                assert_eq!((ring.half, ring.step), (seed[i].half, seed[i].step));
-                                assert_eq!(ring.grid.seed_step.is_some(), fill);
+                                assert_eq!(
+                                    (ring.half, ring.grid.step),
+                                    (seed[i].half, seed[i].grid.step)
+                                );
+                                assert_eq!(ring.grid.seed, fill);
                                 if !fill {
                                     assert!(ring.grid.live.is_some());
                                 }
@@ -904,21 +1022,15 @@ mod tests {
                                     let step = layer.step;
                                     for sign in [-1, 1] {
                                         let corner =
-                                            ring.center + IVec2::splat(sign * layer.radius);
-                                        interpolate(corner, step, |q| {
-                                            assert!(s.live.contains(
-                                                s.subscription,
-                                                TileKey::at(q, step as u16)
-                                            ));
-                                            Some(Vertex::default())
-                                        });
+                                            ring.grid.center + IVec2::splat(sign * layer.radius);
+                                        assert!(s.live.contains(
+                                            s.subscription,
+                                            TileKey::at(corner, step as u16)
+                                        ));
                                     }
                                 }
-                                if let Some((p, grid)) = prev {
-                                    assert!(ring.grid_at(p) == grid);
-                                }
-                                let p = ring.center + IVec2::X * ring.half * ring.step;
-                                prev = Some((p, ring.grid_at(p)));
+                                assert!(ring.finer == prev);
+                                prev = Some(ring.grid);
                             }
                         }
                     }
@@ -951,9 +1063,11 @@ mod tests {
         tiles.insert(right, tile(right, 2, 200));
         assert!(remaining(&old, &tiles) == plan[..2]);
         let mut deps = Revisions::new();
-        let v = surface(&geo, &tiles).at(plan[0], p, &mut deps).unwrap();
-        assert_eq!(v.height, 150.);
-        assert_eq!(deps.len(), 2);
+        let v = surface(&geo, &tiles)
+            .at(plan[0].grid, p, &mut deps)
+            .unwrap();
+        assert_eq!(v.height, 100);
+        assert_eq!(deps.len(), 1);
         let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);
         tiles.insert(outside, tile(outside, 3, 250));

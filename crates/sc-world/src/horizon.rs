@@ -181,13 +181,12 @@ impl LiveSettings {
         )
     }
 
-    /// Finest subscribed layer covering the inclusive footprint and its interpolation taps.
+    /// Finest subscribed layer covering the inclusive range of column origins.
     pub fn covering_step(self, center: IVec2, min: IVec2, max: IVec2) -> Option<u16> {
         self.steps().find(|&step| {
             let (lo, hi) = self.bounds(center, step);
-            let upper = max + IVec2::splat(i32::from(step) - 1);
             TileKey::at(min, step).tile_xz.cmpge(lo).all()
-                && TileKey::at(upper, step).tile_xz.cmple(hi).all()
+                && TileKey::at(max, step).tile_xz.cmple(hi).all()
         })
     }
 

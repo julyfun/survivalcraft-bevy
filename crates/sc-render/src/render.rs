@@ -1176,21 +1176,13 @@ impl<'a> BlockMesher<'a> {
             let out = self.output(!cube_is_opaque);
             let offset = out.pos.len() as u32;
             let (slot, tint) = fixed.unwrap_or_else(|| {
-                let slot = match id {
-                    232 if plant => 104,
-                    233 if plant => 105,
-                    _ => {
-                        let base = face_slot(&world.tiles, value, face);
-                        match fluid_surface {
-                            Some(s) if face == 4 => base.wrapping_add_signed(s.texture_offset),
-                            Some(_) if face < 4 => base + 16,
-                            _ => base,
-                        }
-                    }
-                };
-                (
-                    slot,
-                    world.tint_at(cell, tint_id(value, fluid_surface.is_some()), face == 4),
+                face_material(
+                    &world.tiles,
+                    value,
+                    face,
+                    plant,
+                    fluid_surface.map(|s| s.texture_offset),
+                    |id, top| world.tint_at(cell, id, top),
                 )
             });
             let face_factor = if plant { 1. } else { FACE_SHADE[face] };
@@ -1325,6 +1317,29 @@ fn fixed_material(
         }
         _ => sc_world::block_properties::terrain_paint(value),
     }
+}
+
+fn face_material(
+    tiles: &[u8; 1024],
+    value: u32,
+    face: usize,
+    plant: bool,
+    fluid: Option<i32>,
+    tint: impl FnOnce(u16, bool) -> [f32; 4],
+) -> (u32, [f32; 4]) {
+    let slot = match value & 1023 {
+        232 if plant => 104,
+        233 if plant => 105,
+        _ => {
+            let base = face_slot(tiles, value, face);
+            match fluid {
+                Some(offset) if face == 4 => base.wrapping_add_signed(offset),
+                Some(_) if face < 4 => base + 16,
+                _ => base,
+            }
+        }
+    };
+    (slot, tint(tint_id(value, fluid.is_some()), face == 4))
 }
 
 fn face_slot(tiles: &[u8; 1024], value: u32, face: usize) -> u32 {

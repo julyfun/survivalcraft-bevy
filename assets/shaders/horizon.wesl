@@ -18,7 +18,7 @@ struct ChunkMask {
 struct Surface {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
-    @location(1) color: vec4<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
     @if(VERTEX_UVS_A) @location(2) @interpolate(flat) tile: vec2<f32>,
 }
 
@@ -35,17 +35,16 @@ fn vertex(v: Vertex) -> Surface {
 }
 
 @if(VERTEX_UVS_A)
-fn texture_detail(in: Surface, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
+fn texture_detail(in: Surface, dir: u32, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
     let scale = 0.25;
     let world = in.world_position * scale;
     let footprint = max(length(dx), length(dy)) * scale;
     let size = f32(textureDimensions(atlas, 0).x) / 16.0;
     let max_lod = f32(textureNumLevels(atlas) - 1u);
     let limit = min(0.5, exp2(max_lod) / size);
-    let weight = in.color.a * (1.0 - smoothstep(0.3 * limit, limit, footprint));
+    let weight = 1.0 - smoothstep(0.3 * limit, limit, footprint);
     if weight <= 0.0 { return 1.0; }
-    let n = abs(cross(dx, dy));
-    let plane = select(select(world.xy, world.zy, n.x > n.z), world.xz, n.y >= max(n.x, n.z));
+    let plane = select(select(world.xy, world.zy, (dir & 1u) != 0u), world.xz, dir == 4u);
     let lod = log2(max(1.0, footprint * size));
     let index = u32(in.tile.x);
     let slot = vec2<f32>(vec2<u32>(index % 16u, index / 16u));
@@ -72,19 +71,27 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let footprint = fwidth(p);
     @if(VERTEX_UVS_A) let dx = dpdx(in.world_position);
     @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
-    let chunk = vec2<i32>(floor(in.world_position.xz / 16.0)) - mask.origin;
+    let code = u32(in.color.a);
+    let dir = code >> 1u;
+    // A wall on a chunk boundary belongs to the taller column behind it.
+    let inward = array<vec2<f32>, 5>(
+        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0)
+    )[dir];
+    let chunk = vec2<i32>(floor((in.world_position.xz + inward) / 16.0)) - mask.origin;
     if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
         let p = vec2<u32>(chunk);
         let bits = mask.rows[p.y / 2u][2u * (p.y % 2u) + p.x / 32u];
         if (bits & (1u << (p.x % 32u))) != 0u { discard; }
     }
-    let detail = in.color.a * (1.0 - smoothstep(0.25, 0.8, max(footprint.x, footprint.y)));
     var brightness = light;
-    @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dx, dy); }
-    if detail > 0.0 {
-        brightness *= 1.0 + 0.06 * detail * value_noise(p);
+    if (code & 1u) != 0u {
+        @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }
+        let detail = 1.0 - smoothstep(0.25, 0.8, max(footprint.x, footprint.y));
+        if detail > 0.0 {
+            brightness *= 1.0 + 0.06 * detail * value_noise(p);
+        }
     }
-    let color = vec4<f32>(world_fog::linear_to_srgb(in.color.rgb) * brightness, 1.0);
+    let color = vec4<f32>(in.color.rgb * brightness, 1.0);
     let fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position, 1.0);
     return vec4<f32>(world_fog::srgb_to_linear(fogged.rgb), 1.0);
 }
