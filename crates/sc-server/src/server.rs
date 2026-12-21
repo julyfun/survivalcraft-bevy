@@ -980,8 +980,14 @@ impl TerrainBatch {
                     let delta = known
                         .filter(|_| !local && !peer.hidden.contains_key(&k))
                         .and_then(|base_revision| {
-                            let mut edits = core.chunk_delta(k, base_revision, revision)?;
-                            edits.retain(|&(idx, _)| peer.band.contains(&((idx >> 12) as u16)));
+                            let edits = core.chunk_delta(k, base_revision, revision)?;
+                            // An out-of-band edit can revoke a previously complete snapshot.
+                            if edits
+                                .iter()
+                                .any(|&(idx, _)| !peer.band.contains(&((idx >> 12) as u16)))
+                            {
+                                return None;
+                            }
                             Some(ServerMessage::ChunkDelta {
                                 key: k.to_array(),
                                 base_revision,

@@ -309,6 +309,7 @@ fn frontend_actual_world_row_contains_size_unit_and_date() {
     game.page = Page::Worlds;
     let mut browser = sc_ui_menu::world_menu::Browser::new(dir.path().into(), None);
     browser.entries.push(sc_server::world_library::Entry {
+        world_id: [0; 16],
         path: dir.path().join("world.server.json"),
         name: "Row fixture".into(),
         mode: sc_world::world_rules::Mode::Survival,

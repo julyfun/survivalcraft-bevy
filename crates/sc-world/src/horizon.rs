@@ -155,10 +155,7 @@ impl Samples {
 
     pub fn from_chunk(chunk: &Chunk) -> Self {
         let mut samples = Self::default();
-        if chunk.band.start == 0
-            && chunk.hidden.is_empty()
-            && chunk.band.end as usize == crate::sections::MAX_SECTIONS
-        {
+        if chunk.complete() {
             for i in 0..256 {
                 samples.extract(i, chunk);
             }

@@ -1756,6 +1756,7 @@ pub fn stream(
                 (*k - center).abs().max_element() <= stream_radius
             }
         };
+        client.visits.retain_resident(in_range);
         world.chunks.retain(|k, _| in_range(k));
         world
             .partial

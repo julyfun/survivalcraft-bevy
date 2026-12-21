@@ -33,7 +33,14 @@ pub(crate) fn far(distance: f32) -> f32 {
 }
 
 type Tiles = HashMap<TileKey, Arc<Tile>>;
-type Revisions = HashMap<TileKey, Option<u64>>;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Resident,
+    Live,
+    Visited,
+}
+type Inputs<'a> = [&'a Tiles; 3];
+type Revisions = HashMap<(Source, TileKey), Option<u64>>;
 
 #[derive(Clone, Copy)]
 struct Sources {
@@ -44,14 +51,7 @@ struct Sources {
 
 impl Sources {
     fn distance(self) -> i32 {
-        let limit = self.options.distance as i32;
-        if self.options.seed_fill {
-            limit
-        } else if self.live.enabled {
-            limit.min(self.live.distance as i32)
-        } else {
-            0
-        }
+        self.options.distance as i32
     }
 
     fn rings(self, eye: Vec2, near: i32) -> Vec<Ring> {
@@ -218,7 +218,7 @@ struct Palette {
 
 struct Surface<'a> {
     palette: Palette,
-    tiles: &'a Tiles,
+    tiles: Inputs<'a>,
     geo: &'a Geography,
     flat: bool,
     settings: HorizonOptions,
@@ -267,11 +267,18 @@ impl<'a> Surface<'a> {
         seeds: &mut Seeds,
     ) -> Option<Column<'a>> {
         let distance = (p - grid.center).abs().max_element();
-        if let Some(layer) = grid.live.filter(|l| distance <= l.radius) {
-            let key = TileKey::at(p, layer.step as u16);
-            let tile = self.tiles.get(&key);
-            revisions.insert(key, tile.map(|t| t.revision));
-            let local = (p - key.origin()) / layer.step;
+        let live = grid.live.filter(|l| distance <= l.radius).map(|l| l.step);
+        // A single resident chunk cannot stand in for a larger footprint.
+        for (source, step) in [
+            (Source::Resident, (grid.step <= 16).then_some(1)),
+            (Source::Live, live),
+            (Source::Visited, Some(grid.step)),
+        ] {
+            let Some(step) = step else { continue };
+            let key = TileKey::at(p, step as u16);
+            let tile = self.tiles[source as usize].get(&key);
+            revisions.insert((source, key), tile.map(|t| t.revision));
+            let local = (p - key.origin()) / step;
             let i = (local.x + 16 * local.y) as usize;
             if let Some(tile) = tile.filter(|t| t.samples.known(i)) {
                 return if self.settings.multi_layer {
@@ -670,15 +677,15 @@ impl Coverage {
         area
     }
 
-    fn current(&self, tiles: &Tiles) -> bool {
-        self.revisions
-            .iter()
-            .all(|(k, revision)| tiles.get(k).map(|t| t.revision) == *revision)
+    fn current(&self, tiles: Inputs<'_>) -> bool {
+        self.revisions.iter().all(|(&(source, k), revision)| {
+            tiles[source as usize].get(&k).map(|t| t.revision) == *revision
+        })
     }
 
     // Ring equality includes the finer grid at the seam. Its samples also
     // participate in the revision check, including missing tiles.
-    fn claim(&self, missing: &mut Vec<Ring>, tiles: &Tiles) -> bool {
+    fn claim(&self, missing: &mut Vec<Ring>, tiles: Inputs<'_>) -> bool {
         if let Some(i) = missing.iter().position(|&r| r == self.ring)
             && self.current(tiles)
         {
@@ -952,7 +959,7 @@ impl Horizon {
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         world: &Terrain,
-        tiles: &Tiles,
+        tiles: Inputs<'_>,
         atlas: &WorldAtlas,
         plan: Vec<Ring>,
     ) {
@@ -1011,7 +1018,20 @@ impl Horizon {
             return;
         }
         let previous = self.seeds.clone();
-        let tiles = tiles.clone();
+        let tiles = tiles.map(|map| {
+            map.iter()
+                .filter(|(key, _)| {
+                    let side = i32::from(key.step) * 16;
+                    let lo = key.origin();
+                    missing.iter().any(|r| {
+                        let size = IVec2::splat(r.half * r.grid.step);
+                        lo.cmplt(r.grid.center + size).all()
+                            && (lo + IVec2::splat(side)).cmpgt(r.grid.center - size).all()
+                    })
+                })
+                .map(|(&k, t)| (k, t.clone()))
+                .collect::<Tiles>()
+        });
         let geo = Geography::new(world.seed, world.continent());
         let flat = world.flat;
         let settings = self.settings;
@@ -1023,7 +1043,7 @@ impl Horizon {
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let surface = Surface {
                 palette,
-                tiles: &tiles,
+                tiles: tiles.each_ref(),
                 geo: &geo,
                 flat,
                 settings,
@@ -1056,7 +1076,7 @@ impl Horizon {
 
 pub fn update(
     mut commands: Commands,
-    (client, options, game): (Res<Client>, Res<Options>, Res<Session>),
+    (mut client, options, game): (ResMut<Client>, Res<Options>, Res<Session>),
     (world, atlas, time): (Res<Terrain>, Res<WorldAtlas>, Res<Time<Real>>),
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
@@ -1087,14 +1107,32 @@ pub fn update(
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
         // Coalesce arrivals while the previous pair is on screen. Re-plan from
         // the latest camera and tile revisions before accepting another batch.
+        let plan = sources.rings(eye, options.mesh_radius(&client) * 16);
+        client.visits.update(
+            plan.iter()
+                .map(|r| {
+                    let step = r.grid.step as u16;
+                    let d = IVec2::splat(r.half * r.grid.step);
+                    (
+                        step,
+                        TileKey::at(r.grid.center - d, step).tile_xz,
+                        TileKey::at(r.grid.center + d - IVec2::ONE, step).tile_xz,
+                    )
+                })
+                .collect(),
+        );
         if horizon.fade.is_none() {
             horizon.refresh(
                 &mut commands,
                 &mut meshes,
                 &world,
-                &client.horizon_tiles,
+                [
+                    &client.visits.current,
+                    &client.horizon_tiles,
+                    &client.visits.visible,
+                ],
                 &atlas,
-                sources.rings(eye, options.mesh_radius(&client) * 16),
+                plan,
             );
             if horizon.task.is_none() {
                 horizon.distance = horizon.ready_distance(eye, sources.distance());
@@ -1203,6 +1241,11 @@ mod tests {
         }
     }
 
+    fn live_only(tiles: &Tiles) -> Inputs<'_> {
+        static EMPTY: std::sync::LazyLock<Tiles> = std::sync::LazyLock::new(Tiles::new);
+        [&EMPTY, tiles, &EMPTY]
+    }
+
     fn surface<'a>(geo: &'a Geography, tiles: &'a Tiles) -> Surface<'a> {
         let mut slots = [0; 1024];
         slots[7] = 18;
@@ -1213,7 +1256,7 @@ mod tests {
                 season: (0, 0),
             },
             geo,
-            tiles,
+            tiles: live_only(tiles),
             flat: true,
             settings: HorizonOptions::default(),
         }
@@ -1622,9 +1665,42 @@ mod tests {
     }
 
     #[test]
-    fn distance_caps_live_and_seed_independently() {
+    fn residents_override_live_then_history_and_known_air_stops_seed() {
+        let geo = Geography::new(1, default());
+        let p = IVec2::ZERO;
+        let plan = sources(true, true).rings(Vec2::ZERO, 0);
+        let grid = plan[0].grid;
+        let mut seeds = Seeds::default().aligned(&plan);
+        let mut sample = |a: &Tiles, b: &Tiles, c: &Tiles| {
+            let mut sampler = surface(&geo, b);
+            sampler.tiles = [a, b, c];
+            sampler
+                .at(grid, p, &mut Revisions::new(), &mut seeds)?
+                .layers()
+                .next()
+                .map(|x| x.2.height)
+        };
+        let key = TileKey::at(p, 1);
+        let current = Tiles::from([(key, tile(key, 1, 100))]);
+        let key = TileKey::at(p, 8);
+        let live = Tiles::from([(key, tile(key, 1, 90))]);
+        let key = TileKey::at(p, 4);
+        let mut local = Tiles::from([(key, tile(key, 1, 80))]);
+        let empty = Tiles::new();
+        assert_eq!(sample(&current, &live, &local), Some(100));
+        assert_eq!(sample(&empty, &live, &local), Some(90));
+        assert_eq!(sample(&empty, &empty, &local), Some(80));
+        let mut air = Samples::default();
+        air.insert(0, 0, &[]);
+        Arc::get_mut(local.get_mut(&key).unwrap()).unwrap().samples = air;
+        assert_eq!(sample(&empty, &empty, &local), None);
+        assert!(sample(&empty, &empty, &empty).is_some());
+    }
+
+    #[test]
+    fn local_history_extends_beyond_live_without_seed() {
         let mut s = sources(false, true);
-        assert_eq!(s.distance(), 2048);
+        assert_eq!(s.distance(), 9728);
         s.options.seed_fill = true;
         assert_eq!(s.distance(), 9728);
         for fill in [false, true] {
@@ -1654,6 +1730,7 @@ mod tests {
                         for fill in [false, true] {
                             s.options.seed_fill = fill;
                             let plan = s.rings(eye, 64);
+                            assert_eq!(plan.len(), seed.len());
                             let mut prev = None;
                             for (i, ring) in plan.iter().enumerate() {
                                 assert_eq!(
@@ -1661,9 +1738,6 @@ mod tests {
                                     (seed[i].half, seed[i].grid.step)
                                 );
                                 assert_eq!(ring.grid.seed, fill);
-                                if !fill {
-                                    assert!(ring.grid.live.is_some());
-                                }
                                 if let Some(layer) = ring.grid.live {
                                     let step = layer.step;
                                     for sign in [-1, 1] {
@@ -1703,7 +1777,7 @@ mod tests {
         let remaining = |batch: &Batch, tiles: &Tiles| {
             let mut missing = plan.to_vec();
             for (coverage, _) in batch {
-                coverage.claim(&mut missing, tiles);
+                coverage.claim(&mut missing, live_only(tiles));
             }
             missing
         };
@@ -1721,7 +1795,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v.layers().next().unwrap().2.height, 100);
-        assert_eq!(deps.len(), 1);
+        assert_eq!(deps.len(), 2);
         let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);
         tiles.insert(outside, tile(outside, 3, 250));
@@ -1755,8 +1829,8 @@ mod tests {
                 assert!(!coverage.shifted_to(&shifted));
                 assert!(!shifted.shifted_to(&coverage));
             }
-            assert_eq!(coverage.claim(&mut moved, &tiles), i == 2);
-            assert!(!coverage.claim(&mut seed, &tiles));
+            assert_eq!(coverage.claim(&mut moved, live_only(&tiles)), i == 2);
+            assert!(!coverage.claim(&mut seed, live_only(&tiles)));
         }
     }
 

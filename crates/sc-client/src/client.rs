@@ -84,6 +84,7 @@ pub struct Client {
     pub input: Input,
     pub view_directed_flight: bool,
     pub seed_terrain_available: bool,
+    pub visits: crate::visits::Visits,
     pub horizon_tiles: HashMap<TileKey, Arc<Tile>>,
     pub dig_pressed: bool,
     pub can_mount: bool,
@@ -251,6 +252,7 @@ impl Client {
             input: Input::default(),
             view_directed_flight: false,
             seed_terrain_available: false,
+            visits: Default::default(),
             horizon_tiles: HashMap::new(),
             dig_pressed: false,
             can_mount: false,
@@ -728,6 +730,15 @@ impl Client {
         client.tick = tick;
         client.id = player;
         client.world_id = world_id;
+        if client.remote.is_some() || host.is_some() {
+            client.visits.namespace = crate::visits::namespace(
+                world_id,
+                client.remote.as_ref().map(|r| r.address),
+                seed,
+                flat,
+                rules.continent,
+            );
+        }
         client.chat_token.clone_from(&token);
         client.can_mount = you.can_mount;
         client.riding = you.riding;
@@ -811,6 +822,14 @@ impl Client {
 
     pub fn live_settings(&self, world: LiveSettings) -> LiveSettings {
         world.limited_to(self.sent_view.map_or(0, |(_, live_m)| live_m))
+    }
+
+    fn received_chunk(&mut self, world: &Terrain, k: IVec2, revision: u64, observe: bool) {
+        self.revisions.insert(k, revision);
+        self.terrain_revision = self.terrain_revision.wrapping_add(1);
+        if observe {
+            self.visits.observe(k, &world.chunks[&k]);
+        }
     }
 
     fn receive_horizon(&mut self, world: LiveSettings, tile: Arc<Tile>) {
@@ -1221,6 +1240,7 @@ fn connection_error(error: &str, locale: &sc_i18n::i18n::I18n) -> String {
 
 #[allow(clippy::too_many_arguments)] // Bevy resources; headless UI tests omit the renderer.
 pub fn receive(
+    options: Res<crate::options::Options>,
     mut client: ResMut<Client>,
     mut game: ResMut<Session>,
     mut world: ResMut<Terrain>,
@@ -1262,6 +1282,12 @@ pub fn receive(
         client.rtt.receive(echo);
     }
     let client = &mut *client;
+    let observe = options.horizon.distance as u16 != 0;
+    if observe {
+        client.visits.resume(&world, &client.revisions);
+    } else {
+        client.visits.stop();
+    }
     let mut messages = std::mem::take(&mut client.incoming);
     let deferred_len = client.deferred_terrain.len();
     let Some(io) = &mut client.io else { return };
@@ -1378,6 +1404,7 @@ pub fn receive(
                 client.receive_horizon(game.rules.live_terrain, tile);
             }
             ServerMessage::WorldReset { tick } => {
+                client.visits.reset();
                 client.horizon_tiles.clear();
                 client.extensions.clear();
                 client.clear_pause_statistics();
@@ -1661,8 +1688,7 @@ pub fn receive(
                     game.playing = false;
                     break;
                 }
-                client.revisions.insert(k, revision);
-                client.terrain_revision = client.terrain_revision.wrapping_add(1);
+                client.received_chunk(&world, k, revision, observe);
             }
             ServerMessage::ChunkDelta {
                 key,
@@ -1683,8 +1709,7 @@ pub fn receive(
                         game.playing = false;
                         break;
                     }
-                    client.revisions.insert(k, revision);
-                    client.terrain_revision = client.terrain_revision.wrapping_add(1);
+                    client.received_chunk(&world, k, revision, observe);
                 } else if (!has_chunk
                     || !client.revisions.get(&k).is_some_and(|r| *r >= revision))
                     && let Some(io) = client.io.as_mut()
@@ -1704,8 +1729,7 @@ pub fn receive(
                     continue;
                 }
                 apply_chunk_replica(&mut world, k, chunk);
-                client.revisions.insert(k, revision);
-                client.terrain_revision = client.terrain_revision.wrapping_add(1);
+                client.received_chunk(&world, k, revision, observe);
             }
             ServerMessage::ChunkLight(data) => {
                 let k = IVec2::from_array(data.key);
@@ -2564,6 +2588,7 @@ fn live_subscription_tracks_sent_distance_and_rejects_late_tiles() {
     client.receive_horizon(world, inner.clone());
     client.receive_horizon(world, outer.clone());
     assert_eq!(client.horizon_tiles.len(), 2);
+    assert!(client.visits.current.is_empty() && client.visits.visible.is_empty());
     options.horizon.multi_layer = false;
     options.horizon.seed_fill = false;
     client.request_view_radius(&options, world).unwrap();

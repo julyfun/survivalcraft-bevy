@@ -192,6 +192,105 @@ fn check_layer(bottom: u16, s: Sample, ceiling: &mut u16) -> io::Result<()> {
     Ok(())
 }
 
+fn write_columns(out: &mut Vec<u8>, samples: &Samples) -> io::Result<()> {
+    out.reserve(Tile::SINGLE_BYTES - 19);
+    for i in 0..256 {
+        out.extend(samples.header(i));
+        let mut ceiling = sc_core::WORLD_HEIGHT as u16;
+        for (bottom, s) in samples.layers(i) {
+            check_layer(bottom, s, &mut ceiling)?;
+            out.extend(s.height.to_le_bytes());
+            out.extend(s.block_value.to_le_bytes());
+            if bottom != 0 {
+                out.extend(bottom.to_le_bytes());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_columns(mut src: &[u8], known: &[u8; 32]) -> io::Result<Samples> {
+    let mut samples = Samples::default();
+    for i in 0..256 {
+        let [climate, flags] = take(&mut src).map_err(io::Error::other)?;
+        if known[i / 8] & (1 << (i % 8)) == 0 {
+            if [climate, flags] != [0; 2] {
+                return Err(io::Error::other("Invalid unknown column"));
+            }
+            continue;
+        }
+        let count = usize::from(flags & 7);
+        if count > MAX_LAYERS || (flags & 127) >> (3 + count) != 0 || count == 0 && flags != 0 {
+            return Err(io::Error::other("Invalid horizon column"));
+        }
+        let mut layers = [(0, Sample::default()); MAX_LAYERS];
+        let mut ceiling = sc_core::WORLD_HEIGHT as u16;
+        for (n, layer) in layers[..count].iter_mut().enumerate() {
+            let height = word(&mut src).map_err(io::Error::other)?;
+            let block_value = u32::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
+            let cover = Cover::from_flags(flags, n);
+            let bottom = if n + 1 == count && flags & 128 == 0 {
+                0
+            } else {
+                let y = word(&mut src).map_err(io::Error::other)?;
+                if y == 0 {
+                    return Err(io::Error::other("Redundant horizon bottom"));
+                }
+                y
+            };
+            let s = Sample {
+                height,
+                block_value,
+                climate,
+                cover,
+            };
+            check_layer(bottom, s, &mut ceiling)?;
+            *layer = (bottom, s);
+        }
+        samples.insert(i, climate, &layers[..count]);
+    }
+    if !src.is_empty() {
+        return Err(io::Error::other("Trailing horizon data"));
+    }
+    Ok(samples)
+}
+
+const MAX_BODY: usize = 32 + 256 * (2 + 8 * MAX_LAYERS);
+
+impl Samples {
+    fn body(&self) -> io::Result<Vec<u8>> {
+        let mut raw = vec![0; 32];
+        for i in 0..256 {
+            raw[i / 8] |= u8::from(self.known(i)) << (i % 8);
+        }
+        write_columns(&mut raw, self)?;
+        Ok(raw)
+    }
+
+    pub fn compress(&self) -> io::Result<Vec<u8>> {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&self.body()?)?;
+        z.finish()
+    }
+
+    pub fn decompress(bytes: &[u8]) -> io::Result<Self> {
+        use flate2::{Decompress, FlushDecompress, Status};
+        let mut z = Decompress::new(true);
+        let mut raw = Vec::with_capacity(MAX_BODY + 1);
+        if bytes.len() > 9 * 1024
+            || z.decompress_vec(bytes, &mut raw, FlushDecompress::Finish)? != Status::StreamEnd
+            || z.total_in() != bytes.len() as u64
+            || raw.len() > MAX_BODY
+        {
+            return Err(io::Error::other("Invalid compressed horizon data"));
+        }
+        let mut src = raw.as_slice();
+        let known = take(&mut src).map_err(io::Error::other)?;
+        read_columns(src, &known)
+    }
+}
+
 pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     let (tag, key, revision) = match m {
         ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
@@ -211,19 +310,7 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
                 return Err(io::Error::other("Incomplete horizon tile"));
             }
             out.extend(t.key.step.to_le_bytes());
-            out.reserve(Tile::SINGLE_BYTES - 19);
-            for i in 0..256 {
-                out.extend(t.samples.header(i));
-                let mut ceiling = sc_core::WORLD_HEIGHT as u16;
-                for (bottom, s) in t.samples.layers(i) {
-                    check_layer(bottom, s, &mut ceiling)?;
-                    out.extend(s.height.to_le_bytes());
-                    out.extend(s.block_value.to_le_bytes());
-                    if bottom != 0 {
-                        out.extend(bottom.to_le_bytes());
-                    }
-                }
-            }
+            write_columns(out, &t.samples)?;
         }
         ServerMessage::ChunkLight(l) => {
             out.extend(l.terrain_revision.to_le_bytes());
@@ -261,42 +348,7 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
             step: word(&mut src).map_err(io::Error::other)?,
         };
         check_tile(key)?;
-        let mut samples = Samples::default();
-        for i in 0..256 {
-            let [climate, flags] = take(&mut src).map_err(io::Error::other)?;
-            let count = usize::from(flags & 7);
-            if count > MAX_LAYERS || (flags & 127) >> (3 + count) != 0 || count == 0 && flags != 0 {
-                return Err(io::Error::other("Invalid horizon column"));
-            }
-            let mut layers = [(0, Sample::default()); MAX_LAYERS];
-            let mut ceiling = sc_core::WORLD_HEIGHT as u16;
-            for (n, layer) in layers[..count].iter_mut().enumerate() {
-                let height = word(&mut src).map_err(io::Error::other)?;
-                let block_value = u32::from_le_bytes(read(&mut src)?);
-                let cover = Cover::from_flags(flags, n);
-                let bottom = if n + 1 == count && flags & 128 == 0 {
-                    0
-                } else {
-                    let y = word(&mut src).map_err(io::Error::other)?;
-                    if y == 0 {
-                        return Err(io::Error::other("Redundant horizon bottom"));
-                    }
-                    y
-                };
-                let s = Sample {
-                    height,
-                    block_value,
-                    climate,
-                    cover,
-                };
-                check_layer(bottom, s, &mut ceiling)?;
-                *layer = (bottom, s);
-            }
-            samples.insert(i, climate, &layers[..count]);
-        }
-        if !src.is_empty() {
-            return Err(io::Error::other("Trailing horizon data"));
-        }
+        let samples = read_columns(src, &[255; 32])?;
         return Ok(ServerMessage::HorizonTile(
             Tile {
                 key,
@@ -340,6 +392,49 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_columns_are_canonical_and_bounded() {
+        let mut samples = Samples::default();
+        samples.insert(1, 12, &[]);
+        let mut encoded = samples.compress().unwrap();
+        let copy = Samples::decompress(&encoded).unwrap();
+        assert_eq!(samples, copy);
+        assert!(!copy.known(0) && copy.known(1));
+        assert!(Samples::decompress(&encoded[..encoded.len() - 1]).is_err());
+        encoded.push(0);
+        assert!(Samples::decompress(&encoded).is_err());
+        let mut raw = samples.body().unwrap();
+        raw[32] = 1;
+        assert!(read_columns(&raw[32..], &[0; 32]).is_err());
+        for (count, len) in [(1, 2080), (4, 8736)] {
+            let mut samples = Samples::default();
+            let mut runs = [80, 60, 40, 20].map(|height| {
+                (
+                    height,
+                    Sample {
+                        height,
+                        block_value: 3,
+                        ..Default::default()
+                    },
+                )
+            });
+            if count == 1 {
+                runs[0].0 = 0;
+            }
+            for i in 0..256 {
+                samples.insert(i, 12, &runs[..count]);
+            }
+            assert_eq!(samples.body().unwrap().len(), len);
+            assert_eq!(
+                Samples::decompress(&samples.compress().unwrap()).unwrap(),
+                samples
+            );
+        }
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&[0; MAX_BODY + 1]).unwrap();
+        assert!(Samples::decompress(&z.finish().unwrap()).is_err());
+    }
     #[test]
     fn horizon_tile_frame() {
         use bevy::math::IVec2;

@@ -303,6 +303,10 @@ impl BlockSections {
         })
     }
 
+    pub(crate) fn has_from(&self, sy: u16) -> bool {
+        self.0.range(sy..).next().is_some()
+    }
+
     pub(crate) fn slice(
         &self,
         range: std::ops::Range<u16>,

@@ -45,6 +45,8 @@ fn fallback_name(path: &Path) -> String {
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub struct Entry {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "web-preview"), serde(skip))]
+    pub world_id: [u8; 16],
     pub path: PathBuf,
     pub name: String,
     pub mode: Mode,
@@ -62,6 +64,7 @@ pub struct Entry {
 impl Entry {
     pub fn from_save(path: PathBuf, saved: SystemTime, bytes: u64, data: &[u8]) -> Self {
         let mut entry = Self {
+            world_id: [0; 16],
             name: String::new(),
             path,
             mode: Mode::Survival,
@@ -74,6 +77,7 @@ impl Entry {
         };
         match serde_json::from_slice::<Header>(data) {
             Ok(header) => {
+                entry.world_id = header.world_id;
                 entry.error = header.validate().err();
                 let rules = header.world_rules.unwrap_or_else(|| Rules::legacy(header.survival));
                 entry.name = rules.name;
@@ -112,6 +116,8 @@ impl Entry {
 }
 #[derive(Deserialize)]
 struct Header {
+    #[serde(default)]
+    world_id: [u8; 16],
     version: u32,
     #[serde(default)]
     regions: sc_world::region_store::Index,

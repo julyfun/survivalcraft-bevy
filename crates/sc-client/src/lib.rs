@@ -15,6 +15,7 @@ pub mod player;
 pub mod sensitivity;
 pub mod session;
 pub mod source_numbers;
+pub mod visits;
 pub mod walk_bob;
 
 pub use player::Player;

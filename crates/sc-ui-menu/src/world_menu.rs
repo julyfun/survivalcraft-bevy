@@ -1366,6 +1366,8 @@ fn run_desktop(world: &mut World, request: Request) {
                     }
                     Request::Delete(entry) => {
                         library.delete(&entry)?;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        sc_client::visits::delete_local(entry.world_id);
                         return Ok(Job::Closed);
                     }
                     Request::EditPlayer(path) => {
@@ -3992,6 +3994,7 @@ mod loading_tests {
 
     fn entry(name: &str) -> Entry {
         Entry {
+            world_id: [0; 16],
             path: name.into(),
             name: name.into(),
             mode: Mode::Survival,

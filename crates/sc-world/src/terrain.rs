@@ -94,6 +94,9 @@ impl Chunk {
     pub fn mark_mesh_changed(&mut self) {
         self.mesh_version = std::sync::Arc::default();
     }
+    pub fn complete(&self) -> bool {
+        self.band == (0..crate::sections::MAX_SECTIONS as u16) && self.hidden.is_empty()
+    }
     pub fn known(&self, y: i32) -> bool {
         self.known_section((y >> 4) as u16)
     }
@@ -528,6 +531,10 @@ impl Terrain {
         let mut chunk = Chunk::empty();
         chunk.climate = source.climate;
         chunk.band = band.clone();
+        // A sparse snapshot can certify empty space above the requested band.
+        if band.start == 0 && source.complete() && !source.cells.has_from(band.end) {
+            chunk.band = source.band.clone();
+        }
         chunk.cells = source.cells.slice(band, |sy| {
             let hidden = !near && self.sealed(k, sy);
             if hidden {
@@ -656,7 +663,11 @@ mod tests {
         let k = IVec2::ZERO;
         let p = IVec3::new(1, 35, 1);
         world.edit(p, 16);
+        assert!(world.subscription(k, 0..16, true).complete());
+        assert!(!world.subscription(k, 1..16, true).complete());
+        assert!(!world.subscription(k, 0..16, false).complete());
         world.edit(IVec3::new(1, 8000, 1), 3);
+        assert!(!world.subscription(k, 0..16, true).complete());
         let far = world.subscription(k, 0..16, false);
         assert!(!far.known(p.y));
         assert!(!far.known(8000));
