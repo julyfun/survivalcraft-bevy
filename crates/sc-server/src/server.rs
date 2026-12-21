@@ -47,16 +47,18 @@ impl Echo {
 type EchoSlot = Arc<Mutex<Option<Echo>>>;
 
 pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
-const DEFAULT_TCP_EGRESS_BPS: f64 = 380. * 1024.;
+const DEFAULT_TCP_EGRESS_BPS: f64 = 1024. * 1024.;
 const MIN_TCP_EGRESS_BPS: f64 = 64. * 1024.;
-const MAX_TCP_EGRESS_BPS: f64 = 2. * 1024. * 1024.;
+const MAX_TCP_EGRESS_BPS: f64 = 64. * 1024. * 1024.;
+const INITIAL_BULK_BPS: f64 = 128. * 1024.;
+const MIN_BURST: f64 = 4. * 1024.;
+const PROBE: f64 = 1.5;
 const FEEDBACK_TICKS: u64 = HZ as u64 / 2;
 
 struct EgressBudget {
     bytes_per_sec: f64,
     ceiling: f64,
     tokens: f64,
-    horizon_credit: f64,
     last: Instant,
     limited: bool,
     streamed: bool,
@@ -79,7 +81,6 @@ impl EgressBudget {
             bytes_per_sec,
             ceiling,
             tokens: bytes_per_sec / HZ,
-            horizon_credit: 0.,
             last: Instant::now(),
             limited: false,
             streamed: false,
@@ -100,7 +101,7 @@ impl EgressBudget {
             self.bytes_per_sec =
                 (self.bytes_per_sec * 0.75).max(MIN_TCP_EGRESS_BPS.min(self.ceiling));
         } else if limited && slow * 2 < active {
-            self.bytes_per_sec = (self.bytes_per_sec + 16. * 1024.).min(self.ceiling);
+            self.bytes_per_sec = (self.bytes_per_sec * PROBE).min(self.ceiling);
         }
     }
 
@@ -108,8 +109,6 @@ impl EgressBudget {
         let elapsed = now.duration_since(self.last).as_secs_f64();
         let earned = elapsed * self.bytes_per_sec;
         self.last = now;
-        self.horizon_credit = (self.horizon_credit + earned * 0.15)
-            .min(self.bytes_per_sec * 0.15 / HZ + horizon::FRAME as f64);
         self.tokens = (self.tokens + earned).min(self.bytes_per_sec / HZ);
         elapsed
     }
@@ -119,10 +118,8 @@ impl EgressBudget {
     }
 
     fn charge_terrain(&mut self, i: usize, sync: &mut StateSync, bytes: usize) {
-        self.charge(bytes);
-        sync.terrain_credit -= bytes as f64;
+        sync.bulk.charge(self, bytes);
         self.terrain_cursor = i + 1;
-        self.streamed = true;
     }
 
     fn has(&self, min_bytes: usize) -> bool {
@@ -136,6 +133,53 @@ impl EgressBudget {
 
     fn terrain_order(&self, index: usize, count: usize) -> usize {
         (index + count - self.terrain_cursor % count) % count
+    }
+}
+
+// Ground and distant tiles share one connection budget. A final frame can
+// overdraw both buckets, with its compressed cost carried into the next tick.
+struct BulkBudget {
+    rate: f64,
+    credit: f64,
+    limited: bool,
+}
+
+impl Default for BulkBudget {
+    fn default() -> Self {
+        Self {
+            rate: INITIAL_BULK_BPS,
+            credit: 0.,
+            limited: false,
+        }
+    }
+}
+
+impl BulkBudget {
+    fn refill(&mut self, elapsed: f64) {
+        self.credit = (self.credit + elapsed * self.rate).min((self.rate / HZ).max(MIN_BURST));
+    }
+
+    fn adjust(&mut self, feedback: Option<bool>, ceiling: f64) {
+        let limited = std::mem::take(&mut self.limited);
+        match feedback {
+            // Allow recovery from repeated congestion at one minimum burst per second.
+            Some(true) => self.rate = (self.rate * 0.5).max(MIN_BURST),
+            Some(false) if limited => self.rate = (self.rate * PROBE).min(ceiling),
+            _ => {}
+        }
+    }
+
+    fn admit(&mut self, egress: &mut EgressBudget) -> bool {
+        let available = egress.has(1);
+        self.limited |= self.credit <= 0.;
+        egress.limited |= !available;
+        self.credit > 0. && available
+    }
+
+    fn charge(&mut self, egress: &mut EgressBudget, bytes: usize) {
+        self.credit -= bytes as f64;
+        egress.charge(bytes);
+        egress.streamed = true;
     }
 }
 
@@ -422,7 +466,7 @@ impl SnapshotLag {
 struct StateSync {
     horizon: horizon::View,
     lag: SnapshotLag,
-    terrain_credit: f64,
+    bulk: BulkBudget,
     streaming: bool,
     inventory: Option<Vec<u8>>,
     status: Option<Vec<u8>>,
@@ -443,9 +487,7 @@ struct StateSync {
 impl StateSync {
     fn admit_terrain(&mut self, egress: &mut EgressBudget) -> bool {
         self.streaming = true;
-        let available = egress.has(1);
-        egress.limited |= !available;
-        self.terrain_credit > 0. && available
+        self.bulk.admit(egress)
     }
 
     fn snapshot_due(&self, tick: u64, id: PlayerId) -> bool {
@@ -1491,13 +1533,17 @@ impl Runtime {
             return;
         }
         if self.core.tick().is_multiple_of(FEEDBACK_TICKS) {
-            self.egress.adjust(
-                self.peers
-                    .iter_mut()
-                    .filter_map(|p| p.sync.lag.finish_window()),
-            );
+            let ceiling = self.egress.ceiling;
+            self.egress.adjust(self.peers.iter_mut().filter_map(|p| {
+                let feedback = p
+                    .sync
+                    .lag
+                    .finish_window()
+                    .filter(|&slow| slow || !p.io.terrain_backlogged());
+                p.sync.bulk.adjust(feedback, ceiling);
+                feedback
+            }));
         }
-        let previous_debt = self.egress.tokens.min(0.);
         let elapsed = self.egress.refill(Instant::now());
         self.poll_commands();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1756,25 +1802,10 @@ impl Runtime {
             }
         }
 
-        // Share only the replenishment left after gameplay; a final frame can overdraw
-        // both balances. Its cost carries over even when no terrain fits this tick.
-        let streams = ready
-            .iter()
-            .filter(|&&(i, _, _)| {
-                let peer = &self.peers[i];
-                matches!(peer.io, ServerIo::Tcp(_))
-                    && peer.sync.lag.pressure == 0
-                    && (peer.sync.streaming || peer.known.is_empty())
-            })
-            .count()
-            .max(1) as f64;
-        let share = (self.egress.tokens - previous_debt).max(0.) / streams;
         for &(i, _, _) in &ready {
             let sync = &mut self.peers[i].sync;
             sync.streaming = false;
-            sync.horizon.refill(elapsed);
-            sync.terrain_credit =
-                (sync.terrain_credit + share).min(self.egress.bytes_per_sec / HZ / streams);
+            sync.bulk.refill(elapsed);
         }
 
         let mut batch = TerrainBatch {
@@ -2494,13 +2525,16 @@ mod transport_tests {
     fn terrain_turns_follow_sent_bytes_and_skip_empty_rounds() {
         let mut budget = EgressBudget::new(90. * 1024.);
         let mut peer = StateSync {
-            terrain_credit: 1024.,
+            bulk: BulkBudget {
+                credit: 1024.,
+                ..default()
+            },
             ..Default::default()
         };
         let mut order = [0, 1, 2, 3];
         assert!(peer.admit_terrain(&mut budget));
         budget.charge_terrain(1, &mut peer, 4096);
-        assert_eq!(peer.terrain_credit, -3072.);
+        assert_eq!(peer.bulk.credit, -3072.);
         assert!(!peer.admit_terrain(&mut budget));
         assert!(budget.limited);
         budget.refill(budget.last + Duration::from_millis(50));
@@ -2520,14 +2554,39 @@ mod transport_tests {
         budget.streamed = true;
         budget.adjust([true, false, true].into_iter());
         let reduced = budget.bytes_per_sec;
-        assert!(reduced < DEFAULT_TCP_EGRESS_BPS);
+        assert_eq!(reduced, DEFAULT_TCP_EGRESS_BPS * 0.75);
         budget.adjust([false, false].into_iter());
         assert_eq!(budget.bytes_per_sec, reduced);
-        for _ in 0..10 {
-            budget.limited = true;
-            budget.adjust([false, false].into_iter());
-        }
+        budget.limited = true;
+        budget.adjust([false, false].into_iter());
         assert_eq!(budget.bytes_per_sec, budget.ceiling);
+        let mut budget = EgressBudget::new(MAX_TCP_EGRESS_BPS);
+        budget.limited = true;
+        budget.adjust([false].into_iter());
+        assert_eq!(budget.bytes_per_sec, DEFAULT_TCP_EGRESS_BPS * 1.5);
+    }
+
+    #[test]
+    fn bulk_budget_requires_fresh_feedback_and_tracks_rate() {
+        let mut bulk = BulkBudget::default();
+        let mut budget = EgressBudget::new(MAX_TCP_EGRESS_BPS);
+        bulk.refill(10.);
+        assert_eq!(bulk.credit, INITIAL_BULK_BPS / HZ);
+        bulk.adjust(Some(false), budget.ceiling);
+        assert_eq!(bulk.rate, INITIAL_BULK_BPS);
+        bulk.charge(&mut budget, 5000);
+        assert!(!bulk.admit(&mut budget));
+        bulk.adjust(None, budget.ceiling);
+        bulk.adjust(Some(false), budget.ceiling);
+        assert_eq!(bulk.rate, INITIAL_BULK_BPS);
+        assert!(!bulk.admit(&mut budget));
+        bulk.adjust(Some(false), budget.ceiling);
+        bulk.refill(10.);
+        assert_eq!(bulk.credit, INITIAL_BULK_BPS * PROBE / HZ);
+        bulk.adjust(Some(true), budget.ceiling);
+        assert_eq!(bulk.rate, INITIAL_BULK_BPS * PROBE * 0.5);
+        bulk.refill(10.);
+        assert_eq!(bulk.credit, 4096.);
     }
 
     #[test]
