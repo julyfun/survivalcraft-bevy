@@ -11,11 +11,12 @@ use bevy::{
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
+use sc_client::options::{HorizonDistance, HorizonOptions};
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
 use sc_ui_hud::ui::panel_motion::Motion;
-use sc_world::horizon::{HorizonSettings, SeedDistance};
+use sc_world::horizon::HorizonQuality;
 
 pub use sc_client::options::{Controls, Options, ViewDistance};
 
@@ -60,22 +61,17 @@ extern "C" {
     fn load_performance() -> Option<bool>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGamePerformance)]
     fn save_performance(value: bool) -> bool;
-    #[wasm_bindgen(js_namespace = window, js_name = loadGameSeedGen)]
-    fn load_seed_gen() -> Option<String>;
-    #[wasm_bindgen(js_namespace = window, js_name = saveGameSeedGen)]
-    fn save_seed_gen(value: &str) -> bool;
-    #[wasm_bindgen(js_namespace = window, js_name = loadHighHorizon)]
-    fn load_high_horizon() -> bool;
-    #[wasm_bindgen(js_namespace = window, js_name = saveHighHorizon)]
-    fn save_high_horizon(high: bool) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameHorizon)]
+    fn load_horizon() -> Option<String>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameHorizon)]
+    fn save_horizon(value: &str) -> bool;
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub fn load_web() -> Options {
     Options {
         performance: load_performance().unwrap_or(Options::default().performance),
-        high_horizon: load_high_horizon(),
-        seed_gen: load_seed_gen()
+        horizon: load_horizon()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
         view_distance: load_view_distance()
@@ -163,9 +159,6 @@ struct SettingsScroll;
 struct GraphicsDialog;
 
 #[derive(Component)]
-struct SeedLabel;
-
-#[derive(Component)]
 struct SaveFailureLabel;
 
 #[derive(Resource, Default)]
@@ -180,9 +173,7 @@ enum SaveTarget {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Performance = 256,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    SeedGen = 512,
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    Horizon = 1024,
+    Horizon = 512,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Controls = 8,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -208,11 +199,9 @@ impl SaveFailures {
 #[derive(Component, Clone, Copy)]
 pub enum Toggle {
     Section(Category),
-    SeedGen,
-    SeedList(HorizonField),
-    ChooseSeed(HorizonSettings<SeedDistance>),
-    HorizonDetail,
-    ChooseDetail(bool),
+    SeedFill,
+    HorizonList(HorizonField),
+    ChooseHorizon(HorizonOptions),
     Controls,
     Performance,
     Vsync,
@@ -269,16 +258,17 @@ impl Label {
             Self::Button(Toggle::Controls) => "ui-setting-controls",
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
-            Self::Button(Toggle::SeedGen) => "ui-setting-seed-gen",
-            Self::Button(Toggle::HorizonDetail) => "ui-setting-horizon-detail",
-            Self::Button(Toggle::SeedList(HorizonField::Distance)) => "ui-setting-seed-distance",
-            Self::Button(Toggle::SeedList(HorizonField::Quality)) => "ui-setting-seed-quality",
+            Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
+            Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
+                "ui-setting-horizon-distance"
+            }
+            Self::Button(Toggle::HorizonList(HorizonField::Quality)) => {
+                "ui-setting-horizon-quality"
+            }
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
-            Self::Button(
-                Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_) | Toggle::ChooseDetail(_),
-            ) => {
+            Self::Button(Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_)) => {
                 unreachable!()
             }
         }
@@ -287,13 +277,10 @@ impl Label {
 
 fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
     let label = Label::Button(option);
-    let name = option_rows::row(parent, label.name(), Color::WHITE, |p| {
+    option_rows::row(parent, label.name(), Color::WHITE, |p| {
         p.spawn((option_rows::button(), option, TabIndex(0)))
             .with_child((option_rows::value(), label));
     });
-    if matches!(option, Toggle::SeedList(_)) {
-        parent.commands().entity(name).insert(SeedLabel);
-    }
 }
 
 fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
@@ -416,10 +403,9 @@ fn setup(
                                         Setting::Distance,
                                         options.view_distance.index() as f32,
                                     );
-                                    setting_button(p, Toggle::SeedGen);
-                                    setting_button(p, Toggle::SeedList(HorizonField::Distance));
-                                    setting_button(p, Toggle::SeedList(HorizonField::Quality));
-                                    setting_button(p, Toggle::HorizonDetail);
+                                    setting_button(p, Toggle::HorizonList(HorizonField::Distance));
+                                    setting_button(p, Toggle::HorizonList(HorizonField::Quality));
+                                    setting_button(p, Toggle::SeedFill);
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -477,22 +463,17 @@ fn toggle(
     failures: &mut SaveFailures,
 ) {
     match option {
-        Toggle::SeedGen | Toggle::ChooseSeed(_) => {
-            if let Toggle::ChooseSeed(settings) = option {
-                options.seed_gen = settings;
+        Toggle::SeedFill | Toggle::ChooseHorizon(_) => {
+            if let Toggle::ChooseHorizon(settings) = option {
+                options.horizon = settings;
             } else {
-                options.seed_gen.enabled = !options.seed_gen.enabled;
+                options.horizon.seed_fill = !options.horizon.seed_fill;
             }
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(
-                SaveTarget::SeedGen,
-                serde_json::to_string(&options.seed_gen).is_ok_and(|json| save_seed_gen(&json)),
+                SaveTarget::Horizon,
+                serde_json::to_string(&options.horizon).is_ok_and(|json| save_horizon(&json)),
             );
-        }
-        Toggle::ChooseDetail(high) => {
-            options.high_horizon = high;
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            failures.record(SaveTarget::Horizon, save_high_horizon(high));
         }
         Toggle::Performance => {
             options.performance = !options.performance;
@@ -522,11 +503,7 @@ fn toggle(
             game.sound = !game.sound;
             return;
         }
-        Toggle::Fullscreen
-        | Toggle::Back
-        | Toggle::Section(_)
-        | Toggle::SeedList(_)
-        | Toggle::HorizonDetail => return,
+        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) | Toggle::HorizonList(_) => return,
     }
     failures.record(SaveTarget::Options, options.save().is_ok());
 }
@@ -555,7 +532,7 @@ fn activate(
         return;
     };
     let sound = game.sound;
-    let choice = matches!(option, Toggle::ChooseSeed(_) | Toggle::ChooseDetail(_));
+    let choice = matches!(option, Toggle::ChooseHorizon(_));
     if let Ok(mut dialog) = dialogs.single_mut() {
         if !dialog.open || !(choice || matches!(option, Toggle::Back)) {
             return;
@@ -568,30 +545,25 @@ fn activate(
         return;
     }
     match option {
-        Toggle::SeedList(_) | Toggle::HorizonDetail => {
-            let title = if let Toggle::SeedList(field) = option {
-                field.title()
-            } else {
-                "ui-select-horizon-detail"
-            };
-            let dialog = option_rows::selection_dialog(&mut commands, title, |p| {
-                let row = |p: &mut ChildSpawnerCommands, name: String, action: Toggle| {
+        Toggle::HorizonList(field) => {
+            let mut selected = options.horizon;
+            let dialog = option_rows::selection_dialog(&mut commands, field.title(), |p| {
+                let mut row = |name: String, settings| {
+                    let action = Toggle::ChooseHorizon(settings);
                     option_rows::selection_row(p, &locale, &name, String::new(), action, false);
                 };
-                if let Toggle::SeedList(field) = option {
-                    option_rows::description(
-                        p,
-                        &locale,
-                        locale.text("ui-setting-seed-description"),
-                    );
-                    for (name, settings) in
-                        field.choices(&locale, options.seed_gen, SeedDistance::ALL, |d| d as i32)
-                    {
-                        row(p, name, Toggle::ChooseSeed(settings));
+                match field {
+                    HorizonField::Distance => {
+                        for distance in HorizonDistance::ALL {
+                            selected.distance = distance;
+                            row(option_rows::distance_label(&locale, distance as i32), selected);
+                        }
                     }
-                } else {
-                    for high in [false, true] {
-                        row(p, locale.text(detail_key(high)), Toggle::ChooseDetail(high));
+                    HorizonField::Quality => {
+                        for quality in HorizonQuality::ALL {
+                            selected.quality = quality;
+                            row(locale.text(option_rows::quality_key(quality)), selected);
+                        }
                     }
                 }
             });
@@ -805,8 +777,7 @@ fn draw(
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section)>,
-    mut tabs: Query<(Entity, &Toggle, &mut ButtonStyle, Has<InteractionDisabled>)>,
-    mut seed_labels: Query<&mut TextColor, With<SeedLabel>>,
+    mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -853,21 +824,7 @@ fn draw(
                 Display::None
             });
     }
-    for mut label in &mut seed_labels {
-        label.set_if_neq(TextColor(if options.seed_gen.enabled {
-            Color::WHITE
-        } else {
-            frontend::DISABLED_TEXT
-        }));
-    }
-    for (entity, option, mut style, disabled) in &mut tabs {
-        if matches!(option, Toggle::SeedList(_)) && disabled == options.seed_gen.enabled {
-            if disabled {
-                commands.entity(entity).remove::<InteractionDisabled>();
-            } else {
-                commands.entity(entity).insert(InteractionDisabled);
-            }
-        }
+    for (option, mut style) in &mut tabs {
         if let Toggle::Section(section) = option {
             style.set_if_neq(if *section == *category {
                 ButtonStyle::Warm
@@ -915,14 +872,17 @@ fn draw(
                 },
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
-                Toggle::SeedGen => state_key(options.seed_gen.enabled),
-                Toggle::HorizonDetail => detail_key(options.high_horizon),
-                Toggle::SeedList(HorizonField::Distance) => {
-                    args.set("meters", options.seed_gen.distance as i32);
-                    "ui-setting-distance-value"
+                Toggle::SeedFill => state_key(options.horizon.seed_fill),
+                Toggle::HorizonList(HorizonField::Distance) => {
+                    if options.horizon.distance == HorizonDistance::Off {
+                        state_key(false)
+                    } else {
+                        args.set("meters", options.horizon.distance as i32);
+                        "ui-setting-distance-value"
+                    }
                 }
-                Toggle::SeedList(HorizonField::Quality) => {
-                    option_rows::quality_key(options.seed_gen.quality)
+                Toggle::HorizonList(HorizonField::Quality) => {
+                    option_rows::quality_key(options.horizon.quality)
                 }
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),
@@ -933,22 +893,11 @@ fn draw(
                         "ui-setting-fullscreen-enter"
                     }
                 }
-                Toggle::Back
-                | Toggle::Section(_)
-                | Toggle::ChooseSeed(_)
-                | Toggle::ChooseDetail(_) => continue,
+                Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_) => continue,
             },
         };
         let value = locale.format(key, Some(&args));
         sc_i18n::native_fonts::set_text(&mut text, &value);
-    }
-}
-
-fn detail_key(high: bool) -> &'static str {
-    if high {
-        "ui-horizon-high"
-    } else {
-        "ui-horizon-low"
     }
 }
 

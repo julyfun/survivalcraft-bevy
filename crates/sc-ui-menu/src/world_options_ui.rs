@@ -46,8 +46,10 @@ impl Selector {
             }
             Self::Terrain => page == Page::WorldOptions && browser.can_edit_terrain(),
             Self::Surface => Self::Terrain.enabled(page, browser) && browser.form.terrain >= 2,
-            Self::LiveTerrain(_) => page == Page::WorldOptions && browser.form.live_terrain.enabled,
-            Self::Balance => page == Page::WorldOptions,
+            Self::LiveTerrain(HorizonField::Quality) => {
+                page == Page::WorldOptions && browser.form.live_terrain.enabled
+            }
+            Self::LiveTerrain(HorizonField::Distance) | Self::Balance => page == Page::WorldOptions,
             Self::JoinAccess => page == Page::WorldOptions && !browser.is_web_local_world(),
         }
     }
@@ -79,7 +81,8 @@ pub(super) fn selection_dialog(
         Selector::Mode => "ui-world-select-mode",
         Selector::Terrain => "ui-pause-stat-terrain",
         Selector::Surface => "ui-option-surface",
-        Selector::LiveTerrain(field) => field.title(),
+        Selector::LiveTerrain(HorizonField::Distance) => "ui-select-live-distance",
+        Selector::LiveTerrain(HorizonField::Quality) => "ui-select-live-quality",
         Selector::Balance => "ui-world-select-balance",
         Selector::JoinAccess => "ui-world-select-join-access",
     };
@@ -126,12 +129,31 @@ pub(super) fn selection_dialog(
                 }
             }
             Selector::LiveTerrain(field) => {
-                for (label, settings) in
-                    field.choices(locale, browser.form.live_terrain, LiveDistance::ALL, |d| {
-                        d as i32
-                    })
-                {
-                    row(label, String::new(), Action::ChooseLiveTerrain(settings));
+                let mut selected = browser.form.live_terrain;
+                match field {
+                    HorizonField::Distance => {
+                        let mut distance_row = |meters, settings| {
+                            let label = option_rows::distance_label(locale, meters);
+                            row(label, String::new(), Action::ChooseLiveTerrain(settings));
+                        };
+                        selected.enabled = false;
+                        distance_row(0, selected);
+                        selected.enabled = true;
+                        for distance in LiveDistance::ALL {
+                            selected.distance = distance;
+                            distance_row(distance as i32, selected);
+                        }
+                    }
+                    HorizonField::Quality => {
+                        for quality in sc_world::horizon::HorizonQuality::ALL {
+                            selected.quality = quality;
+                            row(
+                                locale.text(option_rows::quality_key(quality)),
+                                option_rows::distance_label(locale, quality.live_grid().1),
+                                Action::ChooseLiveTerrain(selected),
+                            );
+                        }
+                    }
                 }
             }
             Selector::Balance => {
@@ -487,19 +509,20 @@ pub(super) fn draw(
             }
         }
         let live = form.live_terrain;
-        button(
-            p,
-            "ui-option-live-terrain",
-            state_key(live.enabled),
-            Action::ToggleLiveTerrain,
-        );
         button_row(
             p,
             browser,
             "ui-option-live-distance",
             Action::OpenList(Selector::LiveTerrain(HorizonField::Distance)),
             frontend::button_text(
-                &option_rows::distance_label(locale, live.distance as i32),
+                &option_rows::distance_label(
+                    locale,
+                    if live.enabled {
+                        live.distance as i32
+                    } else {
+                        0
+                    },
+                ),
                 option_rows::VALUE_SIZE,
             ),
         );

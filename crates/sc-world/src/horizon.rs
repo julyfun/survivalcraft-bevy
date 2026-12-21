@@ -70,16 +70,18 @@ impl Sample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VertexQuality {
+pub enum HorizonQuality {
     Low,
     Medium,
     High,
     Ultra,
 }
 
-impl VertexQuality {
-    /// Half-width in cells and finest grid spacing in meters.
-    pub fn grid(self) -> (i32, i32) {
+impl HorizonQuality {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+
+    /// Subscription half-width and finest sampling interval in meters.
+    pub fn live_grid(self) -> (i32, i32) {
         match self {
             Self::Low => (12, 8),
             Self::Medium => (20, 4),
@@ -87,18 +89,6 @@ impl VertexQuality {
             Self::Ultra => (80, 1),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SeedDistance {
-    M2432 = 2432,
-    M4864 = 4864,
-    M9728 = 9728,
-    M19456 = 19456,
-}
-
-impl SeedDistance {
-    pub const ALL: [Self; 4] = [Self::M2432, Self::M4864, Self::M9728, Self::M19456];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,24 +105,24 @@ impl LiveDistance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HorizonSettings<D> {
+pub struct LiveSettings {
     pub enabled: bool,
-    pub distance: D,
-    pub quality: VertexQuality,
+    pub distance: LiveDistance,
+    pub quality: HorizonQuality,
 }
 
-const MOBILE_OR_WEB: bool = cfg!(any(
+pub const MOBILE_OR_WEB: bool = cfg!(any(
     target_os = "android",
     target_os = "ios",
     target_arch = "wasm32"
 ));
 
-impl<D> HorizonSettings<D> {
-    fn initial(compact: D, desktop: D) -> Self {
+impl Default for LiveSettings {
+    fn default() -> Self {
         let (distance, quality) = if MOBILE_OR_WEB {
-            (compact, VertexQuality::Low)
+            (LiveDistance::M1024, HorizonQuality::Low)
         } else {
-            (desktop, VertexQuality::Medium)
+            (LiveDistance::M2048, HorizonQuality::Medium)
         };
         Self {
             enabled: true,
@@ -142,21 +132,9 @@ impl<D> HorizonSettings<D> {
     }
 }
 
-impl Default for HorizonSettings<SeedDistance> {
-    fn default() -> Self {
-        Self::initial(SeedDistance::M4864, SeedDistance::M19456)
-    }
-}
-
-impl Default for HorizonSettings<LiveDistance> {
-    fn default() -> Self {
-        Self::initial(LiveDistance::M1024, LiveDistance::M2048)
-    }
-}
-
-impl HorizonSettings<LiveDistance> {
+impl LiveSettings {
     pub fn steps(self) -> impl Iterator<Item = u16> {
-        let (half, first) = self.quality.grid();
+        let (half, first) = self.quality.live_grid();
         std::iter::successors(self.enabled.then_some(first as u16), move |&step| {
             ((half - 1) * i32::from(step) < self.distance as i32).then_some(step * 2)
         })
@@ -164,12 +142,22 @@ impl HorizonSettings<LiveDistance> {
 
     // Include the snapped ring for every eye position in this player chunk.
     fn bounds(self, center: IVec2, step: u16) -> (IVec2, IVec2) {
-        let margin = IVec2::splat((self.quality.grid().0 + 1) * i32::from(step));
+        let margin = IVec2::splat((self.quality.live_grid().0 + 1) * i32::from(step));
         let start = center * 16;
         (
             TileKey::at(start - margin, step).tile_xz,
             TileKey::at(start + IVec2::splat(15) + margin, step).tile_xz,
         )
+    }
+
+    /// Finest subscribed layer covering the inclusive footprint and its interpolation taps.
+    pub fn covering_step(self, center: IVec2, min: IVec2, max: IVec2) -> Option<u16> {
+        self.steps().find(|&step| {
+            let (lo, hi) = self.bounds(center, step);
+            let upper = max + IVec2::splat(i32::from(step) - 1);
+            TileKey::at(min, step).tile_xz.cmpge(lo).all()
+                && TileKey::at(upper, step).tile_xz.cmple(hi).all()
+        })
     }
 
     pub fn contains(self, center: IVec2, key: TileKey) -> bool {

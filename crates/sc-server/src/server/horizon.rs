@@ -1,12 +1,11 @@
 use super::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPoolBuilder, futures::check_ready};
 use sc_world::{
-    horizon::{HorizonSettings, LiveDistance, Sample, Samples, Tile, TileKey, sample},
+    horizon::{LiveSettings as Settings, Sample, Samples, Tile, TileKey, sample},
     regions::SourceWorld,
     terrain::{Chunk, Terrain},
 };
 
-type Settings = HorizonSettings<LiveDistance>;
 pub(super) const FRAME: usize = Tile::BYTES + 4;
 const MAX_TILES: usize = 16_384;
 const MAX_JOBS: usize = 4;
@@ -312,7 +311,7 @@ impl Runtime {
 mod tests {
     use super::*;
     use sc_world::{
-        horizon::VertexQuality,
+        horizon::{HorizonQuality, LiveDistance},
         region_store::{self, Store},
     };
 
@@ -380,7 +379,7 @@ mod tests {
 
         let settings = Settings {
             enabled: true,
-            quality: VertexQuality::Low,
+            quality: HorizonQuality::Low,
             distance: LiveDistance::M4096,
         };
         assert_eq!(

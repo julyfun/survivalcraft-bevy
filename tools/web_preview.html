@@ -735,20 +735,19 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
-    window.loadHighHorizon = () => {
-        try { return localStorage.getItem("survivalcraft-high-horizon") === "true"; }
-        catch { return false; }
+    window.loadGameHorizon = () => {
+        try {
+            const saved = localStorage.getItem("survivalcraft-horizon");
+            if (saved !== null) return saved;
+            const seed = JSON.parse(localStorage.getItem("survivalcraft-seed-gen"));
+            if (!seed) return undefined;
+            if (localStorage.getItem("survivalcraft-high-horizon") === "true" && seed.quality !== "Ultra")
+                seed.quality = "High";
+            return JSON.stringify(seed);
+        } catch { return undefined; }
     };
-    window.saveHighHorizon = value => {
-        try { localStorage.setItem("survivalcraft-high-horizon", String(value)); return true; }
-        catch { return false; }
-    };
-    window.loadGameSeedGen = () => {
-        try { return localStorage.getItem("survivalcraft-seed-gen") ?? undefined; }
-        catch { return undefined; }
-    };
-    window.saveGameSeedGen = (value) => {
-        try { localStorage.setItem("survivalcraft-seed-gen", value); return true; }
+    window.saveGameHorizon = (value) => {
+        try { localStorage.setItem("survivalcraft-horizon", value); return true; }
         catch { return false; }
     };
     window.loadGameViewDistance = () => {

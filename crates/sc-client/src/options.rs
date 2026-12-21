@@ -1,7 +1,7 @@
 //! Client preferences data and persistence (UI lives in `sc-ui-menu::client_options`).
 use crate::keybindings::Keybindings;
 use bevy::prelude::*;
-use sc_world::horizon::{HorizonSettings, SeedDistance};
+use sc_world::horizon::{HorizonQuality, MOBILE_OR_WEB};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -53,12 +53,65 @@ impl ViewDistance {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HorizonDistance {
+    Off = 0,
+    M512 = 512,
+    M1024 = 1024,
+    #[serde(alias = "M2432")]
+    M2048 = 2048,
+    M4864 = 4864,
+    M9728 = 9728,
+    M19456 = 19456,
+}
+
+impl HorizonDistance {
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::M512,
+        Self::M1024,
+        Self::M2048,
+        Self::M4864,
+        Self::M9728,
+        Self::M19456,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HorizonOptions {
+    pub distance: HorizonDistance,
+    pub quality: HorizonQuality,
+    #[serde(alias = "enabled")]
+    pub seed_fill: bool,
+}
+
+impl Default for HorizonOptions {
+    fn default() -> Self {
+        let (distance, quality) = if MOBILE_OR_WEB {
+            (HorizonDistance::M4864, HorizonQuality::Low)
+        } else {
+            (HorizonDistance::M19456, HorizonQuality::Medium)
+        };
+        Self {
+            distance,
+            quality,
+            seed_fill: true,
+        }
+    }
+}
+
+impl HorizonOptions {
+    pub fn detailed(self) -> bool {
+        matches!(self.quality, HorizonQuality::High | HorizonQuality::Ultra)
+    }
+}
+
 #[derive(Resource, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub performance: bool,
-    pub seed_gen: HorizonSettings<SeedDistance>,
-    pub high_horizon: bool,
+    #[serde(alias = "seed_gen")]
+    pub horizon: HorizonOptions,
     pub vsync: bool,
     pub dark_area_brightness: f32,
     pub move_sensitivity: f32,
@@ -80,8 +133,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             performance: true,
-            seed_gen: HorizonSettings::default(),
-            high_horizon: false,
+            horizon: HorizonOptions::default(),
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             move_sensitivity: crate::sensitivity::DEFAULT,
@@ -120,8 +172,15 @@ impl Options {
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut options = if path.exists() {
-            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let upgrade = saved["high_horizon"] == true && saved.get("horizon").is_none();
+            let mut options: Self = serde_json::from_value(saved).map_err(|e| e.to_string())?;
+            if upgrade && !options.horizon.detailed() {
+                options.horizon.quality = HorizonQuality::High;
+            }
+            options
         } else {
             Self::default()
         };
@@ -216,22 +275,38 @@ mod tests {
     use super::Options;
 
     #[test]
-    fn disabled_seed_gen_preserves_preferences() {
-        use sc_world::horizon::{SeedDistance, VertexQuality};
+    fn horizon_defaults_and_preferences_round_trip() {
+        use super::{HorizonDistance, HorizonOptions, HorizonQuality, MOBILE_OR_WEB};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("options.json");
         let mut options = Options::load(&path).unwrap();
-        assert!(options.seed_gen.enabled);
-        assert!(!options.high_horizon);
-        assert!(!serde_json::from_str::<Options>("{}").unwrap().high_horizon);
-        options.high_horizon = true;
-        options.seed_gen.enabled = false;
-        options.seed_gen.distance = SeedDistance::M9728;
-        options.seed_gen.quality = VertexQuality::High;
-        options.save().unwrap();
-        let saved = Options::load(&path).unwrap();
-        assert_eq!(saved.seed_gen, options.seed_gen);
-        assert!(saved.high_horizon);
+        let h = options.horizon;
+        assert_eq!(serde_json::from_str::<Options>("{}").unwrap().horizon, h);
+        assert!(h.seed_fill && !h.detailed());
+        assert_eq!(h.distance as i32, if MOBILE_OR_WEB { 4864 } else { 19456 });
+        assert_eq!(
+            h.quality,
+            if MOBILE_OR_WEB {
+                HorizonQuality::Low
+            } else {
+                HorizonQuality::Medium
+            }
+        );
+        std::fs::write(&path, br#"{"seed_gen":{"enabled":false,"quality":"Medium","distance":"M2432"},"high_horizon":true}"#).unwrap();
+        let migrated = Options::load(&path).unwrap().horizon;
+        assert_eq!(migrated.distance, HorizonDistance::M2048);
+        assert!(!migrated.seed_fill && migrated.detailed());
+        for distance in HorizonDistance::ALL {
+            for quality in HorizonQuality::ALL {
+                options.horizon = HorizonOptions {
+                    distance,
+                    quality,
+                    seed_fill: false,
+                };
+                options.save().unwrap();
+                assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);
+            }
+        }
     }
 
     #[test]

@@ -9,13 +9,14 @@ use bevy::{
     shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use sc_client::{Player, Session, client::Client, options::Options};
+use sc_client::{
+    Player, Session,
+    client::Client,
+    options::{HorizonOptions, Options},
+};
 use sc_core::noise::Geography;
 use sc_world::{
-    horizon::{
-        HorizonSettings, LiveDistance, Sample, SeedDistance, Tile, TileKey, VertexQuality,
-        sample_with_footprint,
-    },
+    horizon::{HorizonQuality, LiveSettings, Sample, Tile, TileKey, sample_with_footprint},
     terrain::Terrain,
 };
 
@@ -34,65 +35,60 @@ type Revisions = HashMap<TileKey, Option<u64>>;
 
 #[derive(Clone, Copy)]
 struct Sources {
-    high: bool,
-    seed: HorizonSettings<SeedDistance>,
-    live: HorizonSettings<LiveDistance>,
+    options: HorizonOptions,
+    live: LiveSettings,
+    subscription: IVec2,
 }
 
 impl Sources {
     fn distance(self) -> i32 {
-        (self.seed.enabled as i32 * self.seed.distance as i32)
-            .max(self.live.enabled as i32 * self.live.distance as i32)
+        let limit = self.options.distance as i32;
+        if self.options.seed_fill {
+            limit
+        } else if self.live.enabled {
+            limit.min(self.live.distance as i32)
+        } else {
+            0
+        }
     }
 
     fn rings(self, eye: Vec2, near: i32) -> Vec<Ring> {
         let target = self.distance();
-        let Some((half, base)) = [
-            self.seed.enabled.then_some(self.seed.quality.grid()),
-            self.live.enabled.then_some(self.live.quality.grid()),
-        ]
-        .into_iter()
-        .flatten()
-        .max() else {
+        if target == 0 {
             return Vec::new();
+        }
+        let (half, mut step) = match self.options.quality {
+            HorizonQuality::Low => (12, 8),
+            HorizonQuality::Medium | HorizonQuality::High => (20, 4),
+            HorizonQuality::Ultra => (40, 2),
         };
-        let mut step = base;
         while half * step < near {
             step *= 2;
         }
         let mut hole = Hole::None;
         let mut plan = Vec::new();
         loop {
-            // Match the native ring that spans this footprint, even on a denser mesh.
-            let layer = |enabled, quality: VertexQuality, distance| {
-                (enabled && (half - 1) * step / 2 < distance).then_some(Layer {
-                    step: quality.grid().1 * (step / base),
-                    radius: if distance == target {
-                        half * step
-                    } else {
-                        distance
-                    },
-                })
-            };
-            // Cap near grids at the existing Ultra budget. Live keeps its subscribed spacing.
-            let dense = self.high && half < VertexQuality::Ultra.grid().0 && plan.len() < 2;
-            let factor = if dense { 2 } else { 1 };
-            let mut grid = Grid {
-                seed: layer(
-                    self.seed.enabled,
-                    self.seed.quality,
-                    self.seed.distance as i32,
-                ),
-                live: layer(
-                    self.live.enabled,
-                    self.live.quality,
-                    self.live.distance as i32,
-                ),
-            };
-            if let Some(seed) = &mut grid.seed {
-                seed.step /= factor;
-            }
             let center = (eye / (2 * step) as f32).round().as_ivec2() * (2 * step);
+            let dense = self.options.detailed() && plan.len() < 2;
+            let factor = if dense { 2 } else { 1 };
+            // Allow for the snapped center at the fog limit, without requiring
+            // the server to cover the unused corners of an oversized outer ring.
+            let live = self.live.distance as i32;
+            let radius = (half * step).min(if target <= live { target + step } else { live });
+            let grid = Grid {
+                seed_step: self.options.seed_fill.then_some(step / factor),
+                live: if self.live.enabled && (half - 1) * step / 2 < live {
+                    let extent = IVec2::splat(radius);
+                    self.live
+                        .covering_step(self.subscription, center - extent, center + extent)
+                        .map(|s| Layer {
+                            step: i32::from(s),
+                            radius,
+                        })
+                } else {
+                    None
+                },
+            };
             plan.push(Ring {
                 center,
                 half: half * factor,
@@ -118,7 +114,7 @@ struct Layer {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Grid {
-    seed: Option<Layer>,
+    seed_step: Option<i32>,
     live: Option<Layer>,
 }
 
@@ -221,11 +217,10 @@ struct Surface<'a> {
     geo: &'a Geography,
     flat: bool,
     high: bool,
-    seeds: HashMap<(IVec2, i32), Vertex>,
 }
 
 impl Surface<'_> {
-    fn at(&mut self, ring: Ring, p: IVec2, revisions: &mut Revisions) -> Option<Vertex> {
+    fn at(&self, ring: Ring, p: IVec2, revisions: &mut Revisions) -> Option<Vertex> {
         let (center, grid) = ring.grid_at(p)?;
         let distance = (p - center).abs().max_element();
         if let Some(layer) = grid.live.filter(|l| distance <= l.radius)
@@ -240,23 +235,9 @@ impl Surface<'_> {
         {
             return Some(value);
         }
-        let layer = grid.seed.filter(|l| distance <= l.radius)?;
-        let generate = |q| {
-            let seed =
-                sample_with_footprint(self.geo, self.flat, q, self.high.then_some(layer.step));
-            self.palette.vertex(q, seed)
-        };
-        if layer.step <= ring.step {
-            return Some(generate(p));
-        }
-        interpolate(p, layer.step, |q| {
-            Some(
-                *self
-                    .seeds
-                    .entry((q, layer.step))
-                    .or_insert_with(|| generate(q)),
-            )
-        })
+        let step = grid.seed_step?;
+        let seed = sample_with_footprint(self.geo, self.flat, p, self.high.then_some(step));
+        Some(self.palette.vertex(p, seed))
     }
 }
 
@@ -285,7 +266,7 @@ impl Ring {
         local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
     }
 
-    fn mesh(self, surface: &mut Surface) -> (Coverage, Option<Mesh>) {
+    fn mesh(self, surface: &Surface) -> (Coverage, Option<Mesh>) {
         let half = self.half;
         let side = (2 * half + 1) as usize;
         let mut vertices = Vec::with_capacity(side * side);
@@ -638,15 +619,14 @@ impl Horizon {
             season: self.season,
         };
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-            let mut surface = Surface {
+            let surface = Surface {
                 palette,
                 tiles: &tiles,
                 geo: &geo,
                 flat,
                 high,
-                seeds: HashMap::new(),
             };
-            batch.extend(missing.into_iter().map(|ring| ring.mesh(&mut surface)));
+            batch.extend(missing.into_iter().map(|ring| ring.mesh(&surface)));
             batch
         }));
     }
@@ -676,27 +656,27 @@ pub fn update(
     mut air: ResMut<air_fog_view::Presentation>,
     mut camera: Single<(&Transform, &mut Projection), With<Player>>,
 ) {
-    let mut sources = Sources {
-        high: options.high_horizon,
-        seed: options.seed_gen,
-        live: game.rules.live_terrain,
-    };
-    sources.seed.enabled &= client.seed_terrain_available;
     let eye = camera.0.translation.xz();
-    let requested = sources.distance();
     let horizon = &mut scene.horizon;
-    air.horizon_distance = if requested == 0 || client.avatar.is_none() || atlas.averages.is_empty()
+    let mut settings = options.horizon;
+    settings.seed_fill &= client.seed_terrain_available;
+    air.horizon_distance = if let Some(subscription) = client.terrain_center()
+        && !atlas.averages.is_empty()
+        && settings.distance as i32 != 0
+        && (settings.seed_fill || game.rules.live_terrain.enabled)
     {
-        horizon.clear(&mut commands);
-        0.
-    } else {
+        let sources = Sources {
+            options: settings,
+            live: game.rules.live_terrain,
+            subscription,
+        };
         if horizon.visible.iter().any(|(c, _)| {
-            (!sources.seed.enabled && c.ring.grid.seed.is_some())
+            (!settings.seed_fill && c.ring.grid.seed_step.is_some())
                 || (!sources.live.enabled && c.ring.grid.live.is_some())
         }) {
             horizon.clear(&mut commands);
         }
-        horizon.update_inputs(world.season(), atlas.is_changed(), sources.high);
+        horizon.update_inputs(world.season(), atlas.is_changed(), settings.detailed());
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
         horizon.refresh(
             &mut commands,
@@ -706,7 +686,10 @@ pub fn update(
             &atlas,
             sources.rings(eye, options.mesh_radius(&client) * 16),
         );
-        horizon.ready_distance(eye, requested)
+        horizon.ready_distance(eye, sources.distance())
+    } else {
+        horizon.clear(&mut commands);
+        0.
     };
     let far = far(air.horizon_distance);
     if let Projection::Perspective(p) = camera.1.bypass_change_detection()
@@ -720,36 +703,34 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_world::horizon::VertexQuality::*;
+    use sc_client::options::HorizonDistance;
+    use sc_world::horizon::{HorizonQuality::*, LiveDistance};
 
     #[test]
     fn seed_rings_cover_each_preset_with_u16_indices() {
         let geo = Geography::new(1, default());
         let eye = Vec2::new(-1031.5, 511.9);
-        for (quality, vertices) in [(Low, 625), (Medium, 1681), (High, 6561), (Ultra, 25921)] {
-            for (i, distance) in SeedDistance::ALL.into_iter().enumerate() {
-                let settings = HorizonSettings {
-                    enabled: true,
-                    quality,
-                    distance,
-                };
-                let plan = Sources {
-                    seed: settings,
-                    ..sources(true, false)
+        for (quality, vertices) in [(Low, 625), (Medium, 1681), (High, 1681), (Ultra, 6561)] {
+            for distance in HorizonDistance::ALL {
+                let mut s = sources(true, false);
+                s.options.quality = quality;
+                s.options.distance = distance;
+                let plan = s.rings(eye, 64);
+                if distance == HorizonDistance::Off {
+                    assert!(plan.is_empty());
+                    continue;
                 }
-                .rings(eye, 64);
-                assert_eq!(plan.len(), 6 + i);
                 let outer = plan.last().unwrap();
                 let target = distance as i32;
                 let radius = (outer.half - 1) * outer.step;
                 assert!(radius >= target && radius / 2 < target);
                 assert!(far(target as f32) > backdrop(target as f32));
                 for pair in plan.windows(2) {
-                    assert_eq!(pair[0].step * 2, pair[1].step);
+                    assert_eq!(pair[0].step * pair[0].edge_stride as i32, pair[1].step);
                     assert_eq!(pair[0].center % pair[1].step, IVec2::ZERO);
                     assert!(pair[1].hole == Hole::Finer(pair[0].center, pair[0].grid));
                 }
-                let mesh = outer.mesh(&mut surface(&geo, &Tiles::new())).1.unwrap();
+                let mesh = outer.mesh(&surface(&geo, &Tiles::new())).1.unwrap();
                 assert_eq!(mesh.count_vertices(), vertices);
                 let Some(Indices::U16(indices)) = mesh.indices() else {
                     panic!()
@@ -764,13 +745,13 @@ mod tests {
 
     fn sources(seed: bool, live: bool) -> Sources {
         Sources {
-            high: false,
-            seed: HorizonSettings {
-                enabled: seed,
+            subscription: IVec2::ZERO,
+            options: HorizonOptions {
+                seed_fill: seed,
                 quality: Medium,
-                distance: SeedDistance::M9728,
+                distance: HorizonDistance::M9728,
             },
-            live: HorizonSettings {
+            live: LiveSettings {
                 enabled: live,
                 quality: Low,
                 distance: LiveDistance::M2048,
@@ -793,7 +774,6 @@ mod tests {
             tiles,
             flat: true,
             high: false,
-            seeds: HashMap::new(),
         }
     }
 
@@ -817,10 +797,11 @@ mod tests {
         let mut sampler = surface(&geo, &tiles);
         let eye = Vec2::new(-917.5, 31.8);
         let mut s = sources(true, true);
+        s.subscription = (eye / 16.).floor().as_ivec2();
         let low = s.rings(eye, 64);
-        let mesh = low[0].mesh(&mut sampler).1.unwrap();
+        let mesh = low[0].mesh(&sampler).1.unwrap();
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-        s.high = true;
+        s.options.quality = High;
         sampler.high = true;
         sampler.flat = false;
         let high = s.rings(eye, 64);
@@ -837,7 +818,7 @@ mod tests {
             let mut deps = Revisions::new();
             assert_eq!(sampler.at(a, p, &mut deps), sampler.at(b, p, &mut deps));
         }
-        let mesh = high[1].mesh(&mut sampler).1.unwrap();
+        let mesh = high[1].mesh(&sampler).1.unwrap();
         assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
     }
 
@@ -864,7 +845,7 @@ mod tests {
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
         let mut s = sources(true, true);
-        s.high = true;
+        s.options.quality = High;
         let ring = s.rings(Vec2::ZERO, 0)[0];
         let mut sampler = surface(&geo, &tiles);
         sampler.high = true;
@@ -879,38 +860,66 @@ mod tests {
     }
 
     #[test]
+    fn distance_caps_live_and_seed_independently() {
+        let mut s = sources(false, true);
+        assert_eq!(s.distance(), 2048);
+        s.options.seed_fill = true;
+        assert_eq!(s.distance(), 9728);
+        for fill in [false, true] {
+            s.options.seed_fill = fill;
+            s.options.distance = HorizonDistance::M512;
+            assert_eq!(s.distance(), 512);
+            s.options.distance = HorizonDistance::Off;
+            assert!(s.rings(Vec2::ZERO, 64).is_empty());
+        }
+    }
+
+    #[test]
     fn mixed_grids_stay_on_subscribed_steps_and_share_edges() {
-        let eye = Vec2::new(-917.5, 31.8);
-        let center = (eye / 16.).floor().as_ivec2();
-        for seed in [Low, Medium, High, Ultra] {
-            for live in [Low, Medium, High, Ultra] {
-                for distance in LiveDistance::ALL {
-                    let mut s = sources(true, true);
-                    s.seed.quality = seed;
-                    s.live.quality = live;
-                    s.live.distance = distance;
-                    let mut prev = None;
-                    for ring in s.rings(eye, 64) {
-                        if let Some(layer) = ring.grid.live {
-                            let step = layer.step;
-                            assert_eq!(step % ring.step, 0);
-                            for sign in [-1, 1] {
-                                let corner =
-                                    ring.center + IVec2::splat(sign * ring.half * ring.step);
-                                let q = corner.div_euclid(IVec2::splat(step)) * step;
-                                let far = if sign > 0 {
-                                    q + (corner - q).signum() * step
-                                } else {
-                                    q
-                                };
-                                assert!(s.live.contains(center, TileKey::at(far, step as u16)));
+        for eye in [Vec2::ZERO, Vec2::new(-917.5, 31.8), Vec2::new(63.9, -32.1)] {
+            for quality in HorizonQuality::ALL {
+                let mut s = sources(true, false);
+                s.subscription = (eye / 16.).floor().as_ivec2();
+                s.options.quality = quality;
+                let seed = s.rings(eye, 64);
+                for precision in HorizonQuality::ALL {
+                    for distance in LiveDistance::ALL {
+                        s.live = LiveSettings {
+                            enabled: true,
+                            quality: precision,
+                            distance,
+                        };
+                        for fill in [false, true] {
+                            s.options.seed_fill = fill;
+                            let plan = s.rings(eye, 64);
+                            let mut prev = None;
+                            for (i, ring) in plan.iter().enumerate() {
+                                assert_eq!((ring.half, ring.step), (seed[i].half, seed[i].step));
+                                assert_eq!(ring.grid.seed_step.is_some(), fill);
+                                if !fill {
+                                    assert!(ring.grid.live.is_some());
+                                }
+                                if let Some(layer) = ring.grid.live {
+                                    let step = layer.step;
+                                    for sign in [-1, 1] {
+                                        let corner =
+                                            ring.center + IVec2::splat(sign * layer.radius);
+                                        interpolate(corner, step, |q| {
+                                            assert!(s.live.contains(
+                                                s.subscription,
+                                                TileKey::at(q, step as u16)
+                                            ));
+                                            Some(Vertex::default())
+                                        });
+                                    }
+                                }
+                                if let Some((p, grid)) = prev {
+                                    assert!(ring.grid_at(p) == grid);
+                                }
+                                let p = ring.center + IVec2::X * ring.half * ring.step;
+                                prev = Some((p, ring.grid_at(p)));
                             }
                         }
-                        if let Some((p, grid)) = prev {
-                            assert!(ring.grid_at(p) == grid);
-                        }
-                        let p = ring.center + IVec2::X * ring.half * ring.step;
-                        prev = Some((p, ring.grid_at(p)));
                     }
                 }
             }
@@ -926,8 +935,8 @@ mod tests {
         let mut tiles = Tiles::from([(left, tile(left, 1, 100))]);
         let plan = &sources(true, true).rings(Vec2::ZERO, 0)[..3];
         let build = |tiles: &Tiles| {
-            let mut sampler = surface(&geo, tiles);
-            plan.iter().map(|r| r.mesh(&mut sampler)).collect::<Batch>()
+            let sampler = surface(&geo, tiles);
+            plan.iter().map(|r| r.mesh(&sampler)).collect::<Batch>()
         };
         let remaining = |batch: &Batch, tiles: &Tiles| {
             let mut missing = plan.to_vec();
@@ -958,13 +967,13 @@ mod tests {
     fn pending_rings_follow_snapped_edges_and_source_settings() {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
-        let mut sampler = surface(&geo, &tiles);
+        let sampler = surface(&geo, &tiles);
         let s = sources(true, true);
         let plan = s.rings(Vec2::ZERO, 0);
         let mut moved = s.rings(Vec2::X * 5., 0);
         let mut seed = sources(true, false).rings(Vec2::ZERO, 0);
         for (i, ring) in plan[..3].iter().enumerate() {
-            let (coverage, _) = ring.mesh(&mut sampler);
+            let (coverage, _) = ring.mesh(&sampler);
             assert_eq!(coverage.claim(&mut moved, &tiles), i == 2);
             assert!(!coverage.claim(&mut seed, &tiles));
         }
@@ -1003,11 +1012,11 @@ mod tests {
         let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, d);
         assert_eq!(ready(&h, 9728), 0.);
         let build = |s: Sources, tiles: &Tiles, near| {
-            let mut sampler = surface(&geo, tiles);
+            let sampler = surface(&geo, tiles);
             s.rings(Vec2::ZERO, near)
                 .into_iter()
                 .map(|ring| {
-                    let (coverage, mesh) = ring.mesh(&mut sampler);
+                    let (coverage, mesh) = ring.mesh(&sampler);
                     (coverage, mesh.map(|_| Entity::PLACEHOLDER))
                 })
                 .collect()
@@ -1038,7 +1047,7 @@ mod tests {
         assert!(h.visible.iter().any(|(c, _)| c.overlaps(IVec2::ZERO)));
 
         let mut low = sources(true, false);
-        low.seed.quality = Low;
+        low.options.quality = Low;
         h.visible = build(low, &tiles, 32);
         assert_eq!(ready(&h, 9728), 9728.);
     }

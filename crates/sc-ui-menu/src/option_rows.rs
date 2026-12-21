@@ -17,7 +17,7 @@ use sc_ui_hud::ui::{
     self,
     frontend::{self, ButtonStyle},
 };
-use sc_world::horizon::{HorizonSettings, VertexQuality};
+use sc_world::horizon::HorizonQuality;
 
 pub const HEIGHT: f32 = 60.;
 pub const GAP: f32 = 6.;
@@ -38,47 +38,23 @@ impl HorizonField {
             Self::Quality => "ui-select-horizon-quality",
         }
     }
-
-    pub fn choices<D: Copy>(
-        self,
-        locale: &I18n,
-        current: HorizonSettings<D>,
-        distances: [D; 4],
-        meters: impl Fn(D) -> i32,
-    ) -> [(String, HorizonSettings<D>); 4] {
-        use VertexQuality::*;
-        match self {
-            Self::Distance => distances.map(|distance| {
-                (
-                    distance_label(locale, meters(distance)),
-                    HorizonSettings {
-                        distance,
-                        ..current
-                    },
-                )
-            }),
-            Self::Quality => [Low, Medium, High, Ultra].map(|quality| {
-                (
-                    locale.text(quality_key(quality)),
-                    HorizonSettings { quality, ..current },
-                )
-            }),
-        }
-    }
 }
 
 pub fn distance_label(locale: &I18n, meters: i32) -> String {
+    if meters == 0 {
+        return locale.text("ui-sound-off");
+    }
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("meters", meters);
     locale.format("ui-setting-distance-value", Some(&args))
 }
 
-pub fn quality_key(quality: VertexQuality) -> &'static str {
+pub fn quality_key(quality: HorizonQuality) -> &'static str {
     match quality {
-        VertexQuality::Low => "ui-horizon-low",
-        VertexQuality::Medium => "ui-horizon-medium",
-        VertexQuality::High => "ui-horizon-high",
-        VertexQuality::Ultra => "ui-horizon-ultra",
+        HorizonQuality::Low => "ui-horizon-low",
+        HorizonQuality::Medium => "ui-horizon-medium",
+        HorizonQuality::High => "ui-horizon-high",
+        HorizonQuality::Ultra => "ui-horizon-ultra",
     }
 }
 
@@ -96,7 +72,7 @@ pub fn selection_dialog(
     )
 }
 
-pub fn description(p: &mut ChildSpawnerCommands, locale: &I18n, value: String) {
+fn description(p: &mut ChildSpawnerCommands, locale: &I18n, value: String) {
     p.spawn((
         ui::label(&ui::widen_word_spaces(value, locale), LABEL_SIZE),
         TextColor(Color::srgb_u8(144, 144, 144)),
@@ -145,8 +121,7 @@ pub fn row(
     name: &'static str,
     color: Color,
     controls: impl FnOnce(&mut ChildSpawnerCommands),
-) -> Entity {
-    let mut label = Entity::PLACEHOLDER;
+) {
     parent
         .spawn(Node {
             display: Display::Grid,
@@ -161,14 +136,12 @@ pub fn row(
             ..default()
         })
         .with_children(|p| {
-            label = p
-                .spawn((
-                    ui::label("", LABEL_SIZE),
-                    Localized(name),
-                    TextColor(color),
-                    TextLayout::justify(Justify::Right),
-                ))
-                .id();
+            p.spawn((
+                ui::label("", LABEL_SIZE),
+                Localized(name),
+                TextColor(color),
+                TextLayout::justify(Justify::Right),
+            ));
             p.spawn(Node {
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(12.),
@@ -176,7 +149,6 @@ pub fn row(
             })
             .with_children(controls);
         });
-    label
 }
 
 pub fn button() -> impl Bundle {
