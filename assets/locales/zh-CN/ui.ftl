@@ -81,6 +81,7 @@ ui-setting-view-distance = 视距：
 ui-setting-horizon-distance = 远景距离：
 ui-setting-horizon-quality = 远景画质：
 ui-setting-seed-fill = SeedGen 补全：
+ui-setting-multi-layer = 多层远景 [调试]：
 ui-select-horizon-distance = 选择远景距离
 ui-select-horizon-quality = 选择远景画质
 ui-horizon-low = 低

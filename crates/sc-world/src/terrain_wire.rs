@@ -1,7 +1,7 @@
 //! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
 use super::*;
 use crate::{
-    horizon::{Cover, Sample, Samples, Tile, TileKey},
+    horizon::{Cover, MAX_LAYERS, Sample, Samples, Tile, TileKey, solid},
     lighting_wire::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::{Chunk, pack_climate, unpack_climate},
@@ -172,6 +172,18 @@ pub fn decode_light(mut src: &[u8]) -> Result<LightSections, String> {
     }
     Ok(l)
 }
+fn check_layer(bottom: u16, s: Sample, ceiling: &mut u16) -> io::Result<()> {
+    if bottom > s.height
+        || s.height.saturating_add(s.cover as u16) >= *ceiling
+        || s.block_value & 0x3c00 != 0
+        || !solid((s.block_value & 1023) as u16)
+    {
+        return Err(io::Error::other("Invalid horizon interval"));
+    }
+    *ceiling = bottom;
+    Ok(())
+}
+
 pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     let (tag, key, revision) = match m {
         ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
@@ -186,12 +198,22 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     match m {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
         ServerMessage::HorizonTile(t) => {
+            if !t.key.valid() {
+                return Err(io::Error::other("Invalid horizon tile"));
+            }
             out.extend(t.key.step.to_le_bytes());
-            out.reserve(size_of::<Samples>());
-            for s in &t.samples {
-                out.extend(s.height.to_le_bytes());
-                out.extend(s.block_value.to_le_bytes());
-                out.extend([s.climate, s.cover as u8]);
+            out.reserve(Tile::SINGLE_BYTES - 19);
+            for i in 0..256 {
+                out.extend(t.samples.header(i));
+                let mut ceiling = sc_core::WORLD_HEIGHT as u16;
+                for (bottom, s) in t.samples.layers(i) {
+                    check_layer(bottom, s, &mut ceiling)?;
+                    out.extend(s.height.to_le_bytes());
+                    out.extend(s.block_value.to_le_bytes());
+                    if bottom != 0 {
+                        out.extend(bottom.to_le_bytes());
+                    }
+                }
             }
         }
         ServerMessage::ChunkLight(l) => {
@@ -229,32 +251,44 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
             tile_xz: bevy::math::IVec2::from_array(key),
             step: word(&mut src).map_err(io::Error::other)?,
         };
-        if !key.valid() || src.len() != size_of::<Samples>() {
+        if !key.valid() {
             return Err(io::Error::other("Invalid horizon tile"));
         }
-        let mut samples = [Sample::default(); 256];
-        for (sample, &[lo, hi, a, b, c, d, climate, cover]) in
-            samples.iter_mut().zip(src.as_chunks::<8>().0)
-        {
-            let height = u16::from_le_bytes([lo, hi]);
-            let block_value = u32::from_le_bytes([a, b, c, d]);
-            let cover = match cover {
-                0 => Cover::None,
-                1 => Cover::Snow,
-                _ => return Err(io::Error::other("Invalid horizon cover")),
-            };
-            if !sc_core::is_valid_y(i32::from(height) + i32::from(cover == Cover::Snow))
-                || block_value & 0x3c00 != 0
-                || block_value & 1023 == 61
-            {
-                return Err(io::Error::other("Invalid horizon sample"));
+        let mut samples = Samples::default();
+        for i in 0..256 {
+            let [climate, flags] = take(&mut src).map_err(io::Error::other)?;
+            let count = usize::from(flags & 7);
+            if count > MAX_LAYERS || (flags & 127) >> (3 + count) != 0 || count == 0 && flags != 0 {
+                return Err(io::Error::other("Invalid horizon column"));
             }
-            *sample = Sample {
-                height,
-                block_value,
-                climate,
-                cover,
-            };
+            let mut layers = [(0, Sample::default()); MAX_LAYERS];
+            let mut ceiling = sc_core::WORLD_HEIGHT as u16;
+            for (n, layer) in layers[..count].iter_mut().enumerate() {
+                let height = word(&mut src).map_err(io::Error::other)?;
+                let block_value = u32::from_le_bytes(read(&mut src)?);
+                let cover = Cover::from_flags(flags, n);
+                let bottom = if n + 1 == count && flags & 128 == 0 {
+                    0
+                } else {
+                    let y = word(&mut src).map_err(io::Error::other)?;
+                    if y == 0 {
+                        return Err(io::Error::other("Redundant horizon bottom"));
+                    }
+                    y
+                };
+                let s = Sample {
+                    height,
+                    block_value,
+                    climate,
+                    cover,
+                };
+                check_layer(bottom, s, &mut ceiling)?;
+                *layer = (bottom, s);
+            }
+            samples.insert(i, climate, &layers[..count]);
+        }
+        if !src.is_empty() {
+            return Err(io::Error::other("Trailing horizon data"));
         }
         return Ok(ServerMessage::HorizonTile(
             Tile {
@@ -305,7 +339,7 @@ mod tests {
         let mut tile = Tile {
             key: TileKey::at(IVec2::new(-1, 8192), 512),
             revision: u64::MAX,
-            samples: [Sample::default(); 256],
+            samples: Samples::default(),
         };
         assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
         let snow = Sample {
@@ -314,14 +348,16 @@ mod tests {
             climate: pack_climate((13, 6)),
             cover: Cover::Snow,
         };
-        tile.samples[255] = snow;
+        for i in 0..256 {
+            tile.samples.insert(i, snow.climate, &[(0, snow)]);
+        }
         let mut frame = Vec::new();
         write_message(&mut frame, &ServerMessage::HorizonTile(tile.into())).unwrap();
         assert_eq!(frame.len(), 19 + 256 * 8);
-        assert_eq!(frame.len(), Tile::BYTES);
+        assert_eq!(frame.len(), Tile::SINGLE_BYTES);
         assert_eq!(
             &frame[frame.len() - 8..],
-            &[0xfe, 0x3f, 0x23, 0x81, 0xdc, 0xfe, 0xd6, 1]
+            &[0xd6, 9, 0xfe, 0x3f, 0x23, 0x81, 0xdc, 0xfe]
         );
         assert_eq!(frame[0], 0xfc);
         for step in 0..=1024u16 {
@@ -334,8 +370,7 @@ mod tests {
                 assert_eq!(t.key.step, step);
                 assert_eq!(t.key.tile_xz, IVec2::new(-1, 1));
                 assert_eq!(t.revision, u64::MAX);
-                assert_eq!(t.samples[255], snow);
-                assert_eq!(t.samples[0], Sample::default());
+                assert_eq!(t.samples.top(255), Some(snow));
             } else {
                 assert!(result.is_err());
             }
@@ -346,17 +381,70 @@ mod tests {
         frame.push(0);
         assert!(read_message(&frame).is_err());
         frame.pop();
-        frame[26] = 2;
+        frame[21..23].copy_from_slice(&(sc_core::WORLD_HEIGHT as u16 - 1).to_le_bytes());
         assert!(read_message(&frame).is_err());
-        frame[26] = 0;
-        frame[21] = 61;
-        assert!(read_message(&frame).is_err());
-        frame[21] = 0;
-        frame[22] = 4;
-        assert!(read_message(&frame).is_err());
-        frame[22] = 0;
-        frame[19..21].copy_from_slice(&(sc_core::WORLD_HEIGHT as u16).to_le_bytes());
-        assert!(read_message(&frame).is_err());
+    }
+
+    #[test]
+    fn horizon_intervals_are_bounded_and_ordered() {
+        let mut samples = Samples::default();
+        let layers = [90, 60, 30, 0].map(|bottom| {
+            (
+                bottom,
+                Sample {
+                    height: bottom + 4,
+                    block_value: 3,
+                    cover: Cover::Snow,
+                    climate: 0xca,
+                },
+            )
+        });
+        for n in 0..=4 {
+            samples.insert(n, 0xca, &layers[4 - n..]);
+        }
+        samples.insert(5, 0xca, &layers[..1]);
+        let mut frame = Vec::new();
+        let tile = Arc::new(Tile {
+            key: TileKey::at(bevy::math::IVec2::ZERO, 1),
+            revision: 1,
+            samples,
+        });
+        write_message(&mut frame, &ServerMessage::HorizonTile(tile.clone())).unwrap();
+        assert_eq!(frame.len(), 19 + 2 + 8 + 16 + 24 + 32 + 10 + 250 * 2);
+        let ServerMessage::HorizonTile(copy) = read_message(&frame).unwrap() else {
+            panic!()
+        };
+        assert_eq!(tile.samples, copy.samples);
+        let pair = 19 + 2 + 8;
+        let mut changed = frame.clone();
+        changed[pair + 12] = 4;
+        let ServerMessage::HorizonTile(lower) = read_message(&changed).unwrap() else {
+            panic!()
+        };
+        assert_eq!(lower.samples.top(2), tile.samples.top(2));
+        assert_ne!(lower.samples, tile.samples);
+        for (offset, value) in [
+            (1, 5),
+            (1, 0x22),
+            (3, 64),
+            (4, 0),
+            (4, 61),
+            (4, 19),
+            (5, 4),
+            (8, 35),
+            (8, 0),
+            (10, 30),
+            (10, 29),
+            (10, 60),
+        ] {
+            let mut bad = frame.clone();
+            bad[pair + offset] = value;
+            assert!(read_message(&bad).is_err(), "{offset} {value}");
+        }
+        for flags in [8, 128] {
+            frame[20] = flags;
+            assert!(read_message(&frame).is_err());
+        }
     }
 
     #[test]

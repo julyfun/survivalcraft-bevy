@@ -176,7 +176,7 @@ impl Surface<'_> {
             revisions.insert(key, tile.map(|t| t.revision));
             if let Some(tile) = tile {
                 let local = (p - key.origin()) / layer.step;
-                return Some(tile.samples[(local.x + 16 * local.y) as usize]);
+                return tile.samples.top((local.x + 16 * local.y) as usize);
             }
         }
         grid.seed
@@ -512,8 +512,8 @@ pub(super) struct Horizon {
     visible: Vec<(Coverage, Option<Entity>)>,
     task: Option<Task<Batch>>,
     season: (i32, i32),
-    high: bool,
-    recolor: bool,
+    settings: HorizonOptions,
+    rebuild: bool,
 }
 
 impl Horizon {
@@ -523,12 +523,16 @@ impl Horizon {
         self.retain(&[], commands);
     }
 
-    fn update_inputs(&mut self, season: (i32, i32), atlas_changed: bool, high: bool) {
-        if atlas_changed || self.season != season || self.high != high {
+    fn update_inputs(&mut self, season: (i32, i32), atlas_changed: bool, settings: HorizonOptions) {
+        if atlas_changed
+            || self.season != season
+            || self.settings.detailed() != settings.detailed()
+            || self.settings.multi_layer != settings.multi_layer
+        {
             self.season = season;
-            self.high = high;
+            self.settings = settings;
             self.task = None;
-            self.recolor = true;
+            self.rebuild = true;
         }
     }
 
@@ -587,7 +591,7 @@ impl Horizon {
     ) {
         let mut keep = Vec::new();
         for (coverage, _) in &self.visible {
-            if !self.recolor && coverage.claim(&mut missing, tiles) {
+            if !self.rebuild && coverage.claim(&mut missing, tiles) {
                 keep.push(coverage.ring);
             }
         }
@@ -602,7 +606,7 @@ impl Horizon {
             _ => Vec::new(),
         };
         if missing.is_empty() {
-            self.recolor = false;
+            self.rebuild = false;
             self.task = None;
             if keep.len() != self.visible.len() {
                 self.retain(&keep, commands);
@@ -625,7 +629,7 @@ impl Horizon {
         let tiles = tiles.clone();
         let geo = Geography::new(world.seed, world.continent());
         let flat = world.flat;
-        let high = self.high;
+        let high = self.settings.detailed();
         let palette = Palette {
             averages: atlas.averages.clone(),
             slots: world.tiles,
@@ -689,7 +693,7 @@ pub fn update(
         }) {
             horizon.clear(&mut commands);
         }
-        horizon.update_inputs(world.season(), atlas.is_changed(), settings.detailed());
+        horizon.update_inputs(world.season(), atlas.is_changed(), settings);
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
         horizon.refresh(
             &mut commands,
@@ -761,6 +765,7 @@ mod tests {
             subscription: IVec2::ZERO,
             options: HorizonOptions {
                 seed_fill: seed,
+                multi_layer: true,
                 quality: Medium,
                 distance: HorizonDistance::M9728,
             },
@@ -789,15 +794,20 @@ mod tests {
     }
 
     fn tile(key: TileKey, revision: u64, height: u16) -> Arc<Tile> {
+        let mut samples = sc_world::horizon::Samples::default();
+        let s = Sample {
+            height,
+            block_value: 7,
+            climate: 0xcc,
+            cover: Cover::None,
+        };
+        for i in 0..256 {
+            samples.insert(i, s.climate, &[(0, s)]);
+        }
         Arc::new(Tile {
             key,
             revision,
-            samples: [Sample {
-                height,
-                block_value: 7,
-                climate: 0xcc,
-                cover: sc_world::horizon::Cover::None,
-            }; 256],
+            samples,
         })
     }
 
@@ -958,7 +968,7 @@ mod tests {
         assert!(read(false, false, &tiles).is_none());
         let seed = read(true, false, &tiles).unwrap();
         assert_ne!(seed.height, 180);
-        let live = tiles[&key].samples[0];
+        let live = tiles[&key].samples.top(0).unwrap();
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
         let mut s = sources(true, true);
@@ -1102,18 +1112,21 @@ mod tests {
             task: Some(executor.spawn(std::future::pending())),
             ..default()
         };
-        h.update_inputs((0, 0), false, false);
-        assert!(h.task.is_some() && !h.recolor);
-        h.update_inputs((0, 0), true, false);
-        assert!(h.task.is_none() && h.recolor);
+        let mut settings = HorizonOptions::default();
+        h.update_inputs((0, 0), false, settings);
+        assert!(h.task.is_some() && !h.rebuild);
+        h.update_inputs((0, 0), true, settings);
+        assert!(h.task.is_none() && h.rebuild);
         h.task = Some(executor.spawn(std::future::pending()));
-        h.update_inputs((1, 0), false, false);
+        h.update_inputs((1, 0), false, settings);
         assert!(h.task.is_none());
-        for high in [true, false] {
-            h.recolor = false;
+        for (quality, multi_layer) in [(High, true), (Low, true), (Low, false), (Low, true)] {
+            settings.quality = quality;
+            settings.multi_layer = multi_layer;
+            h.rebuild = false;
             h.task = Some(executor.spawn(std::future::pending()));
-            h.update_inputs((1, 0), false, high);
-            assert!(h.task.is_none() && h.recolor);
+            h.update_inputs((1, 0), false, settings);
+            assert!(h.task.is_none() && h.rebuild);
         }
         h.task = Some(executor.spawn(std::future::pending()));
         h.clear(&mut World::new().commands());

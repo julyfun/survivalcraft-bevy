@@ -735,9 +735,11 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
+    // Persist the whole options object so false values such as multi_layer survive reloads.
+    const horizonKey = "survivalcraft-horizon";
     window.loadGameHorizon = () => {
         try {
-            const saved = localStorage.getItem("survivalcraft-horizon");
+            const saved = localStorage.getItem(horizonKey);
             if (saved !== null) return saved;
             const seed = JSON.parse(localStorage.getItem("survivalcraft-seed-gen"));
             if (!seed) return undefined;
@@ -747,7 +749,7 @@
         } catch { return undefined; }
     };
     window.saveGameHorizon = (value) => {
-        try { localStorage.setItem("survivalcraft-horizon", value); return true; }
+        try { localStorage.setItem(horizonKey, value); return true; }
         catch { return false; }
     };
     window.loadGameViewDistance = () => {

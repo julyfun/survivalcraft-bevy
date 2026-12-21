@@ -200,6 +200,7 @@ impl SaveFailures {
 pub enum Toggle {
     Section(Category),
     SeedFill,
+    MultiLayer,
     HorizonList(HorizonField),
     ChooseHorizon(HorizonOptions),
     Controls,
@@ -259,6 +260,7 @@ impl Label {
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
             Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
+            Self::Button(Toggle::MultiLayer) => "ui-setting-multi-layer",
             Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
                 "ui-setting-horizon-distance"
             }
@@ -406,6 +408,7 @@ fn setup(
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
                                     setting_button(p, Toggle::SeedFill);
+                                    setting_button(p, Toggle::MultiLayer);
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -463,11 +466,11 @@ fn toggle(
     failures: &mut SaveFailures,
 ) {
     match option {
-        Toggle::SeedFill | Toggle::ChooseHorizon(_) => {
-            if let Toggle::ChooseHorizon(settings) = option {
-                options.horizon = settings;
-            } else {
-                options.horizon.seed_fill = !options.horizon.seed_fill;
+        Toggle::SeedFill | Toggle::MultiLayer | Toggle::ChooseHorizon(_) => {
+            match option {
+                Toggle::ChooseHorizon(settings) => options.horizon = settings,
+                Toggle::MultiLayer => options.horizon.multi_layer ^= true,
+                _ => options.horizon.seed_fill ^= true,
             }
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(
@@ -873,6 +876,7 @@ fn draw(
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
                 Toggle::SeedFill => state_key(options.horizon.seed_fill),
+                Toggle::MultiLayer => state_key(options.horizon.multi_layer),
                 Toggle::HorizonList(HorizonField::Distance) => {
                     if options.horizon.distance == HorizonDistance::Off {
                         state_key(false)

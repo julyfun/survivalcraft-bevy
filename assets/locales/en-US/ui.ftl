@@ -81,6 +81,7 @@ ui-setting-view-distance = View distance:
 ui-setting-horizon-distance = Distant Terrain Range:
 ui-setting-horizon-quality = Distant Terrain Quality:
 ui-setting-seed-fill = SeedGen Fallback:
+ui-setting-multi-layer = Multi-layer Horizon (Debug):
 ui-select-horizon-distance = Select Distant Terrain Range
 ui-select-horizon-quality = Select Distant Terrain Quality
 ui-horizon-low = Low

@@ -78,11 +78,13 @@ impl HorizonDistance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HorizonOptions {
     pub distance: HorizonDistance,
     pub quality: HorizonQuality,
     #[serde(alias = "enabled")]
     pub seed_fill: bool,
+    pub multi_layer: bool,
 }
 
 impl Default for HorizonOptions {
@@ -96,6 +98,7 @@ impl Default for HorizonOptions {
             distance,
             quality,
             seed_fill: true,
+            multi_layer: true,
         }
     }
 }
@@ -282,7 +285,7 @@ mod tests {
         let mut options = Options::load(&path).unwrap();
         let h = options.horizon;
         assert_eq!(serde_json::from_str::<Options>("{}").unwrap().horizon, h);
-        assert!(h.seed_fill && !h.detailed());
+        assert!(h.seed_fill && h.multi_layer && !h.detailed());
         assert_eq!(h.distance as i32, if MOBILE_OR_WEB { 4864 } else { 19456 });
         assert_eq!(
             h.quality,
@@ -295,13 +298,14 @@ mod tests {
         std::fs::write(&path, br#"{"seed_gen":{"enabled":false,"quality":"Medium","distance":"M2432"},"high_horizon":true}"#).unwrap();
         let migrated = Options::load(&path).unwrap().horizon;
         assert_eq!(migrated.distance, HorizonDistance::M2048);
-        assert!(!migrated.seed_fill && migrated.detailed());
+        assert!(!migrated.seed_fill && migrated.multi_layer && migrated.detailed());
         for distance in HorizonDistance::ALL {
             for quality in HorizonQuality::ALL {
                 options.horizon = HorizonOptions {
                     distance,
                     quality,
                     seed_fill: false,
+                    multi_layer: false,
                 };
                 options.save().unwrap();
                 assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);

@@ -196,16 +196,7 @@ pub fn setup(
         last_stream: None,
     });
 }
-pub fn wood_bark_tile(id: u16) -> Option<u32> {
-    match id {
-        9 => Some(20),
-        10 => Some(117),
-        11 | 255 => Some(116),
-        262 => Some(109),
-        _ => None,
-    }
-}
-
+pub use sc_world::block_properties::wood_bark_tile;
 pub fn tile(id: u16, face: usize) -> u32 {
     match id {
         1 => 17,

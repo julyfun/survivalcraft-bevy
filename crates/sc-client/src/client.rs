@@ -2510,7 +2510,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
             ServerMessage::HorizonTile(Arc::new(Tile {
                 key: TileKey::at(IVec2::ZERO, 4),
                 revision: 7,
-                samples: [Default::default(); 256],
+                samples: Default::default(),
             })),
             ServerMessage::Pong { nonce: 7 },
             ServerMessage::WorldReset { tick: 10 },

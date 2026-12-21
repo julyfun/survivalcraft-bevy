@@ -1,12 +1,13 @@
 use super::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPoolBuilder, futures::check_ready};
 use sc_world::{
-    horizon::{LiveSettings as Settings, Sample, Samples, Tile, TileKey, sample},
+    horizon::{LiveSettings as Settings, Samples, Tile, TileKey, sample},
     regions::SourceWorld,
     terrain::Terrain,
 };
 
-pub(super) const FRAME: usize = Tile::BYTES + 4;
+// Admit at the common single-layer size. Charge actual bytes, including any excess.
+pub(super) const FRAME: usize = Tile::SINGLE_BYTES + 4;
 const MAX_TILES: usize = 16_384;
 const MAX_JOBS: usize = 4;
 const INTERVAL: Duration = Duration::from_millis(500);
@@ -39,7 +40,7 @@ fn extract(
     let (seed, flat, continent) = (world.seed, world.flat, world.continent());
     move || {
         let geo = sc_core::noise::Geography::new(seed, continent);
-        let mut samples = [Sample::default(); 256];
+        let mut samples = Samples::default();
         for (first, k) in groups {
             let mut chunk = resident.remove(&k);
             if chunk.is_none() {
@@ -61,10 +62,13 @@ fn extract(
             for z in first.y..first.y + span {
                 for x in first.x..first.x + span {
                     let p = key.origin() + IVec2::new(x, z) * step;
-                    samples[(z * 16 + x) as usize] = match &chunk {
-                        Some(c) => Sample::from_column(c, p),
-                        None => sample(&geo, flat, p),
-                    };
+                    let i = (z * 16 + x) as usize;
+                    if let Some(c) = &chunk {
+                        samples.extract(i, c, p);
+                    } else {
+                        let s = sample(&geo, flat, p);
+                        samples.insert(i, s.climate, &[(0, s)]);
+                    }
                 }
             }
         }
@@ -300,10 +304,53 @@ impl Runtime {
 mod tests {
     use super::*;
     use sc_world::{
-        horizon::{Cover, HorizonQuality, LiveDistance},
+        horizon::{Cover, HorizonQuality, LiveDistance, Sample},
         region_store::{self, Store},
         terrain::Chunk,
     };
+
+    #[test]
+    fn horizon_separates_canopies_bridges_and_sparse_overhangs() {
+        let mut world = Terrain::new(42, true);
+        let mut chunk = Chunk::empty();
+        for y in 0..=15 {
+            chunk.set(0, y, 0, 3);
+        }
+        chunk.set(0, 16, 0, 8);
+        for y in 17..=21 {
+            chunk.set(0, y, 0, 9);
+        }
+        chunk.set_value(0, 22, 0, 12 | (2 << 14));
+        chunk.set(0, 23, 0, 13);
+        chunk.set(0, 24, 0, 61);
+        chunk.set(0, 25, 0, 19);
+        chunk.set(0, 8000, 0, 4);
+        for (lo, hi) in [
+            (0, 48),
+            (60, 61),
+            (80, 87),
+            (100, 100),
+            (120, 124),
+            (16000, 16000),
+        ] {
+            for y in lo..=hi {
+                chunk.set(1, y, 0, 3);
+            }
+        }
+        world.chunks.insert(IVec2::ZERO, chunk);
+        let samples = extract(&world, TileKey::at(IVec2::ZERO, 1))().unwrap();
+        let spans = |i| {
+            samples
+                .layers(i)
+                .map(|(lo, s)| (lo, s.height))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(0), [(8000, 8000), (22, 23), (17, 21), (0, 16)]);
+        let (_, leaves) = samples.layers(0).nth(1).unwrap();
+        assert_eq!((leaves.block_value, leaves.cover), (13, Cover::Snow));
+        assert_eq!(spans(1), [(16000, 16000), (120, 124), (80, 87), (0, 48)]);
+        assert_eq!(samples.top(2), None);
+    }
 
     #[test]
     fn horizon_unloaded_saved_pending_and_resident() {
@@ -315,7 +362,7 @@ mod tests {
         let p = IVec3::new(-1, 150, -1);
         let k = key(p);
         let tile = TileKey::at(p.xz(), 1);
-        let height = |w: &Terrain| extract(w, tile)().unwrap()[255].height;
+        let height = |w: &Terrain| extract(w, tile)().unwrap().top(255).unwrap().height;
         assert!(height(&world) < 150);
         world
             .storage_mut()
@@ -340,14 +387,14 @@ mod tests {
         chunk.set(15, 160, 15, 61);
         chunk.set(15, 8000, 15, 19);
         world.chunks.insert(k, chunk);
-        let snow = extract(&world, tile)().unwrap()[255];
+        let snow = extract(&world, tile)().unwrap().top(255).unwrap();
         assert_eq!(
             (snow.height, snow.block_value, snow.cover),
             (159, ground, Cover::Snow)
         );
         assert_eq!(snow.top_value(), 61);
         world.chunks.get_mut(&k).unwrap().set(15, 160, 15, 20);
-        let bare = extract(&world, tile)().unwrap()[255];
+        let bare = extract(&world, tile)().unwrap().top(255).unwrap();
         assert_eq!(
             bare,
             Sample {
@@ -406,9 +453,9 @@ mod tests {
             panic!()
         };
         assert!(Arc::ptr_eq(tile, &cache.tiles[&tile.key]));
-        cache.finish(tile.key, tile.samples);
+        cache.finish(tile.key, tile.samples.clone());
         assert!(Arc::ptr_eq(tile, &cache.tiles[&tile.key]));
-        cache.finish(tile.key, [Sample::default(); 256]);
+        cache.finish(tile.key, Samples::default());
         assert!(cache.tiles[&tile.key].revision > tile.revision);
     }
 
@@ -510,6 +557,6 @@ mod tests {
         assert_eq!(cache.dirty[&key].next, due);
         drain_jobs(&mut cache, &world, due);
         assert!(cache.dirty.is_empty());
-        assert_eq!(cache.tiles[&key].samples[0].height, 150);
+        assert_eq!(cache.tiles[&key].samples.top(0).unwrap().height, 150);
     }
 }

@@ -36,7 +36,7 @@ impl TileKey {
     }
 }
 
-pub type Samples = [Sample; 256];
+pub const MAX_LAYERS: usize = 4;
 
 #[derive(Debug)]
 pub struct Tile {
@@ -46,7 +46,163 @@ pub struct Tile {
 }
 
 impl Tile {
-    pub const BYTES: usize = 1 + 8 + 8 + 2 + size_of::<Samples>();
+    pub const SINGLE_BYTES: usize = 19 + 256 * 8;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Column {
+    start: u16,
+    climate: u8,
+    flags: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Interval {
+    bottom: u16,
+    top: u16,
+    block_value: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Samples {
+    columns: [Column; 256],
+    intervals: Vec<Interval>,
+}
+
+impl Default for Samples {
+    fn default() -> Self {
+        Self {
+            columns: [Column::default(); 256],
+            intervals: Vec::with_capacity(256),
+        }
+    }
+}
+
+impl PartialEq for Samples {
+    fn eq(&self, other: &Self) -> bool {
+        (0..256).all(|i| self.header(i) == other.header(i) && self.layers(i).eq(other.layers(i)))
+    }
+}
+
+pub(crate) fn solid(id: u16) -> bool {
+    !matches!(id, 0 | 61) && !crate::raycast::cross(id)
+}
+
+fn material_group(id: u16) -> (bool, bool) {
+    (
+        crate::block_properties::is_leaf(u32::from(id)),
+        crate::block_properties::wood_bark_tile(id).is_some(),
+    )
+}
+
+impl Samples {
+    // Count (3 bits), snow per interval (4), explicit lowest bottom (1).
+    pub(crate) fn header(&self, i: usize) -> [u8; 2] {
+        let c = self.columns[i];
+        [c.climate, c.flags]
+    }
+
+    /// Append once per column, highest first. Offsets follow chunk traversal order.
+    pub fn insert(&mut self, i: usize, climate: u8, layers: &[(u16, Sample)]) {
+        assert!(layers.len() <= MAX_LAYERS && self.columns[i].flags == 0);
+        let start = self.intervals.len() as u16;
+        let mut flags = layers.len() as u8;
+        if layers.last().is_some_and(|&(bottom, _)| bottom != 0) {
+            flags |= 128;
+        }
+        for (n, &(bottom, s)) in layers.iter().enumerate() {
+            flags |= (s.cover as u8) << (3 + n);
+            self.intervals.push(Interval {
+                bottom,
+                top: s.height,
+                block_value: s.block_value,
+            });
+        }
+        self.columns[i] = Column {
+            start,
+            climate,
+            flags,
+        };
+    }
+
+    pub fn layers(&self, i: usize) -> impl ExactSizeIterator<Item = (u16, Sample)> + '_ {
+        let Column {
+            start,
+            climate,
+            flags,
+        } = self.columns[i];
+        self.intervals[start as usize..][..usize::from(flags & 7)]
+            .iter()
+            .enumerate()
+            .map(move |(n, layer)| {
+                (
+                    layer.bottom,
+                    Sample {
+                        height: layer.top,
+                        block_value: layer.block_value,
+                        climate,
+                        cover: Cover::from_flags(flags, n),
+                    },
+                )
+            })
+    }
+
+    pub fn extract(&mut self, i: usize, chunk: &Chunk, p: IVec2) {
+        let [x, z] = (p & IVec2::splat(15)).to_array();
+        let climate = pack_climate(chunk.climate[(x + 16 * z) as usize]);
+        let mut layers = [(0u16, Sample::default()); MAX_LAYERS + 1];
+        let mut count: usize = 0;
+        let mut previous = 0;
+        for sy in chunk.cells.matching(solid).rev() {
+            for (dy, id) in chunk.section_column(sy, x, z).into_iter().enumerate().rev() {
+                if !solid(id) {
+                    continue;
+                }
+                let y = sy as u16 * 16 + dy as u16;
+                if count > 0
+                    && layers[count - 1].0 == y + 1
+                    && (id == previous || material_group(id) == material_group(previous))
+                {
+                    layers[count - 1].0 = y;
+                } else {
+                    let top = i32::from(y);
+                    let cover = if chunk.id(x, top + 1, z) == 61 {
+                        Cover::Snow
+                    } else {
+                        Cover::None
+                    };
+                    layers[count] = (
+                        y,
+                        Sample {
+                            height: y,
+                            block_value: chunk.value(x, top, z),
+                            climate,
+                            cover,
+                        },
+                    );
+                    count += 1;
+                    if count > MAX_LAYERS {
+                        // Keep the skyline and the current base. Prefer higher runs on ties.
+                        let thickness = |n: usize| layers[n].1.height - layers[n].0;
+                        let mut drop = 1;
+                        for n in 2..MAX_LAYERS {
+                            if thickness(n) <= thickness(drop) {
+                                drop = n;
+                            }
+                        }
+                        layers.copy_within(drop + 1..count, drop);
+                        count -= 1;
+                    }
+                }
+                previous = id;
+            }
+        }
+        self.insert(i, climate, &layers[..count]);
+    }
+
+    pub fn top(&self, i: usize) -> Option<Sample> {
+        self.layers(i).next().map(|(_, s)| s)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +211,16 @@ pub enum Cover {
     #[default]
     None = 0,
     Snow = 1,
+}
+
+impl Cover {
+    pub(crate) fn from_flags(flags: u8, n: usize) -> Self {
+        if flags & (8 << n) != 0 {
+            Self::Snow
+        } else {
+            Self::None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,29 +235,6 @@ pub struct Sample {
 const _: () = assert!(size_of::<Sample>() == 8);
 
 impl Sample {
-    pub fn from_column(chunk: &Chunk, p: IVec2) -> Self {
-        let [x, z] = (p & IVec2::splat(15)).to_array();
-        let climate = pack_climate(chunk.climate[(x + 16 * z) as usize]);
-        let Some(y) = chunk.cells.top_y(x, z, |id| {
-            !matches!(id, 0 | 61) && !crate::raycast::cross(id)
-        }) else {
-            return Self {
-                climate,
-                ..Self::default()
-            };
-        };
-        Self {
-            height: y as u16,
-            block_value: chunk.value(x, y, z),
-            climate,
-            cover: if chunk.id(x, y + 1, z) == 61 {
-                Cover::Snow
-            } else {
-                Cover::None
-            },
-        }
-    }
-
     pub fn top_value(self) -> u32 {
         match self.cover {
             Cover::Snow => 61,

@@ -85,6 +85,16 @@ pub fn validate_metadata() -> Result<(), String> {
 pub fn profile(value: u32) -> Option<&'static Profile> {
     data().ok()?.profile(value)
 }
+pub fn wood_bark_tile(id: u16) -> Option<u32> {
+    match id {
+        9 => Some(20),
+        10 => Some(117),
+        11 | 255 => Some(116),
+        262 => Some(109),
+        _ => None,
+    }
+}
+
 pub fn is_leaf(value: u32) -> bool {
     profile(value).is_some_and(|p| p.leaf)
 }
