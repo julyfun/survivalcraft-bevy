@@ -83,7 +83,7 @@ pub fn material(base: StandardMaterial) -> FogMaterial {
 }
 #[derive(Resource, Default)]
 pub struct Presentation {
-    pub(crate) horizon_distance: f32,
+    pub(crate) horizon: air_fog::HorizonRange,
     pub input: Option<Input>,
     pub fog: Option<Fog>,
     pub terrain_materials: usize,
@@ -162,9 +162,7 @@ pub fn update(
         (radius * 16) as f32,
     );
     let mut fog = air_fog::parameters(&input);
-    if state.horizon_distance > input.visibility {
-        fog.extend_to_horizon(input.rain, state.horizon_distance);
-    }
+    fog.extend_to_horizon(&input, state.horizon);
     let enabled = liquid.active.is_none();
     state.height_enabled = enabled;
     let active = liquid.active.as_ref().map_or_else(
@@ -177,7 +175,7 @@ pub fn update(
             top: f.top,
             fog_density: f.fog_density,
             vertical: f.vertical,
-            extended: false,
+            extension: 0.,
         },
     );
     let uniform = Uniform::from_fog(&active);
@@ -274,7 +272,7 @@ pub fn fade_chunks(
 
         if visible
             && has_ground
-            && air.horizon_distance > 0.
+            && air.horizon.distance() > 0.
             && let Some(previous) = previous
             && world.chunks.get(&key).is_some_and(|c| {
                 c.light.is_some() && c.band.start == 0 && c.band.contains(&section)

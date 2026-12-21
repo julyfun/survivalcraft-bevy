@@ -181,7 +181,7 @@ pub fn update(
         }
         return;
     }
-    let backdrop = crate::render::horizon::backdrop(air.horizon_distance);
+    let backdrop = crate::render::horizon::backdrop(air.horizon.distance());
     let mut frame = if let Some(f) = &qa.0 {
         f.clone()
     } else {

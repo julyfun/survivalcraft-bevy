@@ -1,9 +1,9 @@
 //! One snapped grid for streamed and seed-derived terrain.
 use super::{CORNERS, FACE_SHADE, Landscape};
-use crate::{air_fog_view, world_texture::WorldAtlas};
+use crate::{air_fog::HorizonRange, air_fog_view, world_texture::WorldAtlas};
 use bevy::{
     asset::RenderAssetUsages,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
     render::{render_resource::AsBindGroup, storage::ShaderBuffer},
     shader::ShaderRef,
@@ -632,6 +632,24 @@ struct Coverage {
 }
 
 impl Coverage {
+    // New keys at the leading edge do not change the source in the overlap.
+    fn shifted_to(&self, next: &Self) -> bool {
+        if self.ring == next.ring {
+            return false;
+        }
+        let mut shifted = self.ring;
+        shifted.grid.center = next.ring.grid.center;
+        if let (Some(a), Some(b)) = (&mut shifted.finer, next.ring.finer) {
+            a.center = b.center;
+        }
+        shifted == next.ring
+            && self.revisions.iter().all(|(key, old)| {
+                next.revisions
+                    .get(key)
+                    .is_none_or(|new| old.is_some() == new.is_some())
+            })
+    }
+
     // Power-of-two grids align with chunks. Each hit covers a whole cell or a whole chunk.
     fn covered_area(&self, key: IVec2) -> i32 {
         let ring = self.ring;
@@ -715,7 +733,7 @@ pub struct HorizonMaterial {
     #[uniform(0)]
     mask: ChunkMask,
     #[uniform(1)]
-    light: f32,
+    light_blend: Vec2,
     #[texture(2)]
     #[sampler(3)]
     atlas: Handle<Image>,
@@ -756,24 +774,37 @@ impl Landscape {
             .filter(|(_, e)| e.is_some())
             .map(|(c, _)| c.covered_area(key))
             .sum::<i32>()
-            == 16 * 16
+            >= 16 * 16
     }
 
     pub(crate) fn set_mask(&self, materials: &mut Assets<HorizonMaterial>, mask: ChunkMask) {
-        if let Some(mut mat) = materials.get_mut(&self.horizon.material)
-            && mat.mask != mask
-        {
-            mat.mask = mask;
+        if let Some(mut mat) = materials.get_mut(&self.horizon.material) {
+            if mat.mask != mask {
+                mat.mask = mask;
+            }
+            let blend = self.horizon.fade.as_ref().map_or(1., |f| f.blend);
+            if mat.light_blend.y != blend {
+                mat.light_blend.y = blend;
+            }
         }
     }
 }
 
 type Batch = Vec<(Coverage, Option<Mesh>)>;
 
+struct Fade {
+    old: Vec<Entity>,
+    from: f32,
+    blend: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Horizon {
     material: Handle<HorizonMaterial>,
     visible: Vec<(Coverage, Option<Entity>)>,
+    fade: Option<Fade>,
+    distance: f32,
+    live: LiveSettings,
     task: Option<Task<(Batch, Seeds)>>,
     seeds: Seeds,
     source: ([u8; 16], u32, Continent, bool),
@@ -784,10 +815,18 @@ pub(super) struct Horizon {
 
 impl Horizon {
     pub(super) fn clear(&mut self, commands: &mut Commands) {
+        self.task = None;
         self.seeds = Seeds::default();
         self.material = Handle::default();
-        self.task = None;
-        self.retain(&[], commands);
+        self.distance = 0.;
+        for e in self
+            .visible
+            .drain(..)
+            .filter_map(|(_, e)| e)
+            .chain(self.fade.take().into_iter().flat_map(|f| f.old))
+        {
+            commands.entity(e).despawn();
+        }
     }
 
     fn bind_world(&mut self, commands: &mut Commands, id: [u8; 16], world: &Terrain) {
@@ -830,18 +869,18 @@ impl Horizon {
                 mat.atlas = atlas.clone();
             }
             if mat.target != light {
-                mat.from = mat.light;
+                mat.from = mat.light_blend.x;
                 mat.start = now;
                 mat.target = light;
             }
-            if mat.light != light {
-                mat.light = light.lerp(mat.from, super::relight::remaining(mat.start, now));
+            if mat.light_blend.x != light {
+                mat.light_blend.x = light.lerp(mat.from, super::relight::remaining(mat.start, now));
             }
         } else {
             self.material = materials.add(HorizonMaterial {
                 mask: ChunkMask::new(Vec2::ZERO),
                 atlas: atlas.clone(),
-                light,
+                light_blend: Vec2::new(light, 1.),
                 from: light,
                 target: light,
                 start: now,
@@ -850,14 +889,62 @@ impl Horizon {
         }
     }
 
-    fn retain(&mut self, plan: &[Ring], commands: &mut Commands) {
+    fn advance(&mut self, commands: &mut Commands, dt: f32, enabled: bool) {
+        let Some(fade) = &mut self.fade else { return };
+        let step = dt / super::FADE_SECONDS;
+        // Retrace the same pixels if the first appearance is interrupted.
+        if !enabled && fade.from == 0. && fade.old.is_empty() {
+            fade.blend -= step;
+            if fade.blend <= 0. {
+                self.clear(commands);
+            }
+            return;
+        }
+        fade.blend += step;
+        if fade.blend < 1. {
+            return;
+        }
+        for e in fade.old.drain(..) {
+            commands.entity(e).despawn();
+        }
+        for e in self.visible.iter().filter_map(|(_, e)| *e) {
+            commands.entity(e).insert(MeshTag::default());
+        }
+        self.fade = None;
+    }
+
+    fn replace(&mut self, commands: &mut Commands, plan: &[Ring], blend: bool) {
+        let mut old = Vec::new();
         self.visible.retain(|(coverage, entity)| {
             let keep = plan.contains(&coverage.ring);
             if !keep && let Some(e) = entity {
-                commands.entity(*e).despawn();
+                if blend {
+                    commands.entity(*e).insert(MeshTag::new(1));
+                    old.push(*e);
+                } else {
+                    commands.entity(*e).despawn();
+                }
             }
             keep
         });
+        self.fade = blend.then_some(Fade {
+            old,
+            from: self.distance,
+            blend: 0.,
+        });
+    }
+
+    fn stop(&mut self, commands: &mut Commands) {
+        if self.fade.is_none() && self.distance == 0. {
+            self.clear(commands);
+            return;
+        }
+        self.task = None;
+        self.seeds = Seeds::default();
+        if self.fade.is_none() {
+            self.replace(commands, &[], true);
+            self.distance = 0.;
+        }
     }
 
     fn refresh(
@@ -888,17 +975,32 @@ impl Horizon {
             _ => Vec::new(),
         };
         if missing.is_empty() {
-            self.rebuild = false;
             self.task = None;
-            if keep.len() != self.visible.len() {
-                self.retain(&keep, commands);
+            if keep.len() == self.visible.len() && batch.is_empty() {
+                return;
             }
+            let shifted = !self.rebuild
+                && keep.len() + batch.len() == self.visible.len()
+                && batch.iter().all(|(next, mesh)| {
+                    self.visible.iter().any(|(old, entity)| {
+                        entity.is_some() == mesh.is_some() && old.shifted_to(next)
+                    })
+                });
+            self.rebuild = false;
+            let blend = !shifted
+                && (batch.iter().any(|(_, m)| m.is_some())
+                    || self
+                        .visible
+                        .iter()
+                        .any(|(c, e)| e.is_some() && !keep.contains(&c.ring)));
+            self.replace(commands, &keep, blend);
             for (coverage, mesh) in batch {
                 let center = coverage.ring.grid.center;
                 let entity = mesh.map(|mesh| {
                     commands
                         .spawn((
                             Mesh3d(meshes.add(mesh)),
+                            MeshTag::new(if blend { 2 } else { 0 }),
                             MeshMaterial3d(self.material.clone()),
                             Transform::from_xyz(center.x as f32, 0., center.y as f32),
                         ))
@@ -927,11 +1029,11 @@ impl Horizon {
                 settings,
             };
             let mut seeds = previous.aligned(&plan);
-            batch.extend(
-                missing
-                    .into_iter()
-                    .map(|ring| ring.mesh(&surface, &mut seeds)),
-            );
+            for ring in missing {
+                // Let a cancelled task release its source snapshot between rings.
+                bevy::tasks::futures_lite::future::yield_now().await;
+                batch.push(ring.mesh(&surface, &mut seeds));
+            }
             (batch, seeds)
         }));
     }
@@ -966,39 +1068,48 @@ pub fn update(
     let mut settings = options.horizon;
     settings.seed_fill &= client.seed_terrain_available;
     let live = client.live_settings(game.rules.live_terrain);
-    air.horizon_distance = if let Some(subscription) = client.terrain_center()
-        && !atlas.averages.is_empty()
-        && settings.distance as i32 != 0
-        && (settings.seed_fill || live.enabled)
-    {
-        let sources = Sources {
+    horizon.bind_world(&mut commands, client.world_id, &world);
+    let sources = client
+        .terrain_center()
+        .map(|subscription| Sources {
             options: settings,
             live,
             subscription,
-        };
-        horizon.bind_world(&mut commands, client.world_id, &world);
-        if horizon.visible.iter().any(|(c, _)| {
-            (!settings.seed_fill && c.ring.grid.seed)
-                || (!sources.live.enabled && c.ring.grid.live.is_some())
-        }) {
-            horizon.clear(&mut commands);
+        })
+        .filter(|s| !atlas.averages.is_empty() && s.distance() > 0);
+    horizon.advance(&mut commands, time.delta_secs(), sources.is_some());
+    if let Some(sources) = sources {
+        if horizon.live != live {
+            horizon.live = live;
+            horizon.task = None;
         }
         horizon.update_inputs(world.season(), atlas.is_changed(), settings);
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
-        horizon.refresh(
-            &mut commands,
-            &mut meshes,
-            &world,
-            &client.horizon_tiles,
-            &atlas,
-            sources.rings(eye, options.mesh_radius(&client) * 16),
-        );
-        horizon.ready_distance(eye, sources.distance())
+        // Coalesce arrivals while the previous pair is on screen. Re-plan from
+        // the latest camera and tile revisions before accepting another batch.
+        if horizon.fade.is_none() {
+            horizon.refresh(
+                &mut commands,
+                &mut meshes,
+                &world,
+                &client.horizon_tiles,
+                &atlas,
+                sources.rings(eye, options.mesh_radius(&client) * 16),
+            );
+            if horizon.task.is_none() {
+                horizon.distance = horizon.ready_distance(eye, sources.distance());
+            }
+        }
     } else {
-        horizon.clear(&mut commands);
-        0.
-    };
-    let far = far(air.horizon_distance);
+        horizon.stop(&mut commands);
+    }
+    let to = horizon.distance;
+    let (from, blend) = horizon
+        .fade
+        .as_ref()
+        .map_or((to, 1.), |f| (f.from, f.blend));
+    air.horizon = HorizonRange { from, to, blend };
+    let far = far(air.horizon.distance());
     if let Projection::Perspective(p) = camera.1.bypass_change_detection()
         && p.far != far
     {
@@ -1621,9 +1732,21 @@ mod tests {
         let s = sources(true, true);
         let plan = s.rings(Vec2::ZERO, 0);
         let mut moved = s.rings(Vec2::X * 5., 0);
+        let (mut shifted, _) = moved[0].mesh(&sampler, &mut Seeds::default().aligned(&moved));
         let mut seed = sources(true, false).rings(Vec2::ZERO, 0);
         for (i, ring) in plan[..3].iter().enumerate() {
             let (coverage, _) = ring.mesh(&sampler, &mut Seeds::default().aligned(&plan));
+            if i == 0 {
+                assert!(coverage.shifted_to(&shifted));
+                let key = coverage
+                    .revisions
+                    .keys()
+                    .find(|k| shifted.revisions.contains_key(k))
+                    .unwrap();
+                shifted.revisions.insert(*key, Some(1));
+                assert!(!coverage.shifted_to(&shifted));
+                assert!(!shifted.shifted_to(&coverage));
+            }
             assert_eq!(coverage.claim(&mut moved, &tiles), i == 2);
             assert!(!coverage.claim(&mut seed, &tiles));
         }
@@ -1696,6 +1819,42 @@ mod tests {
         h.task = Some(executor.spawn(std::future::pending()));
         h.clear(&mut World::new().commands());
         assert!(h.task.is_none());
+    }
+
+    #[test]
+    fn only_replaced_rings_retire_and_shutdown_releases_the_last_generation() {
+        let mut world = World::new();
+        let mut h = Horizon {
+            distance: 2048.,
+            ..default()
+        };
+        let plan = sources(true, false).rings(Vec2::ZERO, 0);
+        for &ring in &plan[..2] {
+            let entity = world.spawn(MeshTag::default()).id();
+            h.visible.push((
+                Coverage {
+                    ring,
+                    revisions: default(),
+                    cells: default(),
+                },
+                Some(entity),
+            ));
+        }
+        let kept = h.visible[0].1.unwrap();
+        let old = h.visible[1].1.unwrap();
+        h.replace(&mut world.commands(), &plan[..1], true);
+        world.flush();
+        assert_eq!(world.get::<MeshTag>(kept).unwrap().value, 0);
+        assert_eq!(world.get::<MeshTag>(old).unwrap().value, 1);
+        h.advance(&mut world.commands(), super::super::FADE_SECONDS, true);
+        world.flush();
+        assert!(world.get_entity(old).is_err());
+        h.stop(&mut world.commands());
+        assert_eq!(h.fade.as_ref().unwrap().from, 2048.);
+        assert_eq!(h.distance, 0.);
+        h.advance(&mut world.commands(), super::super::FADE_SECONDS, false);
+        world.flush();
+        assert!(world.get_entity(kept).is_err() && h.fade.is_none());
     }
 
     #[test]

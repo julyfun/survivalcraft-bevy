@@ -54,7 +54,7 @@ fn source(phase: usize) -> Result<sc_render::air_fog::Fog, String> {
             top: 1.,
             fog_density: 0.,
             vertical: 1.,
-            extended: false,
+            extension: 0.,
         }),
         _ => Err(format!("Missing world fog phase {phase}")),
     }

@@ -11,7 +11,7 @@ struct ChunkMask {
     rows: array<vec4<u32>, 256>,
 }
 @group(MATERIAL_BIND_GROUP) @binding(0) var<uniform> mask: ChunkMask;
-@group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> light: f32;
+@group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> light_blend: vec2<f32>;
 @if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(2) var atlas: texture_2d<f32>;
 @if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(3) var atlas_sampler: sampler;
 
@@ -48,8 +48,8 @@ fn vertex(v: Vertex) -> Surface {
     out.world_position = world.xyz;
     out.color = v.color;
     let code = u32(v.color.a);
+    out.color.a = f32((code & 31u) | (mesh_functions::get_tag(v.instance_index) << 5u));
     if (code & 16u) != 0u {
-        out.color.a = f32(code & 31u);
         let offset = inward((code & 15u) >> 1u);
         let edge = world.xz + abs(offset.yx) * select(1.0, -1.0, (code & 32u) != 0u);
         if near_weight(edge - offset) <= near_weight(edge + offset) {
@@ -101,9 +101,15 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
     let offset = inward(dir);
-    if world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz + offset)) { discard; }
+    let near = near_weight(in.world_position.xz + offset);
+    if world_fog::near_pixel(in.position.xy, near) { discard; }
+    let role = code >> 5u;
+    if role != 0u {
+        let split = near + (255.0 - near) * light_blend.y;
+        if world_fog::near_pixel(in.position.xy, split) != (role == 2u) { discard; }
+    }
     if (code & 16u) != 0u && !world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz - offset)) { discard; }
-    var brightness = light;
+    var brightness = light_blend.x;
     if (code & 1u) != 0u {
         @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }
         let detail = 1.0 - smoothstep(0.25, 0.8, max(footprint.x, footprint.y));

@@ -52,19 +52,56 @@ pub struct Fog {
     pub fog_density: f32,
     pub vertical: f32,
     #[serde(default)]
-    pub extended: bool,
+    pub extension: f32,
 }
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HorizonRange {
+    pub from: f32,
+    pub to: f32,
+    pub blend: f32,
+}
+
+impl HorizonRange {
+    pub fn distance(self) -> f32 {
+        self.from.max(self.to)
+    }
+}
+
 impl Fog {
-    pub fn extend_to_horizon(&mut self, rain: f32, distance: f32) {
-        let haze = (rain + 30. * self.fog_density).clamp(0., 1.);
-        self.start = lerp(64_f32.min(distance * 0.5), 0., haze);
-        self.density = 1. / (lerp(distance, distance.min(384.), haze) - self.start);
-        self.vertical = lerp(HORIZON_VERTICAL, 1., haze);
-        self.extended = true;
+    pub(crate) fn extend_to_horizon(&mut self, input: &Input, range: HorizonRange) {
+        if range.distance() <= input.visibility {
+            return;
+        }
+        let haze = (input.rain + 30. * self.fog_density).clamp(0., 1.);
+        // Blend distances before taking the reciprocal, so the far end moves continuously.
+        let limits = |distance: f32| {
+            if distance <= input.visibility {
+                (
+                    self.start,
+                    self.start + 1. / self.density,
+                    self.vertical,
+                    0.,
+                )
+            } else {
+                (
+                    lerp(64_f32.min(distance * 0.5), 0., haze),
+                    lerp(distance, distance.min(384.), haze),
+                    lerp(HORIZON_VERTICAL, 1., haze),
+                    1.,
+                )
+            }
+        };
+        let (a, end_a, y_a, ext_a) = limits(range.from);
+        let (b, end_b, y_b, ext_b) = limits(range.to);
+        self.start = lerp(a, b, range.blend);
+        self.density = 1. / (lerp(end_a, end_b, range.blend) - self.start);
+        self.vertical = lerp(y_a, y_b, range.blend);
+        self.extension = lerp(ext_a, ext_b, range.blend);
     }
 
     pub(crate) fn haze_gain(&self) -> f32 {
-        if self.extended { 4. } else { 1. }
+        1. + 3. * self.extension
     }
 
     fn layer_position(&self, y: f32) -> f32 {
@@ -80,7 +117,7 @@ impl Fog {
         v[1] *= self.vertical;
         let n = length(v);
         // Extended views use the shader's horizontal limit of the layer integral.
-        let layer = if self.extended && dy.abs() <= 0.00001 {
+        let layer = if self.extension > 0. && dy.abs() <= 0.00001 {
             let t = self.layer_position(eye[1]);
             6. * t * (1. - t)
         } else {
@@ -166,7 +203,7 @@ pub fn parameters(input: &Input) -> Fog {
         bottom,
         top: bottom + thickness,
         fog_density: density,
-        extended: false,
+        extension: 0.,
         vertical: lerp(
             input.visibility / 256.,
             input.visibility / 128.,
