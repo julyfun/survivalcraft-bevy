@@ -13,6 +13,7 @@ use sc_world::{
     server_management::{JoinPolicy, MAX_ONLINE_PLAYERS_LIMIT, SaveSummary, WorldInfo},
     spread::Spread,
     terrain::{Terrain, key},
+    weather::Effect as WeatherEffect,
 };
 use bevy::math::{IVec2, IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -1353,7 +1354,12 @@ impl Core {
             Intent::Save => self.simulation.request_save(true),
             Intent::CycleTime => return self.simulation.cycle_period(id),
             Intent::SummonLightning => return self.summon_lightning(id),
-            Intent::ToggleFog => return self.simulation.toggle_fog(),
+            Intent::TogglePrecipitation => {
+                return self
+                    .simulation
+                    .toggle_weather(id, WeatherEffect::Precipitation);
+            }
+            Intent::ToggleFog => return self.simulation.toggle_weather(id, WeatherEffect::Fog),
             Intent::ExtensionCommand(action) => return self.simulation.trigger(&action, id),
             Intent::Respawn
             | Intent::Sleep

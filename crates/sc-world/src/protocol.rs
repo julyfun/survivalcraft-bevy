@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 83;
+pub const VERSION: u32 = 84;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -138,6 +138,7 @@ pub enum Intent {
     },
     Save,
     CycleTime,
+    TogglePrecipitation,
     ToggleFog,
     SummonLightning,
     ExtensionCommand(String),
@@ -156,7 +157,11 @@ impl Intent {
     pub fn is_creative_command(&self) -> bool {
         matches!(
             self,
-            Self::CycleTime | Self::ToggleFog | Self::SummonLightning | Self::ExtensionCommand(_)
+            Self::CycleTime
+                | Self::TogglePrecipitation
+                | Self::ToggleFog
+                | Self::SummonLightning
+                | Self::ExtensionCommand(_)
         )
     }
 }
@@ -636,6 +641,10 @@ pub enum ServerMessage {
     WeaponNotice(crate::weapon_aim::Notice),
     CreatureNotice(crate::eggs::Notice),
     TimeNotice(crate::calendar::Period),
+    WeatherNotice {
+        effect: crate::weather::Effect,
+        started: bool,
+    },
     SleepNotice {
         reason: crate::sleep::Notice,
         blinking: bool,

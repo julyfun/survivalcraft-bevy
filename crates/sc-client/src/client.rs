@@ -1343,6 +1343,12 @@ pub fn receive(
         } else {
             break;
         };
+        let mut control_notice = |text: String| {
+            if let Some(chat_log) = chat_log.as_deref_mut() {
+                chat_log.push_system(time.elapsed_secs_f64(), text.clone(), false);
+            }
+            game.notice = text;
+        };
         match m {
             ServerMessage::Pong { .. } => {}
             ServerMessage::PauseStatistics {
@@ -1849,11 +1855,16 @@ pub fn receive(
                 }
             }
             ServerMessage::TimeNotice(period) => {
-                let text = crate::bridge::time_notice(period, &locale);
-                if let Some(chat_log) = chat_log.as_deref_mut() {
-                    chat_log.push_system(time.elapsed_secs_f64(), text.clone(), false);
-                }
-                game.notice = text;
+                control_notice(crate::bridge::time_notice(period, &locale))
+            }
+            ServerMessage::WeatherNotice { effect, started } => {
+                use sc_world::weather::Effect;
+                control_notice(locale.text(match (effect, started) {
+                    (Effect::Precipitation, true) => "ui-precipitation-on",
+                    (Effect::Precipitation, false) => "ui-precipitation-off",
+                    (Effect::Fog, true) => "ui-fog-on",
+                    (Effect::Fog, false) => "ui-fog-off",
+                }));
             }
             ServerMessage::CreatureNotice(sc_world::eggs::Notice::TooManyCreatures) => {
                 let text = locale.text("ui-too-many-creatures");

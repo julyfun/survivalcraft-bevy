@@ -1,6 +1,7 @@
 //! Authority tick admission, multiplayer time policy and ordered climate clocks.
 //! A sleep substep never advances the network tick.
 use super::{entities::*, *};
+use sc_world::{protocol::ServerMessage, weather::Effect as WeatherEffect};
 
 #[derive(Resource)]
 pub struct WorldTime {
@@ -35,7 +36,7 @@ pub enum Operation {
         season: u8,
     },
     CyclePeriod,
-    ToggleFog,
+    ToggleWeather(WeatherEffect),
 }
 #[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
@@ -240,13 +241,13 @@ fn process(
                 let elapsed = state.elapsed;
                 events.period = Some(state.calendar.next_period(elapsed));
             }
-            Operation::ToggleFog => {
+            Operation::ToggleWeather(effect) => {
                 if !state.weather.enabled {
-                    events.error = Some("Fog changes require weather effects".into());
+                    events.error = Some("Weather effects are disabled".into());
                     return;
                 }
                 let elapsed = state.elapsed;
-                state.weather.toggle_manual_fog(elapsed);
+                state.weather.toggle(effect, elapsed);
             }
         }
         frame.age = state.elapsed;
@@ -307,21 +308,29 @@ impl AuthorityWorld {
             return Err(error);
         }
         let period = events.period.ok_or("Calendar period result is missing")?;
-        self.world
-            .resource_mut::<effects::Outbox>()
-            .0
-            .push((player, sc_world::protocol::ServerMessage::TimeNotice(period)));
+        self.outbox_mut()
+            .push((player, ServerMessage::TimeNotice(period)));
         self.request_save(true);
         Ok(())
     }
-    pub fn toggle_fog(&mut self) -> Result<(), String> {
+    pub fn toggle_weather(
+        &mut self,
+        player: PlayerId,
+        effect: WeatherEffect,
+    ) -> Result<(), String> {
         self.world.insert_resource(self.phase_frame());
-        let events = run_time_step(&mut self.world, Operation::ToggleFog);
+        let events = run_time_step(&mut self.world, Operation::ToggleWeather(effect));
         if let Some(error) = events.error {
             return Err(error);
         }
         let weather = self.time().weather_view();
+        let started = match effect {
+            WeatherEffect::Precipitation => weather.precipitation_started,
+            WeatherEffect::Fog => weather.fog_started,
+        };
         self.terrain_mut().weather = weather;
+        self.outbox_mut()
+            .push((player, ServerMessage::WeatherNotice { effect, started }));
         self.request_save(true);
         Ok(())
     }

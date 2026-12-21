@@ -326,7 +326,12 @@ ui-delay-invalid = 无法编辑此延时或物品。
 ui-too-many-creatures = 生物数量过多
 
 ui-lightning-button = 闪电
+ui-precipitation-button = 降水
+ui-precipitation-on = 已开启降水
+ui-precipitation-off = 已关闭降水
 ui-fog-button = 雾
+ui-fog-on = 已开启雾
+ui-fog-off = 已关闭雾
 ui-time-button = 时间 [T]
 ui-touch-time-button = 时间
 ui-time-pointer-hint = 按住 Alt 可用鼠标点击

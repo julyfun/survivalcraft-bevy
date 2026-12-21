@@ -226,27 +226,21 @@ fn time_controls_authority_permissions_replication_and_persistence() {
 }
 
 #[test]
-fn fog_controls_authority_permissions_replication_and_persistence() {
+fn weather_controls_authority_permissions_replication_and_persistence() {
+    fn wait_weather(h: &mut Harness, check: fn(&sc_world::weather::View) -> bool) {
+        h.wait(|h| h.peers.iter().all(|p| p.weather.as_ref().is_some_and(check)))
+            .unwrap();
+    }
+
     for mode in Mode::ALL {
         let (mut h, local, tcp) = harness(mode, true);
         let elapsed = h.runtime.core.simulation.time().elapsed;
-        let sequence = h.peers[local].send(Intent::ToggleFog).unwrap();
-        h.wait(|h| h.peers[local].accepted(sequence).is_some())
-            .unwrap();
-        assert_eq!(
-            h.peers[local].accepted(sequence),
-            Some(mode == Mode::Creative),
-            "{}",
-            mode.name()
-        );
+        for intent in [Intent::TogglePrecipitation, Intent::ToggleFog] {
+            inventory_command(&mut h, local, intent, mode == Mode::Creative).unwrap();
+        }
         assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
         if mode == Mode::Creative {
-            h.wait(|h| {
-                h.peers
-                    .iter()
-                    .all(|p| p.weather.as_ref().is_some_and(|w| w.enabled && w.fog_started))
-            })
-            .unwrap();
+            wait_weather(&mut h, |w| w.enabled && w.precipitation_started && w.fog_started);
             inventory_command(
                 &mut h,
                 local,
@@ -257,12 +251,7 @@ fn fog_controls_authority_permissions_replication_and_persistence() {
                 true,
             )
             .unwrap();
-            h.wait(|h| {
-                h.peers
-                    .iter()
-                    .all(|p| p.weather.as_ref().is_some_and(|w| w.fog_intensity > 0.))
-            })
-            .unwrap();
+            wait_weather(&mut h, |w| w.precipitation > 0. && w.fog_intensity > 0.);
             let save_after_tick = h.runtime.core.tick() + 1;
             h.peers[tcp].saved_tick = 0;
             let save_seq = h.peers[tcp].send(Intent::Save).unwrap();
@@ -274,20 +263,20 @@ fn fog_controls_authority_permissions_replication_and_persistence() {
             let restored = Core::open(h.runtime.core.launch_config(), catalog()).unwrap();
             let t = restored.simulation.time();
             assert!(t.weather.enabled);
+            assert!(t.weather.precipitation_started(t.elapsed));
+            assert!(t.weather.precipitation_end.is_none());
             assert!(t.weather.fog_started(t.elapsed));
             assert!(t.weather.fog_end.is_none());
 
+            inventory_command(&mut h, tcp, Intent::TogglePrecipitation, true).unwrap();
+            wait_weather(&mut h, |w| !w.precipitation_started && w.fog_started);
             inventory_command(&mut h, tcp, Intent::ToggleFog, true).unwrap();
-            h.wait(|h| {
-                h.peers
-                    .iter()
-                    .all(|p| p.weather.as_ref().is_some_and(|w| !w.fog_started))
-            })
-            .unwrap();
+            wait_weather(&mut h, |w| !w.precipitation_started && !w.fog_started);
         }
     }
 
-    // Weather-disabled Creative world must reject ToggleFog.
     let (mut h, local, _) = harness(Mode::Creative, false);
-    inventory_command(&mut h, local, Intent::ToggleFog, false).unwrap();
+    for intent in [Intent::TogglePrecipitation, Intent::ToggleFog] {
+        inventory_command(&mut h, local, intent, false).unwrap();
+    }
 }

@@ -26,6 +26,7 @@ pub struct MoreActionSpec {
 
 #[derive(Component, Clone, Copy)]
 pub enum MoreAction {
+    Precipitation,
     Fog,
     Lightning,
     Time,
@@ -61,10 +62,17 @@ fn actions(menu: Option<&MoreMenu>) -> impl Iterator<Item = MoreAction> + '_ {
 }
 
 impl MoreAction {
-    const ALL: [Self; 4] = [Self::Fog, Self::Lightning, Self::Time, Self::Chat];
+    const ALL: [Self; 5] = [
+        Self::Precipitation,
+        Self::Fog,
+        Self::Lightning,
+        Self::Time,
+        Self::Chat,
+    ];
 
     fn binding(self) -> &'static ActionSpec {
         match self {
+            Self::Precipitation => keybindings::PRECIPITATION,
             Self::Fog => keybindings::FOG,
             Self::Lightning => keybindings::LIGHTNING,
             Self::Time => keybindings::TIME,
@@ -75,6 +83,7 @@ impl MoreAction {
 
     fn intent(self) -> Option<Intent> {
         Some(match self {
+            Self::Precipitation => Intent::TogglePrecipitation,
             Self::Fog => Intent::ToggleFog,
             Self::Lightning => Intent::SummonLightning,
             Self::Time => Intent::CycleTime,
@@ -89,7 +98,7 @@ impl MoreAction {
         }
         creative_visible(game)
             && match self {
-                Self::Fog => game.weather.enabled,
+                Self::Precipitation | Self::Fog => game.weather.enabled,
                 Self::Lightning => true,
                 Self::Time => game.environment.mode == 0,
                 Self::Chat => unreachable!(),
@@ -99,6 +108,8 @@ impl MoreAction {
 
     fn rect(self, active: bool) -> Option<Rect> {
         Some(match (self, active) {
+            (Self::Precipitation, false) => Rect::new(463., 595., 527., 655.),
+            (Self::Precipitation, true) => Rect::new(199., 623., 263., 683.),
             (Self::Fog, false) => Rect::new(529., 595., 593., 655.),
             (Self::Fog, true) => Rect::new(133., 623., 197., 683.),
             (Self::Lightning, false) => Rect::new(505., 265., 573., 329.),
@@ -302,6 +313,7 @@ pub fn update(
             .set_if_neq(display);
         let active = match action {
             MoreAction::Chat => composer.expanded(&game),
+            MoreAction::Precipitation => pressed || game.weather.precipitation_started,
             MoreAction::Fog => pressed || game.weather.fog_started,
             _ => pressed,
         };

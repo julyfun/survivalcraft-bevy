@@ -329,7 +329,12 @@ ui-delay-invalid = This delay or item cannot be edited.
 ui-too-many-creatures = Too many creatures
 
 ui-lightning-button = Lightning
+ui-precipitation-button = Rain
+ui-precipitation-on = Precipitation On
+ui-precipitation-off = Precipitation Off
 ui-fog-button = Fog
+ui-fog-on = Fog On
+ui-fog-off = Fog Off
 ui-time-button = Time [T]
 ui-touch-time-button = Time
 ui-time-pointer-hint = Hold Alt to click

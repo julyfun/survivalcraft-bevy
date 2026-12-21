@@ -2,9 +2,16 @@
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Effect {
+    Precipitation,
+    Fog,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub enabled: bool,
+    pub precipitation_started: bool,
     pub fog_started: bool,
     pub precipitation: f32,
     pub lightning: f32,
@@ -82,9 +89,8 @@ impl State {
     }
     pub fn precipitation_started(&self, time: f64) -> bool {
         time >= self.precipitation_start
-            && time
+            && time + f64::from(self.precipitation_ramp)
                 < self.precipitation_end.unwrap_or(f64::INFINITY)
-                    - f64::from(self.precipitation_ramp)
     }
     pub fn fog_started(&self, time: f64) -> bool {
         time >= self.fog_start
@@ -108,11 +114,14 @@ impl State {
         self.fog_ramp = 3.;
         self.fog_end = Some(time + 3.);
     }
-    pub fn toggle_manual_fog(&mut self, time: f64) {
-        if self.fog_started(time) {
-            self.manual_fog_end(time);
-        } else {
-            self.manual_fog_start(time);
+    pub fn toggle(&mut self, effect: Effect, time: f64) {
+        match effect {
+            Effect::Precipitation if self.precipitation_started(time) => {
+                self.manual_precipitation_end(time)
+            }
+            Effect::Precipitation => self.manual_precipitation_start(time),
+            Effect::Fog if self.fog_started(time) => self.manual_fog_end(time),
+            Effect::Fog => self.manual_fog_start(time),
         }
     }
     pub fn update(&mut self, time: f64, dt: f32, season: u8) {
@@ -189,6 +198,7 @@ impl State {
     pub fn view(&self, time: f64) -> View {
         View {
             enabled: self.enabled,
+            precipitation_started: self.enabled && self.precipitation_started(time),
             fog_started: self.enabled && self.fog_started(time),
             precipitation: self.precipitation,
             lightning: self.lightning,
@@ -445,21 +455,40 @@ mod tests {
     }
 
     #[test]
+    fn precipitation_toggle_tracks_schedule_independently_of_intensity() {
+        use super::Effect::Precipitation;
+        let mut state = super::State::new(7);
+        state.toggle(Precipitation, 0.);
+        assert!(state.view(0.).precipitation_started);
+        assert_eq!(state.precipitation, 0.);
+        state.update_precipitation(0.1, 0.1, 0);
+        state.toggle(Precipitation, 0.1);
+        assert!(!state.view(0.1).precipitation_started);
+        assert_eq!(state.precipitation, 0.1);
+        assert_eq!(state.precipitation_end, Some(1.1));
+        state.toggle(Precipitation, 0.1);
+        assert!(state.view(0.1).precipitation_started);
+        state.enabled = false;
+        assert!(!state.view(0.1).precipitation_started);
+    }
+
+    #[test]
     fn manual_fog_toggle_handles_boundaries_and_view_state() {
+        use super::Effect::Fog;
         let mut state = super::State::new(7);
         assert!(state.view(0.).enabled);
         assert!(!state.view(0.).fog_started);
 
         // Start, ramp partially, stop mid-fade at power-of-two crossing (62.1), and re-start.
-        state.toggle_manual_fog(60.1);
+        state.toggle(Fog, 60.1);
         assert!(state.view(60.1).fog_started);
         state.update_fog(62.1, 1.5, 0);
         assert!(state.fog_intensity > 0. && state.fog_intensity < 1.);
-        state.toggle_manual_fog(62.1);
+        state.toggle(Fog, 62.1);
         assert!(!state.view(62.1).fog_started);
         state.update_fog(63.1, 1.0, 0);
         assert!(state.fog_intensity > 0.);
-        state.toggle_manual_fog(63.1);
+        state.toggle(Fog, 63.1);
         assert!(state.view(63.1).fog_started);
 
         // Natural fog window can also be ended manually.
@@ -467,7 +496,7 @@ mod tests {
         state.fog_end = Some(400.);
         state.fog_ramp = 25.;
         assert!(state.view(150.).fog_started);
-        state.toggle_manual_fog(150.);
+        state.toggle(Fog, 150.);
         assert!(!state.view(150.).fog_started);
 
         // Disabled weather always reports enabled=false, fog_started=false in View.
