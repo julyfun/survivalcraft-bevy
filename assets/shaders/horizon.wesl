@@ -44,7 +44,7 @@ fn texture_detail(in: Surface, dir: u32, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
     let limit = min(0.5, exp2(max_lod) / size);
     let weight = 1.0 - smoothstep(0.3 * limit, limit, footprint);
     if weight <= 0.0 { return 1.0; }
-    let plane = select(select(world.xy, world.zy, (dir & 1u) != 0u), world.xz, dir == 4u);
+    let plane = select(select(world.xy, world.zy, (dir & 1u) != 0u), world.xz, dir >= 4u);
     let lod = log2(max(1.0, footprint * size));
     let index = u32(in.tile.x);
     let slot = vec2<f32>(vec2<u32>(index % 16u, index / 16u));
@@ -73,9 +73,9 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
     let code = u32(in.color.a);
     let dir = code >> 1u;
-    // A wall on a chunk boundary belongs to the taller column behind it.
-    let inward = array<vec2<f32>, 5>(
-        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0)
+    // A wall on a chunk boundary belongs to the solid interval behind it.
+    let inward = array<vec2<f32>, 6>(
+        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0), vec2(0.0)
     )[dir];
     let chunk = vec2<i32>(floor((in.world_position.xz + inward) / 16.0)) - mask.origin;
     if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {

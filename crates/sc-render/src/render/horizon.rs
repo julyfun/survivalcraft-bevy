@@ -16,7 +16,9 @@ use sc_client::{
 };
 use sc_core::noise::Geography;
 use sc_world::{
-    horizon::{Cover, HorizonQuality, LiveSettings, Sample, Tile, TileKey, sample_with_footprint},
+    horizon::{
+        Cover, HorizonQuality, LiveSettings, Sample, Samples, Tile, TileKey, sample_with_footprint,
+    },
     terrain::Terrain,
 };
 
@@ -137,23 +139,29 @@ struct Surface<'a> {
     tiles: &'a Tiles,
     geo: &'a Geography,
     flat: bool,
-    high: bool,
+    settings: HorizonOptions,
 }
 
 #[derive(Clone, Copy)]
-struct Column {
-    p: IVec2,
-    sample: Sample,
+enum Column<'a> {
+    Single(Sample),
+    Live(&'a Samples, usize),
 }
 
-impl Column {
-    fn height(self) -> f32 {
-        f32::from(self.sample.height)
-            + if self.sample.cover == Cover::Snow {
-                1.125
-            } else {
-                1.
-            }
+impl Column<'_> {
+    // Highest first, with exclusive top edges including any thin snow.
+    fn layers(self) -> impl Iterator<Item = (f32, f32, Sample)> {
+        let (single, live) = match self {
+            Self::Single(s) => (Some((0, s)), None),
+            Self::Live(tile, i) => (None, Some(tile.layers(i))),
+        };
+        single
+            .into_iter()
+            .chain(live.into_iter().flatten())
+            .map(|(low, s)| {
+                let high = f32::from(s.height) + if s.cover == Cover::Snow { 1.125 } else { 1. };
+                (f32::from(low), high, s)
+            })
     }
 }
 
@@ -167,8 +175,8 @@ struct Face {
     tint: [u8; 3],
 }
 
-impl Surface<'_> {
-    fn at(&self, grid: Grid, p: IVec2, revisions: &mut Revisions) -> Option<Sample> {
+impl<'a> Surface<'a> {
+    fn at(&self, grid: Grid, p: IVec2, revisions: &mut Revisions) -> Option<Column<'a>> {
         let distance = (p - grid.center).abs().max_element();
         if let Some(layer) = grid.live.filter(|l| distance <= l.radius) {
             let key = TileKey::at(p, layer.step as u16);
@@ -176,15 +184,25 @@ impl Surface<'_> {
             revisions.insert(key, tile.map(|t| t.revision));
             if let Some(tile) = tile {
                 let local = (p - key.origin()) / layer.step;
-                return tile.samples.top((local.x + 16 * local.y) as usize);
+                let i = (local.x + 16 * local.y) as usize;
+                return if self.settings.multi_layer {
+                    Some(Column::Live(&tile.samples, i))
+                } else {
+                    tile.samples.top(i).map(Column::Single)
+                };
             }
         }
-        grid.seed
-            .then(|| sample_with_footprint(self.geo, self.flat, p, self.high.then_some(grid.step)))
+        grid.seed.then(|| {
+            Column::Single(sample_with_footprint(
+                self.geo,
+                self.flat,
+                p,
+                self.settings.detailed().then_some(grid.step),
+            ))
+        })
     }
 
-    fn face(&self, column: Column, dir: usize, low: f32) -> Face {
-        let Column { p, sample } = column;
+    fn face(&self, p: IVec2, sample: Sample, dir: usize, low: f32, high: f32) -> Face {
         let value = if dir == 4 {
             sample.top_value()
         } else {
@@ -204,7 +222,7 @@ impl Surface<'_> {
         let tint = Color::linear_rgb(r, g, b).to_srgba().to_vec3();
         Face {
             low,
-            high: column.height(),
+            high,
             dir,
             id,
             slot,
@@ -212,15 +230,114 @@ impl Surface<'_> {
         }
     }
 
-    fn wall(&self, dir: usize, a: Option<Column>, b: Option<Column>) -> Option<Face> {
-        let (a, b) = (a?, b?);
-        if a.height() > b.height() {
-            Some(self.face(a, dir, b.height()))
-        } else if a.height() < b.height() {
-            Some(self.face(b, dir + 2, a.height()))
-        } else {
-            None
+    fn caps(&self, p: IVec2, column: Column, faces: &mut Faces) {
+        let mut layers = column.layers().peekable();
+        let mut ceiling = f32::INFINITY;
+        while let Some((low, high, s)) = layers.next() {
+            if high < ceiling {
+                faces.push(self.face(p, s, 4, high, high));
+            }
+            if low > 0. && layers.peek().is_none_or(|&(_, top, _)| top < low) {
+                faces.push(self.face(p, s, 5, low, low));
+            }
+            ceiling = low;
         }
+    }
+
+    fn walls(
+        &self,
+        dir: usize,
+        a: Option<(IVec2, Column)>,
+        b: Option<(IVec2, Column)>,
+        faces: &mut Faces,
+    ) {
+        // A missing tile is unknown. A received column with no layers is air.
+        let (Some(a), Some(b)) = (a, b) else { return };
+        for ((p, column), neighbor, dir) in [(a, b.1, dir), (b, a.1, dir + 2)] {
+            for (low, mut high, s) in column.layers() {
+                for (bottom, top, _) in neighbor.layers() {
+                    if top <= low {
+                        break;
+                    }
+                    if bottom >= high {
+                        continue;
+                    }
+                    if top < high {
+                        faces.push(self.face(p, s, dir, top, high));
+                    }
+                    high = bottom;
+                    if high <= low {
+                        break;
+                    }
+                }
+                if high > low {
+                    faces.push(self.face(p, s, dir, low, high));
+                }
+            }
+        }
+    }
+}
+
+// A cell can contain several independent faces. Merge by face, not layer index.
+struct Faces {
+    items: Vec<Option<Face>>,
+    offsets: Vec<usize>,
+}
+
+impl Faces {
+    fn new(capacity: usize) -> Self {
+        let mut offsets = Vec::with_capacity(capacity + 1);
+        offsets.push(0);
+        Self {
+            items: Vec::with_capacity(capacity),
+            offsets,
+        }
+    }
+
+    fn push(&mut self, face: Face) {
+        self.items.push(Some(face));
+    }
+
+    fn finish_cell(&mut self) -> bool {
+        let occupied = self.offsets.last() != Some(&self.items.len());
+        self.offsets.push(self.items.len());
+        occupied
+    }
+
+    fn merge(&mut self, side: usize, mut emit: impl FnMut(usize, usize, usize, Face)) {
+        let cell = |i: usize| self.offsets[i]..self.offsets[i + 1];
+        let count = self.offsets.len() - 1;
+        for i in 0..count {
+            for k in cell(i) {
+                let Some(face) = self.items[k].take() else {
+                    continue;
+                };
+                let matches = |j| self.items[cell(j)].contains(&Some(face));
+                let width = 1
+                    + (i + 1..(i / side + 1) * side)
+                        .take_while(|&j| matches(j))
+                        .count();
+                let height = 1
+                    + (i + side..count)
+                        .step_by(side)
+                        .take_while(|&j| (j..j + width).all(matches))
+                        .count();
+                emit(i, width, height, face);
+                if width == 1 && height == 1 {
+                    continue;
+                }
+                for row in 0..height {
+                    let start = i + row * side;
+                    for slot in &mut self.items[self.offsets[start]..self.offsets[start + width]] {
+                        if *slot == Some(face) {
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+        }
+        self.items.clear();
+        self.offsets.truncate(1);
     }
 }
 
@@ -246,7 +363,7 @@ impl Quads {
         // Alpha packs the face direction and a land bit for the chunk mask and detail.
         let code = 2 * face.dir + usize::from(!sc_world::fluids::is_water(face.id));
         self.colors.extend([rgb.extend(code as f32).to_array(); 4]);
-        if surface.high {
+        if surface.settings.detailed() {
             self.tiles
                 .extend([[face.slot as f32, avg.element_sum() / 3.]; 4]);
         }
@@ -294,10 +411,10 @@ impl Ring {
         )
     }
 
-    fn build(
+    fn build<'a>(
         self,
         surface: &Surface,
-        mut sample: impl FnMut(Grid, IVec2) -> Option<Sample>,
+        mut sample: impl FnMut(Grid, IVec2) -> Option<Column<'a>>,
     ) -> (Vec<u32>, Quads) {
         let side = (2 * self.half) as usize;
         let Grid { step, center, .. } = self.grid;
@@ -305,50 +422,40 @@ impl Ring {
         let offset = |i: usize| origin + IVec2::new((i % side) as i32, (i / side) as i32) * step;
         let mut cells = vec![0u32; (side * side).div_ceil(32)];
         let mut columns = Vec::with_capacity(side * side);
-        let mut tops = Vec::with_capacity(side * side);
+        let mut faces = Faces::new(side * side);
         for i in 0..side * side {
             let p = center + offset(i);
             let column = if self.carved(p) {
                 None
             } else {
-                sample(self.grid, p).map(|sample| Column { p, sample })
+                sample(self.grid, p).map(|c| (p, c))
             };
             columns.push(column);
-            tops.push(column.map(|c| {
+            if let Some((p, c)) = column {
+                surface.caps(p, c, &mut faces);
+            }
+            if faces.finish_cell() {
                 cells[i / 32] |= 1 << (i % 32);
-                surface.face(c, 4, c.height())
-            }));
+            }
         }
 
         let mut quads = Quads::default();
-        for i in 0..tops.len() {
-            let Some(face) = tops[i] else { continue };
-            let width = tops[i..(i / side + 1) * side]
-                .iter()
-                .take_while(|&&f| f == Some(face))
-                .count();
-            let mut height = 0;
-            for row in tops[i..].chunks_mut(side) {
-                if !row[..width].iter().all(|&f| f == Some(face)) {
-                    break;
-                }
-                row[..width].fill(None);
-                height += 1;
-            }
+        faces.merge(side, |i, w, h, face| {
             quads.push(
                 surface,
                 offset(i),
-                IVec2::new(width as i32, height) * step,
+                IVec2::new(w as i32, h as i32) * step,
                 face,
-            );
-        }
+            )
+        });
 
-        let mut walls = Vec::with_capacity(side);
+        let mut edges = Vec::with_capacity(side + 1);
         for (dir, across, along, stride) in
             [(1, IVec2::X, IVec2::Y, 1), (0, IVec2::Y, IVec2::X, side)]
         {
             for line in 1..side {
-                walls.clear();
+                edges.clear();
+                edges.push(0);
                 let start = origin + across * line as i32 * step;
                 for k in 0..side {
                     let i = line * stride + k * (side / stride);
@@ -366,21 +473,25 @@ impl Ring {
                         };
                         for j in 0..step / fine.step {
                             let q = first + along * j * fine.step;
-                            let c = sample(fine, q).map(|sample| Column { p: q, sample });
-                            walls.push((fine.step, surface.wall(dir, a.or(c), b.or(c))));
+                            let c = sample(fine, q).map(|c| (q, c));
+                            surface.walls(dir, a.or(c), b.or(c), &mut faces);
+                            faces.finish_cell();
+                            edges.push(k as i32 * step + (j + 1) * fine.step);
                         }
                     } else {
-                        walls.push((step, surface.wall(dir, a, b)));
+                        surface.walls(dir, a, b, &mut faces);
+                        faces.finish_cell();
+                        edges.push((k as i32 + 1) * step);
                     }
                 }
-                let mut p = start;
-                for run in walls.chunk_by(|a, b| a.1 == b.1) {
-                    let size = along * run.iter().map(|w| w.0).sum::<i32>();
-                    if let Some(face) = run[0].1 {
-                        quads.push(surface, p, size, face);
-                    }
-                    p += size;
-                }
+                faces.merge(edges.len() - 1, |i, w, _, face| {
+                    quads.push(
+                        surface,
+                        start + along * edges[i],
+                        along * (edges[i + w] - edges[i]),
+                        face,
+                    )
+                });
             }
         }
         (cells, quads)
@@ -629,7 +740,7 @@ impl Horizon {
         let tiles = tiles.clone();
         let geo = Geography::new(world.seed, world.continent());
         let flat = world.flat;
-        let high = self.settings.detailed();
+        let settings = self.settings;
         let palette = Palette {
             averages: atlas.averages.clone(),
             slots: world.tiles,
@@ -641,7 +752,7 @@ impl Horizon {
                 tiles: &tiles,
                 geo: &geo,
                 flat,
-                high,
+                settings,
             };
             batch.extend(missing.into_iter().map(|ring| ring.mesh(&surface)));
             batch
@@ -789,17 +900,23 @@ mod tests {
             geo,
             tiles,
             flat: true,
-            high: false,
+            settings: HorizonOptions::default(),
+        }
+    }
+
+    fn layer(height: u16, block_value: u32) -> Sample {
+        Sample {
+            height,
+            block_value,
+            ..default()
         }
     }
 
     fn tile(key: TileKey, revision: u64, height: u16) -> Arc<Tile> {
         let mut samples = sc_world::horizon::Samples::default();
         let s = Sample {
-            height,
-            block_value: 7,
             climate: 0xcc,
-            cover: Cover::None,
+            ..layer(height, 7)
         };
         for i in 0..256 {
             samples.insert(i, s.climate, &[(0, s)]);
@@ -816,24 +933,18 @@ mod tests {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
         let mut sampler = surface(&geo, &tiles);
-        sampler.high = true;
+        sampler.settings.quality = High;
         sampler.palette.slots[61] = 42;
         let ring = sources(true, false).rings(Vec2::ZERO, 0)[0];
         let (cells, mesh) = ring.build(&sampler, |_, p| {
-            Some(if p.x < 0 {
+            Some(Column::Single(if p.x < 0 {
                 Sample {
-                    height: 90,
-                    block_value: 8,
                     cover: Cover::Snow,
-                    ..default()
+                    ..layer(90, 8)
                 }
             } else {
-                Sample {
-                    height: 80,
-                    block_value: 7,
-                    ..default()
-                }
-            })
+                layer(80, 7)
+            }))
         });
         assert_eq!(mesh.positions.len(), 12);
         assert_eq!(mesh.indices.len(), 18);
@@ -858,6 +969,96 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_tree_layers_expose_only_the_gaps_between_bridges() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let sampler = surface(&geo, &tiles);
+        let mut data = Samples::default();
+        data.insert(
+            0,
+            0,
+            &[(15, layer(18, 12)), (10, layer(14, 9)), (0, layer(9, 8))],
+        );
+        data.insert(
+            1,
+            0,
+            &[(17, layer(19, 4)), (12, layer(12, 4)), (0, layer(9, 8))],
+        );
+        let at = |i| (IVec2::X * i as i32, Column::Live(&data, i));
+        let mut faces = Faces::new(4);
+        sampler.caps(at(0).0, at(0).1, &mut faces);
+        sampler.walls(1, Some(at(0)), Some(at(1)), &mut faces);
+        let spans = faces
+            .items
+            .iter()
+            .flatten()
+            .map(|f| (f.dir, f.id, f.low, f.high))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                (4, 12, 19., 19.),
+                (1, 12, 15., 17.),
+                (1, 9, 13., 15.),
+                (1, 9, 10., 12.),
+                (3, 4, 19., 20.)
+            ]
+        );
+        faces.items.clear();
+        sampler.walls(1, Some(at(0)), None, &mut faces);
+        assert!(faces.items.is_empty());
+        sampler.walls(1, Some(at(0)), Some(at(2)), &mut faces);
+        assert_eq!(faces.items.len(), 3);
+    }
+
+    #[test]
+    fn bridge_merges_both_caps_and_the_ground_across_layer_indices() {
+        let geo = Geography::new(1, default());
+        let key = TileKey::at(IVec2::ZERO, 1);
+        let mut samples = Samples::default();
+        for i in 0..256 {
+            let runs = [(20, layer(21, 3)), (0, layer(9, 8))];
+            samples.insert(i, 0, &runs[usize::from(i % 16 >= 8)..]);
+        }
+        let tiles = Tiles::from([(
+            key,
+            Arc::new(Tile {
+                key,
+                revision: 1,
+                samples,
+            }),
+        )]);
+        let mut sampler = surface(&geo, &tiles);
+        sampler.settings.quality = Ultra;
+        let mut s = sources(false, true);
+        s.options.quality = Ultra;
+        s.live.quality = Ultra;
+        let ring = s.rings(Vec2::ZERO, 64)[0];
+        for multi in [false, true] {
+            sampler.settings.multi_layer = multi;
+            let mut deps = Revisions::new();
+            let (cells, q) = ring.build(&sampler, |grid, p| sampler.at(grid, p, &mut deps));
+            assert_eq!(cells.iter().map(|v| v.count_ones()).sum::<u32>(), 256);
+            assert_eq!(q.positions.len(), if multi { 16 } else { 12 });
+            let mut underside = false;
+            for (n, quad) in q.positions.chunks_exact(4).enumerate() {
+                let [a, b, c, _] = std::array::from_fn(|i| Vec3::from_array(quad[i]));
+                let normal = (b - a).cross(c - a);
+                if normal.y < 0. {
+                    underside = true;
+                    assert_eq!((a.y, normal.y), (20., -128.));
+                    assert_eq!(q.colors[4 * n], [0.5, 0.5, 0.5, 11.]);
+                } else if normal.y == 0. {
+                    assert_eq!(normal.x, if multi { 32. } else { 192. });
+                } else if a.y == 10. {
+                    assert_eq!(normal.y, if multi { 256. } else { 128. });
+                }
+            }
+            assert_eq!(underside, multi);
+        }
+    }
+
+    #[test]
     fn shifted_seams_close_once_per_fine_cell_in_both_directions() {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
@@ -868,19 +1069,23 @@ mod tests {
         for ring in &rings[1..=2] {
             let fine = ring.finer.unwrap();
             let radius = ring.half * ring.grid.step / 2;
+            let mut data = Samples::default();
+            for i in 0..2 {
+                data.insert(
+                    i,
+                    0,
+                    &[(100, layer(102, 3)), (0, layer(79 + i as u16 * 2, 7))],
+                );
+            }
             let (_, mesh) = ring.build(&sampler, |g, p| {
-                let height = if g == fine {
+                Some(if g == fine {
                     let q = (p - fine.center) / fine.step;
-                    if (q.x + q.y) & 1 == 0 { 79 } else { 81 }
+                    Column::Live(&data, ((q.x + q.y) & 1) as usize)
                 } else {
-                    80
-                };
-                Some(Sample {
-                    height,
-                    block_value: 7,
-                    ..default()
+                    Column::Single(layer(80, 7))
                 })
             });
+            let mut upper = 0;
             let mut sides = [0; 4];
             let mut area = 0;
             for quad in mesh.positions.chunks_exact(4) {
@@ -889,15 +1094,21 @@ mod tests {
                 if n.y != 0. {
                     area += n.y as i32;
                 } else {
-                    assert_eq!(n.length(), fine.step as f32);
                     let mid = (a + c) * 0.5;
                     let p = ring.grid.center - fine.center + mid.xz().as_ivec2();
                     assert_eq!(p.abs().max_element(), radius);
                     assert_eq!(n.xz().dot(p.as_vec2()) > 0., mid.y > 81.);
+                    if mid.y > 100. {
+                        assert_eq!(n.length(), (6 * radius) as f32);
+                        upper += 1;
+                        continue;
+                    }
+                    assert_eq!(n.length(), fine.step as f32);
                     let axis = if p.x.abs() == radius { 0 } else { 2 };
                     sides[axis + usize::from(p.max_element() == radius)] += 1;
                 }
             }
+            assert_eq!(upper, 4);
             assert_eq!(area, 12 * radius * radius);
             assert_eq!(sides, [2 * radius / fine.step; 4]);
         }
@@ -912,11 +1123,7 @@ mod tests {
         s.options.quality = Ultra;
         let ring = s.rings(Vec2::ZERO, 0)[0];
         let (_, mesh) = ring.build(&sampler, |_, p| {
-            Some(Sample {
-                height: 80 + ((p.x + p.y) & 1) as u16,
-                block_value: 7,
-                ..default()
-            })
+            Some(Column::Single(layer(80 + ((p.x + p.y) & 1) as u16, 7)))
         });
         let n = 2 * ring.half as u32;
         let vertices = 4 * (n * n + 2 * n * (n - 1));
@@ -937,7 +1144,7 @@ mod tests {
         let mesh = low[0].mesh(&sampler).1.unwrap();
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
         s.options.quality = High;
-        sampler.high = true;
+        sampler.settings.quality = High;
         sampler.flat = false;
         let high = s.rings(eye, 64);
         assert!(low[3..] == high[3..]);
@@ -962,8 +1169,9 @@ mod tests {
         let mut tiles = Tiles::from([(key, tile(key, 1, 180))]);
         let read = |seed, live, tiles: &Tiles| {
             let plan = sources(seed, live).rings(Vec2::ZERO, 0);
-            let ring = *plan.first()?;
-            surface(&geo, tiles).at(ring.grid, p, &mut Revisions::new())
+            let grid = plan.first()?.grid;
+            let column = surface(&geo, tiles).at(grid, p, &mut Revisions::new())?;
+            column.layers().next().map(|l| l.2)
         };
         assert!(read(false, false, &tiles).is_none());
         let seed = read(true, false, &tiles).unwrap();
@@ -975,8 +1183,9 @@ mod tests {
         s.options.quality = High;
         let ring = s.rings(Vec2::ZERO, 0)[0];
         let mut sampler = surface(&geo, &tiles);
-        sampler.high = true;
-        assert_eq!(sampler.at(ring.grid, p, &mut Revisions::new()), Some(live));
+        sampler.settings.quality = High;
+        let column = sampler.at(ring.grid, p, &mut Revisions::new()).unwrap();
+        assert_eq!(column.layers().next().unwrap().2, live);
         tiles.clear();
         assert_eq!(read(true, true, &tiles), Some(seed));
         assert_eq!(read(false, true, &tiles), None);
@@ -1076,7 +1285,7 @@ mod tests {
         let v = surface(&geo, &tiles)
             .at(plan[0].grid, p, &mut deps)
             .unwrap();
-        assert_eq!(v.height, 100);
+        assert_eq!(v.layers().next().unwrap().2.height, 100);
         assert_eq!(deps.len(), 1);
         let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);
