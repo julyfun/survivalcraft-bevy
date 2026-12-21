@@ -31,9 +31,9 @@ fn factor(air:AirFog,eye:vec3<f32>,point:vec3<f32>)->f32 {
     var base=clamp(air.haze.y*(distance-air.haze.x),0.0,1.0);
     let extension = air.haze.w - 1.0;
     if extension > 0.0 {
-        // Denser air near sea level, with zero residual contrast at the horizon.
-        let extinction = 2.25 - 1.25 * smoothstep(64.0, 192.0, point.y);
-        let transmission = (1.0 - smoothstep(0.0, 1.0, base)) * exp2(-extinction * base);
+        // Denser air near sea level, using physical distance so long view limits stay hazy.
+        let scale = mix(1600.0, 3200.0, smoothstep(64.0, 192.0, point.y));
+        let transmission = (1.0 - smoothstep(0.0, 1.0, base)) * exp2(-max(0.0, distance - air.haze.x) / scale);
         base = mix(base, 1.0 - transmission, extension);
     }
     return clamp(base+average*air.layer.z*distance,0.0,1.0);
