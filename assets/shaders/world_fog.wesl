@@ -29,8 +29,13 @@ fn factor(air:AirFog,eye:vec3<f32>,point:vec3<f32>)->f32 {
     var average=6.0*t*(1.0-t);
     if abs(delta.y)>0.00001 {average=(integral(air,eye.y)-integral(air,point.y))/delta.y;}
     var base=clamp(air.haze.y*(distance-air.haze.x),0.0,1.0);
-    let gain=air.haze.w;
-    if gain>1.0 {base=gain*base/(1.0+(gain-1.0)*base);}
+    let extension = air.haze.w - 1.0;
+    if extension > 0.0 {
+        // Denser air near sea level, with zero residual contrast at the horizon.
+        let extinction = 2.25 - 1.25 * smoothstep(64.0, 192.0, point.y);
+        let transmission = (1.0 - smoothstep(0.0, 1.0, base)) * exp2(-extinction * base);
+        base = mix(base, 1.0 - transmission, extension);
+    }
     return clamp(base+average*air.layer.z*distance,0.0,1.0);
 }
 fn linear_to_srgb(rgb:vec3<f32>)->vec3<f32> {

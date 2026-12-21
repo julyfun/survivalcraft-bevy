@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput,FragmentOutput},
+    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::main_pass_post_lighting_processing,
 };
@@ -11,7 +12,12 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     let input=pbr_input_from_standard_material(in,front);
     var out:FragmentOutput;
     out.color=input.material.base_color;
-    out.color=vec4<f32>(mix(out.color.rgb,sky.fog_color.rgb,sky.parameters.x),out.color.a);
+    var fog = sky.parameters.x;
+    if sky.parameters.y > 0.0 {
+        let elevation = normalize(in.world_position.xyz - view.world_position.xyz).y;
+        fog = mix(fog, 1.0, sky.parameters.y * (1.0 - smoothstep(0.0, 0.1, elevation)));
+    }
+    out.color=vec4<f32>(mix(out.color.rgb,sky.fog_color.rgb,fog),out.color.a);
     out.color=main_pass_post_lighting_processing(input,out.color);
     return out;
 }

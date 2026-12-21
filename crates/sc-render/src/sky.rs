@@ -181,6 +181,13 @@ pub fn update(
         }
         return;
     }
+    // The horizon can fade even when the sky frame is cached.
+    if let Some(fog) = &air.fog
+        && let Some(mut dome) = materials.get_mut(&display.materials[0])
+        && dome.extension.parameters.y != fog.extension
+    {
+        dome.extension.parameters.y = fog.extension;
+    }
     let backdrop = crate::render::horizon::backdrop(air.horizon.distance());
     let mut frame = if let Some(f) = &qa.0 {
         f.clone()

@@ -7,6 +7,9 @@ pub(crate) const HORIZON_VERTICAL: f32 = 0.55;
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
+fn smooth(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
 fn interval(a: f32, b: f32) -> f32 {
     let t = b - a;
     t - t.floor()
@@ -100,16 +103,11 @@ impl Fog {
         self.extension = lerp(ext_a, ext_b, range.blend);
     }
 
-    pub(crate) fn haze_gain(&self) -> f32 {
-        1. + 3. * self.extension
-    }
-
     fn layer_position(&self, y: f32) -> f32 {
         ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.)
     }
     fn integral(&self, y: f32) -> f32 {
-        let t = self.layer_position(y);
-        t * t * (3. - 2. * t) * (self.top - self.bottom) + self.bottom
+        smooth(self.layer_position(y)) * (self.top - self.bottom) + self.bottom
     }
     pub fn factor(&self, eye: [f32; 3], point: [f32; 3], haze: bool) -> f32 {
         let mut v = std::array::from_fn(|i| eye[i] - point[i]);
@@ -125,8 +123,14 @@ impl Fog {
         };
         let base = if haze {
             let t = (self.density * (n - self.start)).clamp(0., 1.);
-            let gain = self.haze_gain();
-            gain * t / (1. + (gain - 1.) * t)
+            if self.extension > 0. {
+                let altitude = ((point[1] - sc_core::noise::SEA as f32) / 128.).clamp(0., 1.);
+                let extinction = 2.25 - 1.25 * smooth(altitude);
+                let transmission = (1. - smooth(t)) * (-extinction * t).exp2();
+                lerp(t, 1. - transmission, self.extension)
+            } else {
+                t
+            }
         } else {
             0.
         };
