@@ -117,6 +117,32 @@ struct StreamState {
     chunks: usize,
 }
 
+#[derive(Default)]
+pub struct PublishedChunk {
+    pub(crate) band: std::ops::Range<u16>,
+    terrain: BTreeMap<i32, Entity>,
+    cutout: BTreeMap<i32, Entity>,
+    fire: BTreeMap<i32, Entity>,
+}
+
+impl PublishedChunk {
+    fn ground(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.terrain.values().chain(self.cutout.values()).copied()
+    }
+
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
+        self.ground()
+            .map(|e| (e, true))
+            .chain(self.fire.values().map(|&e| (e, false)))
+    }
+
+    fn despawn(&self, commands: &mut Commands) {
+        for (entity, _) in self.surfaces() {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Landscape {
     pub lamp_sources: HashMap<IVec2, Vec<(IVec3, u8, u8)>>,
@@ -124,32 +150,20 @@ pub struct Landscape {
     material: Handle<TerrainMaterial>,
     cutout_material: Handle<TerrainMaterial>,
     fire_material: Handle<TerrainMaterial>,
-    cutout_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
-    fire_meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
-    pub meshes: HashMap<IVec2, BTreeMap<i32, Entity>>,
+    pub meshes: HashMap<IVec2, PublishedChunk>,
     horizon: horizon::Horizon,
     jobs: MeshJobs,
     last_stream: Option<StreamState>,
 }
 impl Landscape {
     pub fn has_fire(&self) -> bool {
-        !self.fire_meshes.is_empty()
+        self.meshes.values().any(|chunk| !chunk.fire.is_empty())
     }
     pub fn entities(&self, key: IVec2) -> impl Iterator<Item = Entity> + '_ {
-        [&self.meshes, &self.cutout_meshes]
-            .into_iter()
-            .filter_map(move |layer| layer.get(&key))
-            .flat_map(|m| m.values().copied())
-    }
-    pub(crate) fn surfaces(&self, key: IVec2) -> impl Iterator<Item = (Entity, bool)> + '_ {
-        let fire = self
-            .fire_meshes
+        self.meshes
             .get(&key)
             .into_iter()
-            .flat_map(|m| m.values());
-        self.entities(key)
-            .map(|e| (e, true))
-            .chain(fire.map(|&e| (e, false)))
+            .flat_map(PublishedChunk::ground)
     }
     pub fn reset(&mut self, commands: &mut Commands) {
         self.horizon.clear(commands);
@@ -157,14 +171,8 @@ impl Landscape {
         self.has_lamps = false;
         self.jobs.0.clear();
         self.last_stream = None;
-        for entity in self
-            .meshes
-            .drain()
-            .chain(self.cutout_meshes.drain())
-            .chain(self.fire_meshes.drain())
-            .flat_map(|(_, m)| m.into_values())
-        {
-            commands.entity(entity).despawn();
+        for (_, chunk) in self.meshes.drain() {
+            chunk.despawn(commands);
         }
     }
 }
@@ -1721,21 +1729,13 @@ pub fn stream(
         prev.terrain_revision != client.terrain_revision || prev.chunks != world.chunks.len()
     });
     if window_changed {
-        for geometry in [
-            &mut scene.meshes,
-            &mut scene.cutout_meshes,
-            &mut scene.fire_meshes,
-        ] {
-            geometry.retain(|&key, entities| {
-                let visible = region.contains(key);
-                if !visible {
-                    for &entity in entities.values() {
-                        commands.entity(entity).despawn();
-                    }
-                }
-                visible
-            });
-        }
+        scene.meshes.retain(|&key, chunk| {
+            let visible = region.contains(key);
+            if !visible {
+                chunk.despawn(&mut commands);
+            }
+            visible
+        });
         scene.lamp_sources.retain(|&k, _| region.contains(k));
         scene.has_lamps = scene.lamp_sources.values().any(|v| !v.is_empty());
     }
@@ -1775,28 +1775,26 @@ pub fn stream(
     }
     let mut lamps_updated = false;
     for (k, batch) in scene.jobs.collect(&mut world, region) {
-        let fade = scene
-            .surfaces(k)
+        let chunk = scene.meshes.entry(k).or_default();
+        // collect rejects stale snapshots. Keep the displayed band until its replacement is ready.
+        if batch.sections.is_empty() {
+            chunk.band = world.chunks[&k].band.clone();
+        }
+        let fade = chunk
+            .surfaces()
             .find_map(|(e, _)| displayed.get(e).ok())
             .map(|(tag, &visibility, _)| (MeshTag::new(tag.value & !255), visibility))
             .unwrap_or((MeshTag::default(), Visibility::Hidden));
-        scene.meshes.entry(k).or_default();
         let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
-        for layer in [
-            &mut scene.meshes,
-            &mut scene.cutout_meshes,
-            &mut scene.fire_meshes,
-        ] {
-            if let Some(m) = layer.get_mut(&k) {
-                m.retain(|sy, e| {
-                    if replace(sy) && !batch.parts.contains_key(sy) {
-                        commands.entity(*e).despawn();
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
+        for layer in [&mut chunk.terrain, &mut chunk.cutout, &mut chunk.fire] {
+            layer.retain(|sy, e| {
+                if replace(sy) && !batch.parts.contains_key(sy) {
+                    commands.entity(*e).despawn();
+                    false
+                } else {
+                    true
+                }
+            });
         }
         if let Some(lamps) = scene.lamp_sources.get_mut(&k) {
             lamps.retain(|(p, _, _)| !replace(&(p.y >> 4)));
@@ -1818,20 +1816,20 @@ pub fn stream(
             }
             for (layer, material, mesh) in [
                 (
-                    &mut scene.meshes,
+                    &mut chunk.terrain,
                     &scene.material,
                     (terrain.count_vertices() > 0).then_some(terrain),
                 ),
-                (&mut scene.cutout_meshes, &scene.cutout_material, cutout),
-                (&mut scene.fire_meshes, &scene.fire_material, fire),
+                (&mut chunk.cutout, &scene.cutout_material, cutout),
+                (&mut chunk.fire, &scene.fire_material, fire),
             ] {
                 let Some(mut mesh) = mesh else {
-                    if let Some(entity) = layer.get_mut(&k).and_then(|m| m.remove(&sy)) {
+                    if let Some(entity) = layer.remove(&sy) {
                         commands.entity(entity).despawn();
                     }
                     continue;
                 };
-                let entity = layer.entry(k).or_default().entry(sy).or_insert_with(|| {
+                let entity = layer.entry(sy).or_insert_with(|| {
                     commands
                         .spawn((
                             MeshMaterial3d(material.clone()),
@@ -1858,11 +1856,6 @@ pub fn stream(
                 } else {
                     cmd.remove::<Aabb>();
                 }
-            }
-        }
-        for layer in [&mut scene.cutout_meshes, &mut scene.fire_meshes] {
-            if layer.get(&k).is_some_and(BTreeMap::is_empty) {
-                layer.remove(&k);
             }
         }
     }

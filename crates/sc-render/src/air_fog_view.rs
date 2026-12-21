@@ -230,7 +230,6 @@ fn terrain_tag_channels_are_independent() {
 pub fn fade_chunks(
     air: Res<Presentation>,
     time: Res<Time<Real>>,
-    world: Res<Terrain>,
     scene: Res<Landscape>,
     mut materials: ResMut<Assets<HorizonMaterial>>,
     mut chunks: Query<(&mut MeshTag, &mut Visibility, Option<&mut VertexLight>), With<Mesh3d>>,
@@ -238,16 +237,16 @@ pub fn fade_chunks(
     let Some(input) = air.input else { return };
     let eye = Vec3::from_array(input.eye).xz();
     let half = Vec2::splat(8.);
-    let section = (input.eye[1] as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
+    let origin = (eye / 16.).floor().as_ivec2() - IVec2::splat(32);
     let previous = scene.chunk_mask(&materials);
-    let mut mask = ChunkMask::new(eye);
+    let mut mask = ChunkMask::new();
     // Quantize elapsed time, not frame duration, so high frame rates don't stall the fade.
     let ticks = |t: f64| (t * 255. / f64::from(FADE_SECONDS)).floor();
     let now = time.elapsed_secs_f64();
     let advance = (ticks(now) - ticks(now - time.delta_secs_f64())) as u8;
 
-    for &key in scene.meshes.keys() {
-        let mut surfaces = scene.surfaces(key).peekable();
+    for (&key, chunk) in &scene.meshes {
+        let mut surfaces = chunk.surfaces().peekable();
         let Some(&(first, has_ground)) = surfaces.peek() else {
             continue;
         };
@@ -270,17 +269,14 @@ pub fn fade_chunks(
             fade = 0.;
         }
 
-        // Published meshes already have light. A replacement replica can still be waiting for it.
         if visible
             && has_ground
             && air.horizon.distance() > 0.
-            && let Some(previous) = previous
-            && let Some(chunk) = world.chunks.get(&key)
-            && chunk.band.start == 0 && section < chunk.band.end
+            && let Some((previous, old_origin)) = previous
         {
             // The previous window has its own origin. A visible chunk without an
             // earlier mask entry already owns its pixels when the backdrop arrives.
-            let start = match (hidden, previous.weight(key)) {
+            let start = match (hidden, previous.weight(key - old_origin)) {
                 (true, _) => 0,
                 (false, 0) => 255,
                 (false, value) => value,
@@ -296,7 +292,7 @@ pub fn fade_chunks(
                     0.
                 };
             }
-            mask.cover(key, near);
+            mask.cover(key - origin, near, &chunk.band);
         }
         let target = if visible {
             Visibility::Inherited
@@ -312,5 +308,5 @@ pub fn fade_chunks(
             tag.set_if_neq(terrain_tag(fade, weight));
         }
     }
-    scene.set_mask(&mut materials, mask);
+    scene.set_mask(&mut materials, origin, mask);
 }

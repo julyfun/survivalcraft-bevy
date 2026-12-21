@@ -8,11 +8,14 @@ import constants::MATERIAL_BIND_GROUP;
 import package::shaders::world_fog;
 
 struct ChunkMask {
+    rows: array<vec4<u32>, 1024>,
+}
+struct HorizonParams {
+    light_blend: vec2<f32>,
     origin: vec2<i32>,
-    rows: array<vec4<u32>, 256>,
 }
 @group(MATERIAL_BIND_GROUP) @binding(0) var<uniform> mask: ChunkMask;
-@group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> light_blend: vec2<f32>;
+@group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> params: HorizonParams;
 @if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(2) var atlas: texture_2d<f32>;
 @if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(3) var atlas_sampler: sampler;
 
@@ -23,19 +26,23 @@ struct Surface {
     @if(VERTEX_UVS_A) @location(2) @interpolate(flat) tile: vec2<f32>,
 }
 
-fn inward(dir: u32) -> vec2<f32> {
-    // A wall on a chunk boundary belongs to the solid interval behind it.
-    return array<vec2<f32>, 6>(
-        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0), vec2(0.0)
+fn inward(dir: u32) -> vec3<f32> {
+    // Sample the solid side of a chunk or section boundary, including thin caps.
+    return array<vec3<f32>, 6>(
+        vec3(0.0, 0.0, -0.5), vec3(-0.5, 0.0, 0.0), vec3(0.0, 0.0, 0.5),
+        vec3(0.5, 0.0, 0.0), vec3(0.0, -0.03125, 0.0), vec3(0.0, 0.03125, 0.0)
     )[dir];
 }
 
-fn near_weight(xz: vec2<f32>) -> f32 {
-    let chunk = vec2<i32>(floor(xz / 16.0)) - mask.origin;
+fn near_weight(xz: vec2<f32>, y: f32) -> f32 {
+    let chunk = vec2<i32>(floor(xz / 16.0)) - params.origin;
     if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
         let p = vec2<u32>(chunk);
-        let word = mask.rows[p.y * 4u + p.x / 16u][p.x / 4u % 4u];
-        return f32((word >> (8u * (p.x % 4u))) & 255u);
+        let word = mask.rows[p.y * 16u + p.x / 4u][p.x % 4u];
+        let section = y / 16.0;
+        if section >= f32((word >> 8u) & 2047u) && section < f32((word >> 19u) & 2047u) {
+            return f32(word & 255u);
+        }
     }
     return 0.0;
 }
@@ -48,15 +55,7 @@ fn vertex(v: Vertex) -> Surface {
     out.position = position_world_to_clip(world.xyz);
     out.world_position = world.xyz;
     out.color = v.color;
-    let code = u32(v.color.a);
-    out.color.a = f32((code & 31u) | (mesh_functions::get_tag(v.instance_index) << 5u));
-    if (code & 16u) != 0u {
-        let offset = inward((code & 15u) >> 1u);
-        let edge = world.xz + abs(offset.yx) * select(1.0, -1.0, (code & 32u) != 0u);
-        if near_weight(edge - offset) <= near_weight(edge + offset) {
-            out.position = vec4(0.0, 0.0, -1.0, 1.0);
-        }
-    }
+    out.color.a = f32(u32(v.color.a) | (mesh_functions::get_tag(v.instance_index) << 5u));
     @if(VERTEX_UVS_A) { out.tile = v.uv; }
     return out;
 }
@@ -102,16 +101,20 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
     let offset = inward(dir);
-    let near = near_weight(in.world_position.xz + offset);
+    let owner = in.world_position + offset;
+    let near = near_weight(owner.xz, owner.y);
     if world_fog::near_pixel(in.position.xy, near) { discard; }
     let role = code >> 5u;
     if role != 0u {
-        let split = near + (255.0 - near) * light_blend.y;
+        let split = near + (255.0 - near) * params.light_blend.y;
         if world_fog::near_pixel(in.position.xy, split) != (role == 2u) { discard; }
     }
-    if (code & 16u) != 0u && !world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz - offset)) { discard; }
+    if (code & 16u) != 0u {
+        let neighbor = near_weight(in.world_position.xz - offset.xz, owner.y);
+        if !world_fog::near_pixel(in.position.xy, neighbor) { discard; }
+    }
     let air = smoothstep(64.0, 896.0, distance(view.world_position.xyz, in.world_position));
-    var brightness = light_blend.x;
+    var brightness = params.light_blend.x;
     if dir < 4u {
         // Lift the darker wall pair more, keeping tops and undersides unchanged.
         brightness *= 1.0 + air * select(0.07, 0.20, (dir & 1u) != 0u);

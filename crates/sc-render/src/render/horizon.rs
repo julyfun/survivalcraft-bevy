@@ -483,17 +483,10 @@ impl Quads {
         let avg = surface.palette.averages[face.slot as usize];
         let tint = Vec3::from_array(face.tint.map(f32::from)) / 63.;
         let rgb = avg * tint * FACE_SHADE[face.dir];
-        // Alpha packs the face direction and a land bit for the chunk mask and detail.
-        let code = 2 * face.dir + usize::from(!sc_world::fluids::is_water(face.id));
-        self.colors.extend(CORNERS[face.dir].map(|[x, _, z]| {
-            // Boundary quads stay within one chunk. Tag the far endpoint along the edge.
-            let flags = if face.boundary {
-                16 | (i32::from(x * size.x + z * size.y > 0) << 5)
-            } else {
-                0
-            };
-            rgb.extend((code as i32 | flags) as f32).to_array()
-        }));
+        let code = 16 * usize::from(face.boundary)
+            + 2 * face.dir
+            + usize::from(!sc_world::fluids::is_water(face.id));
+        self.colors.extend([rgb.extend(code as f32).to_array(); 4]);
         if surface.settings.detailed() {
             self.tiles
                 .extend([[face.slot as f32, avg.element_sum() / 3.]; 4]);
@@ -716,18 +709,8 @@ impl Ring {
                     }
                 }
                 faces.merge(edges.len() - 1, |i, w, _, face| {
-                    let mut p = start + along * edges[i];
-                    let mut length = edges[i + w] - edges[i];
-                    while length > 0 {
-                        let width = if face.boundary {
-                            length.min(16 - (center + p).dot(along).rem_euclid(16))
-                        } else {
-                            length
-                        };
-                        quads.push(surface, p, along * width, face);
-                        p += along * width;
-                        length -= width;
-                    }
+                    let p = start + along * edges[i];
+                    quads.push(surface, p, along * (edges[i + w] - edges[i]), face);
                 });
             }
         }
@@ -804,41 +787,32 @@ impl Coverage {
     }
 }
 
-// Four consecutive X weights per word, sixteen per uniform vector.
+// One word per chunk: weight (8), first section (11), exclusive end (11).
 #[derive(Clone, PartialEq, bevy::render::render_resource::ShaderType)]
 pub(crate) struct ChunkMask {
-    origin: IVec2,
-    rows: [UVec4; 256],
+    rows: [UVec4; 1024],
 }
 
 impl ChunkMask {
-    pub(crate) fn new(eye: Vec2) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            origin: (eye / 16.).floor().as_ivec2() - IVec2::splat(32),
-            rows: [UVec4::ZERO; 256],
+            rows: [UVec4::ZERO; 1024],
         }
     }
 
-    fn address(&self, key: IVec2) -> Option<(usize, usize, u32)> {
-        let p = (key - self.origin).as_uvec2();
-        (p.max_element() < 64).then(|| {
-            (
-                (p.y * 4 + p.x / 16) as usize,
-                (p.x / 4 % 4) as usize,
-                8 * (p.x % 4),
-            )
-        })
+    fn address(local: IVec2) -> Option<(usize, usize)> {
+        let p = local.as_uvec2();
+        (p.max_element() < 64).then(|| ((p.y * 16 + p.x / 4) as usize, (p.x % 4) as usize))
     }
 
-    pub(crate) fn weight(&self, key: IVec2) -> u8 {
-        self.address(key).map_or(0, |(row, word, shift)| {
-            (self.rows[row][word] >> shift) as u8
-        })
+    pub(crate) fn weight(&self, local: IVec2) -> u8 {
+        Self::address(local).map_or(0, |(row, word)| self.rows[row][word] as u8)
     }
 
-    pub(crate) fn cover(&mut self, key: IVec2, weight: u8) {
-        if let Some((row, word, shift)) = self.address(key) {
-            self.rows[row][word] |= u32::from(weight) << shift;
+    pub(crate) fn cover(&mut self, local: IVec2, weight: u8, band: &std::ops::Range<u16>) {
+        if let Some((row, word)) = Self::address(local) {
+            self.rows[row][word] =
+                u32::from(weight) | (u32::from(band.start) << 8) | (u32::from(band.end) << 19);
         }
     }
 }
@@ -849,6 +823,8 @@ pub struct HorizonMaterial {
     mask: ChunkMask,
     #[uniform(1)]
     light_blend: Vec2,
+    #[uniform(1)]
+    origin: IVec2,
     #[texture(2)]
     #[sampler(3)]
     atlas: Handle<Image>,
@@ -878,8 +854,10 @@ impl Landscape {
     pub(crate) fn chunk_mask<'a>(
         &self,
         materials: &'a Assets<HorizonMaterial>,
-    ) -> Option<&'a ChunkMask> {
-        materials.get(&self.horizon.material).map(|m| &m.mask)
+    ) -> Option<(&'a ChunkMask, IVec2)> {
+        materials
+            .get(&self.horizon.material)
+            .map(|m| (&m.mask, m.origin))
     }
 
     pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
@@ -892,9 +870,15 @@ impl Landscape {
             >= 16 * 16
     }
 
-    pub(crate) fn set_mask(&self, materials: &mut Assets<HorizonMaterial>, mask: ChunkMask) {
+    pub(crate) fn set_mask(
+        &self,
+        materials: &mut Assets<HorizonMaterial>,
+        origin: IVec2,
+        mask: ChunkMask,
+    ) {
         if let Some(mut mat) = materials.get_mut(&self.horizon.material) {
-            if mat.mask != mask {
+            if mat.origin != origin || mat.mask != mask {
+                mat.origin = origin;
                 mat.mask = mask;
             }
             let blend = self.horizon.fade.as_ref().map_or(1., |f| f.blend);
@@ -992,7 +976,8 @@ impl Horizon {
             }
         } else {
             self.material = materials.add(HorizonMaterial {
-                mask: ChunkMask::new(Vec2::ZERO),
+                mask: ChunkMask::new(),
+                origin: IVec2::ZERO,
                 atlas: atlas.clone(),
                 light_blend: Vec2::new(light, 1.),
                 from: light,
@@ -1303,8 +1288,9 @@ mod tests {
         let key = IVec2::ZERO;
         let mut world = Terrain::new(42, true);
         let mut chunk = Chunk::empty();
-        chunk.set(8, 70, 8, 7);
-        chunk.hidden.push(1);
+        chunk.band = 59..80;
+        chunk.set(8, 1110, 8, 7);
+        chunk.hidden.push(60);
         chunk.light = Some(LightSections::uniform(15));
         world.chunks.insert(key, chunk);
 
@@ -1314,7 +1300,9 @@ mod tests {
             .spawn((Mesh3d::default(), MeshTag::default(), Visibility::Inherited))
             .id();
         let mut scene = Landscape::default();
-        scene.meshes.entry(key).or_default().insert(4, ground);
+        let published = scene.meshes.entry(key).or_default();
+        published.band = world.chunks[&key].band.clone();
+        published.terrain.insert(69, ground);
         let mut materials = Assets::default();
         scene.horizon.light(&world, &mut materials, &default(), 0.);
         app.insert_resource(scene)
@@ -1327,7 +1315,7 @@ mod tests {
                     ..default()
                 },
                 input: Some(crate::air_fog::Input {
-                    eye: [40., 72., 8.],
+                    eye: [40., 1114., 8.],
                     visibility: 64.,
                     direction: [-1., 0., 0.],
                     flash: 0.,
@@ -1343,20 +1331,29 @@ mod tests {
                 ..default()
             })
             .add_systems(Update, air_fog_view::fade_chunks);
-        let weight = |app: &App| {
-            app.world()
+        let weight = |app: &App, section: u32| {
+            let (mask, origin) = app
+                .world()
                 .resource::<Landscape>()
                 .chunk_mask(app.world().resource())
-                .unwrap()
-                .weight(key)
+                .unwrap();
+            let (row, word) = ChunkMask::address(key - origin).unwrap();
+            let bits = mask.rows[row][word];
+            let band = (bits >> 8) & 2047..(bits >> 19) & 2047;
+            if band.contains(&section) {
+                bits as u8
+            } else {
+                0
+            }
         };
         app.update();
-        assert_eq!(weight(&app), 255);
+        assert_eq!(weight(&app, 69), 255);
 
         let mut terrain = app.world_mut().resource_mut::<Terrain>();
         let mut revealed = terrain.chunks[&key].clone();
+        revealed.band = 63..84;
         revealed.hidden.clear();
-        revealed.set(8, 20, 8, 3);
+        revealed.set(8, 1300, 8, 3);
         sc_client::client::apply_chunk(
             &mut terrain,
             ChunkData {
@@ -1372,25 +1369,32 @@ mod tests {
             *app.world().get::<Visibility>(ground).unwrap(),
             Visibility::Inherited
         );
-        assert_eq!(weight(&app), 255);
+        for (sy, expected) in [(58, 0), (59, 255), (69, 255), (79, 255), (80, 0)] {
+            assert_eq!(weight(&app, sy), expected);
+        }
     }
 
     #[test]
     fn packed_weights_follow_world_keys_across_window_shifts() {
-        let mut old = ChunkMask::new(Vec2::ZERO);
-        let mut next = ChunkMask::new(Vec2::new(16., -16.));
+        use bevy::render::render_resource::ShaderType;
+        assert_eq!(ChunkMask::min_size().get(), 16384);
+        let mut old = ChunkMask::new();
+        let mut next = ChunkMask::new();
+        let origin = IVec2::splat(-32);
+        let shifted = origin + IVec2::new(1, -1);
         for x in -32..32 {
-            old.cover(IVec2::new(x, -1), (x + 33) as u8);
+            old.cover(IVec2::new(x, -1) - origin, (x + 33) as u8, &(0..1024));
         }
+        assert_eq!(old.rows[31 * 16][0], (1024 << 19) | 1);
         for x in -32..33 {
             let key = IVec2::new(x, -1);
-            next.cover(key, old.weight(key));
+            next.cover(key - shifted, old.weight(key - origin), &(0..1024));
             let expected = if (-31..32).contains(&x) {
                 (x + 33) as u8
             } else {
                 0
             };
-            assert_eq!(next.weight(key), expected);
+            assert_eq!(next.weight(key - shifted), expected);
         }
     }
 
@@ -1717,19 +1721,20 @@ mod tests {
             {
                 let dir = (colors[0][3] as u32 & 15) >> 1;
                 let axis = (dir & 1) as usize;
-                let mut chunks = [0; 4];
+                let mut spans_origin = [false; 2];
                 for (i, p) in quad.iter().enumerate() {
                     let code = colors[i][3] as u32;
-                    assert_eq!(code & 31, 16 | (dir * 2) | u32::from(id != 18));
+                    assert_eq!(code, 16 | (dir * 2) | u32::from(id != 18));
                     assert_eq!(p[1], if i < 2 { 0. } else { top });
                     let xz = Vec3::from_array(*p).xz().as_ivec2() + ring.grid.center;
-                    let t = xz[axis];
-                    chunks[i] = (t - i32::from(code & 32 != 0)).div_euclid(16);
-                    if xz[1 - axis] == 16 && chunks[i] == 0 {
-                        directions |= 1 << dir;
+                    if xz[1 - axis] == 16 {
+                        spans_origin[0] |= xz[axis] <= 0;
+                        spans_origin[1] |= xz[axis] >= 16;
                     }
                 }
-                assert_eq!(chunks, [chunks[0]; 4]);
+                if spans_origin == [true; 2] {
+                    directions |= 1 << dir;
+                }
             }
             assert_eq!(directions, 15);
         }
