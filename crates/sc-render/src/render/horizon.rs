@@ -20,7 +20,13 @@ use sc_world::{
     terrain::Terrain,
 };
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub(crate) fn backdrop(distance: f32) -> f32 {
     (1.1 * distance / crate::air_fog::HORIZON_VERTICAL).max(4096.)
@@ -128,20 +134,46 @@ struct Ring {
     finer: Option<Grid>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct SeedPlane {
     origin: IVec2,
     side: i32,
-    cells: Arc<[Option<Sample>]>,
+    cells: Vec<Option<Sample>>,
 }
 
 impl SeedPlane {
+    fn shift(&mut self, origin: IVec2, side: i32) {
+        let delta = origin - self.origin;
+        self.origin = origin;
+        if self.side != side || delta.abs().max_element() >= side {
+            self.side = side;
+            self.cells = Vec::new();
+        } else if delta != IVec2::ZERO && !self.cells.is_empty() {
+            // One overlapping copy, then clear the exposed rows and wrapped columns.
+            let lo = (-delta).max(IVec2::ZERO);
+            let hi = IVec2::splat(side) - delta.max(IVec2::ZERO);
+            let start = (lo.y * side + lo.x) as usize;
+            let end = ((hi.y - 1) * side + hi.x) as usize;
+            let src = (lo.y + delta.y) * side + lo.x + delta.x;
+            self.cells
+                .copy_within(src as usize..src as usize + (end - start), start);
+            self.cells[..start].fill(None);
+            self.cells[end..].fill(None);
+            if delta.x != 0 {
+                for z in lo.y..hi.y - 1 {
+                    let i = (z * side + hi.x) as usize;
+                    self.cells[i..i + delta.x.unsigned_abs() as usize].fill(None);
+                }
+            }
+        }
+    }
+
     // Split cold sampling by row. Shifted windows fill only their missing edges lazily.
     fn fill(&mut self, pool: &AsyncComputeTaskPool, ring: Ring, surface: &Surface) {
         use bevy::tasks::ParallelSliceMut;
         let side = self.side as usize;
-        let mut cells = vec![None; side * side];
-        cells.par_chunk_map_mut(pool, side, |z, row| {
+        self.cells.resize(side * side, None);
+        self.cells.par_chunk_map_mut(pool, side, |z, row| {
             for (x, slot) in row.iter_mut().enumerate() {
                 let p = (self.origin + IVec2::new(x as i32, z as i32)) * ring.grid.step;
                 if !ring.carved(p) && surface.known(ring.grid, p).is_none() {
@@ -149,17 +181,16 @@ impl SeedPlane {
                 }
             }
         });
-        self.cells = cells.into();
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Seeds(Vec<SeedPlane>);
 
 impl Seeds {
     // One window per power-of-two spacing. At the cap the outer window
     // contains both rings, including the shared edge.
-    fn aligned(&self, plan: &[Ring]) -> Self {
+    fn aligned(mut self, plan: &[Ring]) -> Self {
         let mut next = Self::default();
         for ring in plan.iter().rev().filter(|r| r.grid.seed) {
             let step = ring.grid.step;
@@ -167,34 +198,16 @@ impl Seeds {
             if next.0.len() <= level {
                 next.0.resize_with(level + 1, SeedPlane::default);
             }
-            if next.0[level].side != 0 {
+            let plane = &mut next.0[level];
+            if plane.side != 0 {
                 continue;
+            }
+            if let Some(old) = self.0.get_mut(level) {
+                *plane = std::mem::take(old);
             }
             let side = 2 * ring.half;
             let origin = ring.grid.center / step - IVec2::splat(ring.half);
-            let plane = &mut next.0[level];
-            plane.origin = origin;
-            plane.side = side;
-            let Some(old) = self.0.get(level) else {
-                continue;
-            };
-            if origin == old.origin && side == old.side {
-                plane.cells = old.cells.clone();
-                continue;
-            }
-            let shift = origin - old.origin;
-            let lo = (-shift).max(IVec2::ZERO);
-            let hi = (IVec2::splat(old.side) - shift).min(IVec2::splat(side));
-            if !old.cells.is_empty() && lo.cmplt(hi).all() {
-                let mut cells = vec![None; (side * side) as usize];
-                let width = (hi.x - lo.x) as usize;
-                for z in lo.y..hi.y {
-                    let dst = (z * side + lo.x) as usize;
-                    let src = ((z + shift.y) * old.side + lo.x + shift.x) as usize;
-                    cells[dst..dst + width].copy_from_slice(&old.cells[src..src + width]);
-                }
-                plane.cells = cells.into();
-            }
+            plane.shift(origin, side);
         }
         next
     }
@@ -205,13 +218,13 @@ impl Seeds {
         debug_assert!(q.min_element() >= 0 && q.max_element() < plane.side);
         let i = (q.x + q.y * plane.side) as usize;
         if plane.cells.is_empty() {
-            plane.cells = vec![None; (plane.side * plane.side) as usize].into();
+            plane.cells.resize((plane.side * plane.side) as usize, None);
         }
         if let Some(value) = plane.cells[i] {
             return value;
         }
         let value = sample();
-        Arc::make_mut(&mut plane.cells)[i] = Some(value);
+        plane.cells[i] = Some(value);
         value
     }
 }
@@ -401,22 +414,22 @@ impl<'a> Surface<'a> {
     }
 }
 
+#[derive(Default)]
+struct Scratch<'a> {
+    columns: Vec<Option<(IVec2, Column<'a>)>>,
+    faces: Faces,
+    edges: Vec<i32>,
+    cells: Vec<u32>,
+}
+
 // A cell can contain several independent faces. Merge by face, not layer index.
+#[derive(Default)]
 struct Faces {
     items: Vec<Option<Face>>,
     offsets: Vec<usize>,
 }
 
 impl Faces {
-    fn new(capacity: usize) -> Self {
-        let mut offsets = Vec::with_capacity(capacity + 1);
-        offsets.push(0);
-        Self {
-            items: Vec::with_capacity(capacity),
-            offsets,
-        }
-    }
-
     fn push(&mut self, face: Face) {
         self.items.push(Some(face));
     }
@@ -601,7 +614,12 @@ impl Ring {
             })
     }
 
-    fn mesh(self, surface: &Surface, seeds: &mut Seeds) -> (Coverage, Option<Mesh>) {
+    fn mesh<'a>(
+        self,
+        surface: &Surface<'a>,
+        seeds: &mut Seeds,
+        scratch: &mut Scratch<'a>,
+    ) -> (Coverage, Option<Mesh>) {
         let revisions = self.dependencies(surface.tiles).collect();
         if self.grid.seed
             && !surface.flat
@@ -612,7 +630,7 @@ impl Ring {
                 plane.fill(pool, self, surface);
             }
         }
-        let (cells, quads) = self.build(surface, |grid, p| surface.at(grid, p, seeds));
+        let (cells, quads) = self.build(surface, scratch, |grid, p| surface.at(grid, p, seeds));
         (
             Coverage {
                 ring: self,
@@ -626,15 +644,27 @@ impl Ring {
     fn build<'a>(
         self,
         surface: &Surface,
+        scratch: &mut Scratch<'a>,
         mut sample: impl FnMut(Grid, IVec2) -> Option<Column<'a>>,
     ) -> (Vec<u32>, Quads) {
         let side = (2 * self.half) as usize;
         let Grid { step, center, .. } = self.grid;
         let origin = IVec2::splat(-self.radius());
         let offset = |i: usize| origin + IVec2::new((i % side) as i32, (i / side) as i32) * step;
-        let mut cells = vec![0u32; (side * side).div_ceil(32)];
-        let mut columns = Vec::with_capacity(side * side);
-        let mut faces = Faces::new(side * side);
+        let Scratch {
+            columns,
+            faces,
+            edges,
+            cells,
+        } = scratch;
+        cells.clear();
+        cells.resize((side * side).div_ceil(32), 0);
+        columns.clear();
+        columns.reserve(side * side);
+        faces.items.reserve(side * side);
+        faces.offsets.clear();
+        faces.offsets.reserve(side * side + 1);
+        faces.offsets.push(0);
         for i in 0..side * side {
             let p = center + offset(i);
             let column = if self.carved(p) {
@@ -644,7 +674,7 @@ impl Ring {
             };
             columns.push(column);
             if let Some((p, c)) = column {
-                surface.caps(p, c, &mut faces);
+                surface.caps(p, c, faces);
             }
             if faces.finish_cell() {
                 cells[i / 32] |= 1 << (i % 32);
@@ -668,7 +698,8 @@ impl Ring {
         } else {
             step
         };
-        let mut edges = Vec::with_capacity(side + 1);
+        edges.clear();
+        edges.reserve(side + 1);
         for (dir, across, along, stride) in
             [(1, IVec2::X, IVec2::Y, 1), (0, IVec2::Y, IVec2::X, side)]
         {
@@ -698,12 +729,12 @@ impl Ring {
                         for j in 0..step / fine.step {
                             let q = first + along * j * fine.step;
                             let c = sample(fine, q).map(|c| (q, c));
-                            surface.walls(dir, a.or(c), b.or(c), boundary, &mut faces);
+                            surface.walls(dir, a.or(c), b.or(c), boundary, faces);
                             faces.finish_cell();
                             edges.push(k as i32 * step + (j + 1) * fine.step);
                         }
                     } else {
-                        surface.walls(dir, a, b, boundary, &mut faces);
+                        surface.walls(dir, a, b, boundary, faces);
                         faces.finish_cell();
                         edges.push((k as i32 + 1) * step);
                     }
@@ -714,7 +745,7 @@ impl Ring {
                 });
             }
         }
-        (cells, quads)
+        (std::mem::take(cells), quads)
     }
 }
 
@@ -908,6 +939,8 @@ pub(super) struct Horizon {
     center: IVec2,
     keys: Vec<TileKey>,
     task: Option<Task<(Batch, Seeds)>>,
+    replan: Arc<AtomicBool>,
+    spare_cells: Vec<u32>,
     seeds: Seeds,
     source: ([u8; 16], u32, Continent, bool),
     season: (i32, i32),
@@ -919,6 +952,7 @@ impl Horizon {
     pub(super) fn clear(&mut self, commands: &mut Commands) {
         self.task = None;
         self.seeds = Seeds::default();
+        self.spare_cells = Vec::new();
         self.material = Handle::default();
         self.distance = 0.;
         for e in self
@@ -1014,8 +1048,11 @@ impl Horizon {
 
     fn replace(&mut self, commands: &mut Commands, plan: &[Ring], blend: bool) {
         let mut old = Vec::new();
-        self.visible.retain(|(coverage, entity)| {
+        self.visible.retain_mut(|(coverage, entity)| {
             let keep = plan.contains(&coverage.ring);
+            if !keep && coverage.cells.capacity() > self.spare_cells.capacity() {
+                self.spare_cells = std::mem::take(&mut coverage.cells);
+            }
             if !keep && let Some(e) = entity {
                 if blend {
                     commands.entity(*e).insert(MeshTag::new(1));
@@ -1046,6 +1083,19 @@ impl Horizon {
         }
     }
 
+    fn pending(&self, plan: &[Ring], tiles: Inputs<'_>) -> (Vec<Ring>, Vec<Ring>) {
+        let mut missing = plan.to_vec();
+        let mut keep = Vec::new();
+        for (coverage, _) in &self.visible {
+            if !self.rebuild && coverage.claim(&mut missing, tiles) {
+                keep.push(coverage.ring);
+            }
+        }
+        // Repair the published prefix atomically, then extend it one ring at a time.
+        missing.truncate((self.visible.len() - keep.len()).max(1));
+        (keep, missing)
+    }
+
     fn refresh(
         &mut self,
         commands: &mut Commands,
@@ -1064,17 +1114,14 @@ impl Horizon {
         } else {
             Vec::new()
         };
-        let mut missing = plan.clone();
-        let mut keep = Vec::new();
-        for (coverage, _) in &self.visible {
-            if !self.rebuild && coverage.claim(&mut missing, tiles) {
-                keep.push(coverage.ring);
-            }
-        }
-        // With no old rings to replace, even a cold rebuild can publish one ring at a time.
+        let (keep, mut missing) = self.pending(&plan, tiles);
         let additive = keep.len() == self.visible.len();
-        batch.retain(|(c, _)| {
-            (!additive || missing.first() == Some(&c.ring)) && c.claim(&mut missing, tiles)
+        batch.retain_mut(|(c, _)| {
+            let valid = c.claim(&mut missing, tiles);
+            if !valid && c.cells.capacity() > self.spare_cells.capacity() {
+                self.spare_cells = std::mem::take(&mut c.cells);
+            }
+            valid
         });
         if !additive && missing.is_empty() {
             let shifted = !self.rebuild
@@ -1092,9 +1139,9 @@ impl Horizon {
                         .any(|(c, e)| e.is_some() && !keep.contains(&c.ring)));
             self.replace(commands, &keep, blend);
         }
-        if additive || missing.is_empty() {
+        if missing.is_empty() {
             self.rebuild = false;
-            for (coverage, mesh) in batch.drain(..) {
+            for (coverage, mesh) in batch {
                 let center = coverage.ring.grid.center;
                 let entity = mesh.map(|mesh| {
                     commands
@@ -1108,13 +1155,13 @@ impl Horizon {
                 });
                 self.visible.push((coverage, entity));
             }
-            if missing.is_empty() {
-                self.task = None;
-                return;
-            }
-            missing.truncate(1);
+            self.task = None;
+            return;
         }
-        let previous = self.seeds.clone();
+        let previous = std::mem::take(&mut self.seeds);
+        let cells = std::mem::take(&mut self.spare_cells);
+        let replan = self.replan.clone();
+        replan.store(false, Ordering::Relaxed);
         let tiles = SOURCES.map(|source| {
             tiles[source as usize]
                 .iter()
@@ -1139,10 +1186,14 @@ impl Horizon {
                 settings,
             };
             let mut seeds = previous.aligned(&plan);
-            for ring in missing {
-                // Let a cancelled task release its source snapshot between rings.
+            let mut scratch = Scratch { cells, ..default() };
+            for (i, ring) in missing.into_iter().enumerate() {
                 bevy::tasks::futures_lite::future::yield_now().await;
-                batch.push(ring.mesh(&surface, &mut seeds));
+                // Always finish one ring, even when tiles arrive every frame.
+                if i > 0 && replan.load(Ordering::Relaxed) {
+                    break;
+                }
+                batch.push(ring.mesh(&surface, &mut seeds, &mut scratch));
             }
             (batch, seeds)
         }));
@@ -1219,7 +1270,8 @@ pub fn update(
         let warm = client
             .visits
             .update(plan.iter().copied().map(Ring::window).collect(), limit > 0);
-        if limit != horizon.limit || horizon.center != center || horizon.requested != plan {
+        let moved = horizon.requested != plan;
+        if limit != horizon.limit || horizon.center != center || moved {
             horizon.limit = limit;
             horizon.center = center;
             horizon.keys = if limit == 0 {
@@ -1231,7 +1283,11 @@ pub fn update(
         }
         client.pull_horizon(&horizon.keys, warm);
         if horizon.fade.is_none() {
-            if client.take_horizon_changes()
+            let changed = client.take_horizon_changes();
+            if horizon.task.is_some() && (moved || changed) {
+                horizon.replan.store(true, Ordering::Relaxed);
+            }
+            if changed
                 || horizon.task.is_some()
                 || horizon.rebuild
                 || horizon.visible.len() != plan.len()
@@ -1426,6 +1482,7 @@ mod tests {
                     .mesh(
                         &surface(&geo, &Tiles::new()),
                         &mut Seeds::default().aligned(&plan),
+                        &mut Scratch::default(),
                     )
                     .1
                     .unwrap();
@@ -1507,7 +1564,7 @@ mod tests {
         sampler.settings.quality = High;
         sampler.palette.slots[61] = 42;
         let ring = sources(true, false).rings(Vec2::ZERO, 0)[0];
-        let (cells, mesh) = ring.build(&sampler, |_, p| {
+        let (cells, mesh) = ring.build(&sampler, &mut Scratch::default(), |_, p| {
             Some(Column::Single(if p.x < 0 {
                 Sample {
                     cover: Cover::Snow,
@@ -1562,7 +1619,7 @@ mod tests {
             &[(17, layer(19, 4)), (12, layer(12, 4)), (0, layer(9, 8))],
         );
         let at = |i| (IVec2::X * i as i32, Column::Live(&data, i));
-        let mut faces = Faces::new(4);
+        let mut faces = Faces::default();
         sampler.caps(at(0).0, at(0).1, &mut faces);
         sampler.walls(1, Some(at(0)), Some(at(1)), false, &mut faces);
         let spans = faces
@@ -1610,7 +1667,7 @@ mod tests {
         let mut s = sources(false, true);
         s.options.apply_quality(Ultra);
         let ring = s.rings(Vec2::ZERO, 64)[0];
-        let (cells, q) = ring.build(&sampler, |grid, p| {
+        let (cells, q) = ring.build(&sampler, &mut Scratch::default(), |grid, p| {
             sampler.at(grid, p, &mut Seeds::default())
         });
         assert_eq!(cells.iter().map(|v| v.count_ones()).sum::<u32>(), 256);
@@ -1655,7 +1712,7 @@ mod tests {
                     &[(100, layer(102, 3)), (0, layer(79 + i as u16 * 2, 7))],
                 );
             }
-            let (_, mesh) = ring.build(&sampler, |g, p| {
+            let (_, mesh) = ring.build(&sampler, &mut Scratch::default(), |g, p| {
                 assert!(ring.uses(Source::Visited, TileKey::at(p, g.step as u16)));
                 if g.step <= 16 {
                     assert!(ring.uses(Source::Resident, TileKey::at(p, 1)));
@@ -1710,7 +1767,9 @@ mod tests {
         let sampler = surface(&geo, &tiles);
         for (near, id, top) in [(64, 18, 79.875), (448, 7, 80.)] {
             let ring = sources(true, false).rings(Vec2::new(-23., 7.), near)[0];
-            let (_, mesh) = ring.build(&sampler, |_, _| Some(Column::Single(layer(79, id))));
+            let (_, mesh) = ring.build(&sampler, &mut Scratch::default(), |_, _| {
+                Some(Column::Single(layer(79, id)))
+            });
             assert!(mesh.positions[..4].iter().all(|p| p[1] == top));
             let mut directions = 0;
             for (quad, colors) in mesh
@@ -1748,7 +1807,7 @@ mod tests {
         let mut s = sources(true, false);
         s.options.apply_quality(Ultra);
         let ring = s.rings(Vec2::ZERO, 0)[0];
-        let (_, mesh) = ring.build(&sampler, |_, p| {
+        let (_, mesh) = ring.build(&sampler, &mut Scratch::default(), |_, p| {
             Some(Column::Single(layer(80 + ((p.x + p.y) & 1) as u16, 7)))
         });
         let n = 2 * ring.half as u32;
@@ -1767,7 +1826,11 @@ mod tests {
         let mut s = sources(true, true);
         let low = s.rings(eye, 64);
         let mesh = low[0]
-            .mesh(&sampler, &mut Seeds::default().aligned(&low))
+            .mesh(
+                &sampler,
+                &mut Seeds::default().aligned(&low),
+                &mut Scratch::default(),
+            )
             .1
             .unwrap();
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
@@ -1786,10 +1849,32 @@ mod tests {
         }
         assert_eq!(high[2].grid.step, 4 * high[1].grid.step);
         let mesh = high[1]
-            .mesh(&sampler, &mut Seeds::default().aligned(&high))
+            .mesh(
+                &sampler,
+                &mut Seeds::default().aligned(&high),
+                &mut Scratch::default(),
+            )
             .1
             .unwrap();
         assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+    }
+
+    #[test]
+    fn seed_window_moves_in_place_without_wrapping_rows() {
+        let mut plane = SeedPlane::default();
+        plane.shift(IVec2::ZERO, 8);
+        for delta in [(-1, 2), (3, -2), (0, 7), (-7, -7), (7, 0)] {
+            plane.cells = (0..64).map(|i| Some(layer(i, 7))).collect();
+            let before = plane.cells.as_ptr();
+            let d = IVec2::from(delta);
+            plane.shift(plane.origin + d, 8);
+            assert_eq!(before, plane.cells.as_ptr());
+            for (i, cell) in plane.cells.iter().enumerate() {
+                let p = IVec2::new(i as i32 % 8, i as i32 / 8) + d;
+                let expected = (p.as_uvec2().max_element() < 8).then_some((p.y * 8 + p.x) as u16);
+                assert_eq!(cell.map(|s| s.height), expected);
+            }
+        }
     }
 
     #[test]
@@ -1953,8 +2038,9 @@ mod tests {
         let build = |tiles: &Tiles| {
             let sampler = surface(&geo, tiles);
             let mut seeds = Seeds::default().aligned(plan);
+            let mut scratch = Scratch::default();
             plan.iter()
-                .map(|r| r.mesh(&sampler, &mut seeds))
+                .map(|r| r.mesh(&sampler, &mut seeds, &mut scratch))
                 .collect::<Batch>()
         };
         let remaining = |batch: &[(Coverage, Option<Mesh>)], tiles: &Tiles| {
@@ -1985,6 +2071,32 @@ mod tests {
     }
 
     #[test]
+    fn repair_only_published_rings_before_extending() {
+        let s = sources(true, true);
+        let plan = s.rings(Vec2::ZERO, 0);
+        let moved = s.rings(Vec2::X * 5., 0);
+        let mut h = Horizon::default();
+        let mut tiles = Tiles::new();
+        for &ring in &plan[..3] {
+            assert!(h.pending(&plan, live_only(&tiles)).1 == [ring]);
+            h.visible.push((
+                Coverage {
+                    ring,
+                    revisions: default(),
+                    cells: default(),
+                },
+                None,
+            ));
+        }
+        assert!(h.pending(&moved, live_only(&tiles)).1 == moved[..2]);
+        let key = TileKey::at(IVec2::ZERO, 4);
+        tiles.insert(key, tile(key, 1, 80));
+        assert!(h.pending(&plan, live_only(&tiles)).1 == plan[..1]);
+        h.rebuild = true;
+        assert!(h.pending(&plan, live_only(&tiles)).1 == plan[..3]);
+    }
+
+    #[test]
     fn pending_rings_follow_snapped_edges_and_source_settings() {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
@@ -1992,10 +2104,16 @@ mod tests {
         let s = sources(true, true);
         let plan = s.rings(Vec2::ZERO, 0);
         let mut moved = s.rings(Vec2::X * 5., 0);
-        let (mut shifted, _) = moved[0].mesh(&sampler, &mut Seeds::default().aligned(&moved));
+        let mut scratch = Scratch::default();
+        let (mut shifted, _) = moved[0].mesh(
+            &sampler,
+            &mut Seeds::default().aligned(&moved),
+            &mut scratch,
+        );
         let mut seed = sources(true, false).rings(Vec2::ZERO, 0);
         for (i, ring) in plan[..3].iter().enumerate() {
-            let (coverage, _) = ring.mesh(&sampler, &mut Seeds::default().aligned(&plan));
+            let (coverage, _) =
+                ring.mesh(&sampler, &mut Seeds::default().aligned(&plan), &mut scratch);
             if i == 0 {
                 assert!(coverage.shifted_to(&shifted));
                 let key = TileKey::at(IVec2::ZERO, ring.grid.step as u16);
@@ -2122,9 +2240,10 @@ mod tests {
             let sampler = surface(&geo, tiles);
             let plan = s.rings(Vec2::ZERO, near);
             let mut seeds = Seeds::default().aligned(&plan);
+            let mut scratch = Scratch::default();
             plan.iter()
                 .map(|ring| {
-                    let (coverage, mesh) = ring.mesh(&sampler, &mut seeds);
+                    let (coverage, mesh) = ring.mesh(&sampler, &mut seeds, &mut scratch);
                     (coverage, mesh.map(|_| Entity::PLACEHOLDER))
                 })
                 .collect()
