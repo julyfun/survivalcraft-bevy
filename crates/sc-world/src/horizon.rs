@@ -23,12 +23,16 @@ impl TileKey {
 
     pub fn valid(self) -> bool {
         self.step.is_power_of_two()
-            && self.step <= 512
+            && self.step <= 2048
             && self
                 .tile_xz
                 .to_array()
                 .into_iter()
                 .all(|v| v.checked_mul(16 * i32::from(self.step)).is_some())
+    }
+
+    pub fn parent(self) -> Self {
+        Self::at(self.origin(), self.step * 2)
     }
 
     pub fn origin(self) -> IVec2 {
@@ -65,6 +69,7 @@ struct Interval {
 
 #[derive(Clone, Debug)]
 pub struct Samples {
+    known: [u64; 4],
     columns: [Column; 256],
     intervals: Vec<Interval>,
 }
@@ -72,6 +77,7 @@ pub struct Samples {
 impl Default for Samples {
     fn default() -> Self {
         Self {
+            known: [0; 4],
             columns: [Column::default(); 256],
             intervals: Vec::with_capacity(256),
         }
@@ -80,7 +86,9 @@ impl Default for Samples {
 
 impl PartialEq for Samples {
     fn eq(&self, other: &Self) -> bool {
-        (0..256).all(|i| self.header(i) == other.header(i) && self.layers(i).eq(other.layers(i)))
+        self.known == other.known
+            && (0..256)
+                .all(|i| self.header(i) == other.header(i) && self.layers(i).eq(other.layers(i)))
     }
 }
 
@@ -95,34 +103,193 @@ fn material_group(id: u16) -> (bool, bool) {
     )
 }
 
+type Run = (u16, Sample);
+
+#[derive(Default)]
+struct Runs {
+    data: [Run; MAX_LAYERS + 1],
+    len: usize,
+}
+
+impl Runs {
+    fn push(&mut self, bottom: u16, mut sample: Sample) {
+        if self.len > 0 {
+            let last = &mut self.data[self.len - 1];
+            if last.0 == sample.height + 1 {
+                if last.1.block_value == sample.block_value {
+                    last.0 = bottom;
+                    return;
+                }
+                sample.cover = Cover::None;
+            }
+        }
+        self.data[self.len] = (bottom, sample);
+        self.len += 1;
+        if self.len > MAX_LAYERS {
+            // Keep the skyline and base. On ties discard the lower middle run.
+            let mut drop = 1;
+            let thickness = |n: usize| self.data[n].1.height - self.data[n].0;
+            for n in 2..MAX_LAYERS {
+                if thickness(n) <= thickness(drop) {
+                    drop = n;
+                }
+            }
+            self.data.copy_within(drop + 1..self.len, drop);
+            self.len -= 1;
+        }
+    }
+
+    fn slice(&self) -> &[Run] {
+        &self.data[..self.len]
+    }
+}
+
 impl Samples {
+    pub fn known(&self, i: usize) -> bool {
+        self.known[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    pub fn complete(&self) -> bool {
+        self.known == [u64::MAX; 4]
+    }
+
+    pub fn from_chunk(chunk: &Chunk) -> Self {
+        let mut samples = Self::default();
+        if chunk.band.start == 0
+            && chunk.hidden.is_empty()
+            && chunk.band.end as usize == crate::sections::MAX_SECTIONS
+        {
+            for i in 0..256 {
+                samples.extract(i, chunk);
+            }
+        }
+        samples
+    }
+
+    // Each aligned child supplies one quadrant. Missing children leave the other
+    // quadrants intact, including the distinction between unknown and empty.
+    pub fn updated<'a>(
+        &self,
+        parent: TileKey,
+        children: impl IntoIterator<Item = &'a Tile>,
+    ) -> Option<Self> {
+        let mut quadrants = [None; 4];
+        for child in children {
+            assert_eq!(child.key.parent(), parent);
+            let p = child.key.tile_xz - parent.tile_xz * 2;
+            quadrants[(p.x + 2 * p.y) as usize] = Some(&child.samples);
+        }
+        let mut next = Self::default();
+        for i in 0..256 {
+            let (x, z) = (i % 16, i / 16);
+            if let Some(child) = quadrants[x / 8 + 2 * (z / 8)] {
+                let first = 2 * (x % 8 + 16 * (z % 8));
+                let cols = [first, first + 1, first + 16, first + 17];
+                if cols.iter().all(|&j| child.known(j)) {
+                    let runs = child.reduce(cols);
+                    let climate = runs
+                        .slice()
+                        .first()
+                        .map_or(child.columns[first].climate, |r| r.1.climate);
+                    next.insert(i, climate, runs.slice());
+                }
+            } else if self.known(i) {
+                let Column {
+                    start,
+                    climate,
+                    flags,
+                } = self.columns[i];
+                next.begin(i, climate, flags);
+                next.intervals
+                    .extend_from_slice(&self.intervals[start as usize..][..usize::from(flags & 7)]);
+            }
+        }
+        (next != *self).then_some(next)
+    }
+
+    fn reduce(&self, cols: [usize; 4]) -> Runs {
+        let mut edges = [0; 8 * MAX_LAYERS];
+        let mut n = 0;
+        for i in cols {
+            for (lo, s) in self.layers(i) {
+                edges[n] = lo;
+                edges[n + 1] = s.height + 1;
+                n += 2;
+            }
+        }
+        let edges = &mut edges[..n];
+        edges.sort_unstable();
+        let mut runs = Runs::default();
+        let mut columns = cols.map(|i| self.layers(i).peekable());
+        for pair in edges.windows(2).rev() {
+            let (lo, hi) = (pair[0], pair[1]);
+            if lo == hi {
+                continue;
+            }
+            let votes = columns.each_mut().map(|column| {
+                while column.peek().is_some_and(|r| r.0 >= hi) {
+                    column.next();
+                }
+                column.peek().map(|r| r.1).filter(|s| s.height >= lo)
+            });
+            // First XZ occurrence wins ties. Air contributes no votes.
+            let mut best = 0;
+            let mut winner = Sample::default();
+            for &s in votes.iter().flatten() {
+                let count = votes
+                    .iter()
+                    .flatten()
+                    .filter(|v| v.block_value & 1023 == s.block_value & 1023)
+                    .count();
+                if count > best {
+                    best = count;
+                    winner = s;
+                }
+            }
+            if best > 0 {
+                if winner.height != hi - 1 {
+                    winner.cover = Cover::None;
+                }
+                winner.height = hi - 1;
+                runs.push(lo, winner);
+            }
+        }
+        runs
+    }
+
     // Count (3 bits), snow per interval (4), explicit lowest bottom (1).
     pub(crate) fn header(&self, i: usize) -> [u8; 2] {
         let c = self.columns[i];
         [c.climate, c.flags]
     }
 
+    fn begin(&mut self, i: usize, climate: u8, flags: u8) {
+        assert!(!self.known(i));
+        self.known[i / 64] |= 1 << (i % 64);
+        self.columns[i] = Column {
+            start: self.intervals.len() as u16,
+            climate,
+            flags,
+        };
+    }
+
     /// Append once per column, highest first. Offsets follow chunk traversal order.
     pub fn insert(&mut self, i: usize, climate: u8, layers: &[(u16, Sample)]) {
-        assert!(layers.len() <= MAX_LAYERS && self.columns[i].flags == 0);
-        let start = self.intervals.len() as u16;
+        assert!(layers.len() <= MAX_LAYERS);
         let mut flags = layers.len() as u8;
         if layers.last().is_some_and(|&(bottom, _)| bottom != 0) {
             flags |= 128;
         }
-        for (n, &(bottom, s)) in layers.iter().enumerate() {
+        for (n, &(_, s)) in layers.iter().enumerate() {
             flags |= (s.cover as u8) << (3 + n);
-            self.intervals.push(Interval {
+        }
+        self.begin(i, climate, flags);
+        self.intervals
+            .extend(layers.iter().map(|&(bottom, s)| Interval {
                 bottom,
                 top: s.height,
                 block_value: s.block_value,
-            });
-        }
-        self.columns[i] = Column {
-            start,
-            climate,
-            flags,
-        };
+            }));
     }
 
     pub fn layers(&self, i: usize) -> impl ExactSizeIterator<Item = (u16, Sample)> + '_ {
@@ -147,11 +314,10 @@ impl Samples {
             })
     }
 
-    pub fn extract(&mut self, i: usize, chunk: &Chunk, p: IVec2) {
-        let [x, z] = (p & IVec2::splat(15)).to_array();
-        let climate = pack_climate(chunk.climate[(x + 16 * z) as usize]);
-        let mut layers = [(0u16, Sample::default()); MAX_LAYERS + 1];
-        let mut count: usize = 0;
+    fn extract(&mut self, i: usize, chunk: &Chunk) {
+        let (x, z) = ((i % 16) as i32, (i / 16) as i32);
+        let climate = pack_climate(chunk.climate[i]);
+        let mut runs = Runs::default();
         let mut previous = 0;
         // Wall-mounted ivy has no volume and must not replace its support.
         let occupies = |id| id != 197 && solid(id);
@@ -161,11 +327,11 @@ impl Samples {
                     continue;
                 }
                 let y = sy as u16 * 16 + dy as u16;
-                if count > 0
-                    && layers[count - 1].0 == y + 1
+                if runs.len > 0
+                    && runs.data[runs.len - 1].0 == y + 1
                     && (id == previous || material_group(id) == material_group(previous))
                 {
-                    layers[count - 1].0 = y;
+                    runs.data[runs.len - 1].0 = y;
                 } else {
                     let top = i32::from(y);
                     let cover = if chunk.id(x, top + 1, z) == 61 {
@@ -173,7 +339,7 @@ impl Samples {
                     } else {
                         Cover::None
                     };
-                    layers[count] = (
+                    runs.push(
                         y,
                         Sample {
                             height: y,
@@ -182,24 +348,11 @@ impl Samples {
                             cover,
                         },
                     );
-                    count += 1;
-                    if count > MAX_LAYERS {
-                        // Keep the skyline and the current base. Prefer higher runs on ties.
-                        let thickness = |n: usize| layers[n].1.height - layers[n].0;
-                        let mut drop = 1;
-                        for n in 2..MAX_LAYERS {
-                            if thickness(n) <= thickness(drop) {
-                                drop = n;
-                            }
-                        }
-                        layers.copy_within(drop + 1..count, drop);
-                        count -= 1;
-                    }
                 }
                 previous = id;
             }
         }
-        self.insert(i, climate, &layers[..count]);
+        self.insert(i, climate, runs.slice());
     }
 
     pub fn top(&self, i: usize) -> Option<Sample> {
@@ -455,6 +608,86 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quadrants_distinguish_unknown_from_air_and_preserve_neighbors() {
+        let key = TileKey::at(IVec2::splat(-1), 1);
+        let parent = key.parent();
+        assert_eq!(parent.tile_xz, IVec2::splat(-1));
+        assert!(TileKey::at(IVec2::splat(-1), 2048).valid());
+        let mut child = Tile {
+            key,
+            revision: 1,
+            samples: Samples::default(),
+        };
+        let empty = Samples::default();
+        for i in [0, 1, 16] {
+            child.samples.insert(i, 0, &[]);
+        }
+        assert!(empty.updated(parent, [&child]).is_none());
+        child.samples.insert(17, 0, &[]);
+        let partial = empty.updated(parent, [&child]).unwrap();
+        assert!(partial.known(136) && partial.top(136).is_none());
+        assert!(!partial.known(137));
+        assert!(partial.updated(parent, [&child]).is_none());
+
+        let mut chunk = Chunk::empty();
+        chunk.set(0, 40, 0, 3);
+        let other = Tile {
+            key: TileKey::at(parent.origin(), 1),
+            revision: 2,
+            samples: Samples::from_chunk(&chunk),
+        };
+        let combined = partial.updated(parent, [&other]).unwrap();
+        assert_eq!(combined.top(0).unwrap().height, 40);
+        assert!(combined.known(136) && !combined.known(8));
+        assert_eq!(combined, empty.updated(parent, [&other, &child]).unwrap());
+        child.samples = Samples::default();
+        let removed = combined.updated(parent, [&child]).unwrap();
+        assert!(!removed.known(136));
+        assert_eq!(removed.top(0), combined.top(0));
+    }
+
+    #[test]
+    fn slices_keep_lone_bridges_vote_for_solids_and_expose_only_top_snow() {
+        let mut chunk = Chunk::empty();
+        for (x, z, id) in [(0, 0, 3), (1, 0, 4), (0, 1, 4), (1, 1, 3)] {
+            chunk.set(x, 10, z, id);
+        }
+        chunk.set(0, 11, 0, 61);
+        chunk.set(1, 11, 1, 9);
+        chunk.set(1, 50, 0, 8);
+        chunk.set(0, 50, 1, 4);
+        chunk.set(1, 50, 1, 4);
+        chunk.climate[17] = (1, 7);
+        chunk.set_value(1, 80, 1, 3 | (1 << 14));
+        chunk.set(1, 81, 1, 61);
+        let key = TileKey::at(IVec2::ZERO, 1);
+        let child = Tile {
+            key,
+            revision: 1,
+            samples: Samples::from_chunk(&chunk),
+        };
+        let parent = Samples::default().updated(key.parent(), [&child]).unwrap();
+        let top = parent.top(0).unwrap();
+        assert_eq!(
+            (top.climate, top.cover),
+            (pack_climate((1, 7)), Cover::Snow)
+        );
+        let layers: Vec<_> = parent
+            .layers(0)
+            .map(|(lo, s)| (lo, s.height, s.block_value, s.cover))
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                (80, 80, 3 | (1 << 14), Cover::Snow),
+                (50, 50, 4, Cover::None),
+                (11, 11, 9, Cover::None),
+                (10, 10, 3, Cover::None)
+            ]
+        );
+    }
 
     #[test]
     fn live_distance_rounds_down_within_world_limits() {

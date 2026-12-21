@@ -59,6 +59,10 @@ impl Index {
         self.0.get(region)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn bytes(&self) -> u64 {
         self.0
             .values()

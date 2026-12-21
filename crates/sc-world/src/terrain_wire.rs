@@ -172,6 +172,14 @@ pub fn decode_light(mut src: &[u8]) -> Result<LightSections, String> {
     }
     Ok(l)
 }
+// Protocol 84 carries a complete grid and at most a 512 m interval.
+fn check_tile(key: TileKey) -> io::Result<()> {
+    if !key.valid() || key.step > 512 {
+        return Err(io::Error::other("Invalid horizon tile"));
+    }
+    Ok(())
+}
+
 fn check_layer(bottom: u16, s: Sample, ceiling: &mut u16) -> io::Result<()> {
     if bottom > s.height
         || s.height.saturating_add(s.cover as u16) >= *ceiling
@@ -198,8 +206,9 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     match m {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
         ServerMessage::HorizonTile(t) => {
-            if !t.key.valid() {
-                return Err(io::Error::other("Invalid horizon tile"));
+            check_tile(t.key)?;
+            if !t.samples.complete() {
+                return Err(io::Error::other("Incomplete horizon tile"));
             }
             out.extend(t.key.step.to_le_bytes());
             out.reserve(Tile::SINGLE_BYTES - 19);
@@ -251,9 +260,7 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
             tile_xz: bevy::math::IVec2::from_array(key),
             step: word(&mut src).map_err(io::Error::other)?,
         };
-        if !key.valid() {
-            return Err(io::Error::other("Invalid horizon tile"));
-        }
+        check_tile(key)?;
         let mut samples = Samples::default();
         for i in 0..256 {
             let [climate, flags] = take(&mut src).map_err(io::Error::other)?;
@@ -336,23 +343,25 @@ mod tests {
     #[test]
     fn horizon_tile_frame() {
         use bevy::math::IVec2;
-        let mut tile = Tile {
+        let mut tile = Arc::new(Tile {
             key: TileKey::at(IVec2::new(-1, 8192), 512),
             revision: u64::MAX,
             samples: Samples::default(),
-        };
+        });
         assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
+        assert!(write_message(&mut Vec::new(), &ServerMessage::HorizonTile(tile.clone())).is_err());
         let snow = Sample {
             height: (sc_core::WORLD_HEIGHT - 2) as u16,
             block_value: 0xfedc_8123,
             climate: pack_climate((13, 6)),
             cover: Cover::Snow,
         };
+        let samples = &mut Arc::get_mut(&mut tile).unwrap().samples;
         for i in 0..256 {
-            tile.samples.insert(i, snow.climate, &[(0, snow)]);
+            samples.insert(i, snow.climate, &[(0, snow)]);
         }
         let mut frame = Vec::new();
-        write_message(&mut frame, &ServerMessage::HorizonTile(tile.into())).unwrap();
+        write_message(&mut frame, &ServerMessage::HorizonTile(tile)).unwrap();
         assert_eq!(frame.len(), 19 + 256 * 8);
         assert_eq!(frame.len(), Tile::SINGLE_BYTES);
         assert_eq!(
@@ -403,6 +412,9 @@ mod tests {
             samples.insert(n, 0xca, &layers[4 - n..]);
         }
         samples.insert(5, 0xca, &layers[..1]);
+        for i in 6..256 {
+            samples.insert(i, 0, &[]);
+        }
         let mut frame = Vec::new();
         let tile = Arc::new(Tile {
             key: TileKey::at(bevy::math::IVec2::ZERO, 1),

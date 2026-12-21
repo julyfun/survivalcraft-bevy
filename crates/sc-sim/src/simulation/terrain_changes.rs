@@ -1,11 +1,11 @@
 //! Dense fluid queues and ordered terrain emissions share authoritative resources.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Resource, Default)]
 struct ChunkRevisions(HashMap<IVec2, u64>);
 #[derive(Resource, Default)]
-struct SurfaceChanges(HashMap<IVec2, u32>);
+struct SurfaceChanges(HashSet<IVec2>);
 #[derive(Resource, Default)]
 struct ChunkEditHistory(HashMap<IVec2, std::collections::VecDeque<(u64, u64, u32, u32)>>);
 const MAX_CHUNK_EDIT_HISTORY: usize = 64;
@@ -268,14 +268,7 @@ pub(super) fn flush(
         }
         world.resource_mut::<Revision>().0 = revision;
         let chunk_key = sc_world::terrain::key(cell);
-        // A grid with step 2^n samples columns where both coordinates are divisible by 2^n.
-        let level = (cell.x | cell.z).trailing_zeros();
-        world
-            .resource_mut::<SurfaceChanges>()
-            .0
-            .entry(chunk_key)
-            .and_modify(|max| *max = (*max).max(level))
-            .or_insert(level);
+        world.resource_mut::<SurfaceChanges>().0.insert(chunk_key);
         let prev_revision = world
             .resource_mut::<ChunkRevisions>()
             .0
@@ -468,7 +461,7 @@ pub(super) fn discard_distant_chunks(world: &mut World, loose_enabled: bool) -> 
 }
 
 impl AuthorityWorld {
-    pub fn drain_surface_changes(&mut self) -> impl Iterator<Item = (IVec2, u32)> + '_ {
+    pub fn drain_surface_changes(&mut self) -> impl Iterator<Item = IVec2> + '_ {
         self.world
             .resource_mut::<SurfaceChanges>()
             .into_inner()

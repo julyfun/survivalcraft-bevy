@@ -336,6 +336,11 @@ mod tests {
             snow.climate,
             &[(70, snow), (0, Sample { height: 23, ..snow })],
         );
+        for i in 0..256 {
+            if i != 3 {
+                samples.insert(i, 0, &[]);
+            }
+        }
         for m in [
             Chunk(ChunkData {
                 key,

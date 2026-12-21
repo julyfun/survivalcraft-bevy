@@ -271,9 +271,9 @@ impl<'a> Surface<'a> {
             let key = TileKey::at(p, layer.step as u16);
             let tile = self.tiles.get(&key);
             revisions.insert(key, tile.map(|t| t.revision));
-            if let Some(tile) = tile {
-                let local = (p - key.origin()) / layer.step;
-                let i = (local.x + 16 * local.y) as usize;
+            let local = (p - key.origin()) / layer.step;
+            let i = (local.x + 16 * local.y) as usize;
+            if let Some(tile) = tile.filter(|t| t.samples.known(i)) {
                 return if self.settings.multi_layer {
                     Some(Column::Live(&tile.samples, i))
                 } else {
@@ -1605,6 +1605,14 @@ mod tests {
             .at(ring.grid, p, &mut Revisions::new(), &mut Seeds::default())
             .unwrap();
         assert_eq!(column.layers().next().unwrap().2, live);
+        let partial = Arc::get_mut(tiles.get_mut(&key).unwrap()).unwrap();
+        partial.samples = Samples::default();
+        assert_eq!(read(true, true, &tiles), Some(seed));
+        Arc::get_mut(tiles.get_mut(&key).unwrap())
+            .unwrap()
+            .samples
+            .insert(0, 0, &[]);
+        assert_eq!(read(true, true, &tiles), None);
         tiles.clear();
         assert_eq!(read(true, true, &tiles), Some(seed));
         assert_eq!(read(false, true, &tiles), None);
