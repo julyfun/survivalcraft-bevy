@@ -617,19 +617,7 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
         .insert_resource(terrain)
         .init_resource::<sc_client::options::Options>()
         .init_resource::<Assets<Mesh>>()
-        .insert_resource(Landscape {
-            material: default(),
-            cutout_material: default(),
-            fire_material: default(),
-            meshes: default(),
-            cutout_meshes: default(),
-            fire_meshes: default(),
-            lamp_sources: default(),
-            has_lamps: false,
-            horizon: default(),
-            jobs: default(),
-            last_stream: None,
-        })
+        .init_resource::<Landscape>()
         .add_systems(Update, stream);
     app.update();
     {

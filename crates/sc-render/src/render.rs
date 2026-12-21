@@ -117,7 +117,7 @@ struct StreamState {
     chunks: usize,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct Landscape {
     pub lamp_sources: HashMap<IVec2, Vec<(IVec3, u8, u8)>>,
     pub has_lamps: bool,
@@ -194,17 +194,10 @@ pub fn setup(
         })
     };
     commands.insert_resource(Landscape {
-        lamp_sources: default(),
-        has_lamps: false,
         material: material(atlas.image.clone(), 0., false),
         cutout_material: material(atlas.image.clone(), mask, false),
         fire_material: material(fire_texture, mask, true),
-        cutout_meshes: default(),
-        fire_meshes: default(),
-        meshes: default(),
-        horizon: default(),
-        jobs: default(),
-        last_stream: None,
+        ..default()
     });
 }
 pub use sc_world::block_properties::wood_bark_tile;

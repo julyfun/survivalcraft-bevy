@@ -270,13 +270,13 @@ pub fn fade_chunks(
             fade = 0.;
         }
 
+        // Published meshes already have light. A replacement replica can still be waiting for it.
         if visible
             && has_ground
             && air.horizon.distance() > 0.
             && let Some(previous) = previous
-            && world.chunks.get(&key).is_some_and(|c| {
-                c.light.is_some() && c.band.start == 0 && c.band.contains(&section)
-            })
+            && let Some(chunk) = world.chunks.get(&key)
+            && chunk.band.start == 0 && section < chunk.band.end
         {
             // The previous window has its own origin. A visible chunk without an
             // earlier mask entry already owns its pixels when the backdrop arrives.

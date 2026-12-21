@@ -1207,6 +1207,87 @@ mod tests {
     use sc_world::horizon::HorizonQuality::*;
 
     #[test]
+    fn displayed_ground_keeps_ownership_while_revealed_sections_await_light() {
+        use sc_world::{
+            protocol::ChunkData, sections::LightSections, terrain::Chunk, terrain_wire,
+        };
+
+        let key = IVec2::ZERO;
+        let mut world = Terrain::new(42, true);
+        let mut chunk = Chunk::empty();
+        chunk.set(8, 70, 8, 7);
+        chunk.hidden.push(1);
+        chunk.light = Some(LightSections::uniform(15));
+        world.chunks.insert(key, chunk);
+
+        let mut app = App::new();
+        let ground = app
+            .world_mut()
+            .spawn((Mesh3d::default(), MeshTag::default(), Visibility::Inherited))
+            .id();
+        let mut scene = Landscape::default();
+        scene.meshes.entry(key).or_default().insert(4, ground);
+        let mut materials = Assets::default();
+        scene.horizon.light(&world, &mut materials, &default(), 0.);
+        app.insert_resource(scene)
+            .insert_resource(materials)
+            .insert_resource(world)
+            .init_resource::<Time<Real>>()
+            .insert_resource(air_fog_view::Presentation {
+                horizon: HorizonRange {
+                    to: 512.,
+                    ..default()
+                },
+                input: Some(crate::air_fog::Input {
+                    eye: [40., 72., 8.],
+                    visibility: 64.,
+                    direction: [-1., 0., 0.],
+                    flash: 0.,
+                    year: 0.,
+                    time: 0.,
+                    starts: [0.; 4],
+                    temperature: 0,
+                    seed: 0,
+                    rain: 0.,
+                    intensity: 0.,
+                    progress: 0.,
+                }),
+                ..default()
+            })
+            .add_systems(Update, air_fog_view::fade_chunks);
+        let weight = |app: &App| {
+            app.world()
+                .resource::<Landscape>()
+                .chunk_mask(app.world().resource())
+                .unwrap()
+                .weight(key)
+        };
+        app.update();
+        assert_eq!(weight(&app), 255);
+
+        let mut terrain = app.world_mut().resource_mut::<Terrain>();
+        let mut revealed = terrain.chunks[&key].clone();
+        revealed.hidden.clear();
+        revealed.set(8, 20, 8, 3);
+        sc_client::client::apply_chunk(
+            &mut terrain,
+            ChunkData {
+                key: key.to_array(),
+                revision: 2,
+                data: terrain_wire::encode_chunk(&revealed),
+            },
+        )
+        .unwrap();
+        assert!(terrain.chunks[&key].light.is_none());
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(ground).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(weight(&app), 255);
+    }
+
+    #[test]
     fn packed_weights_follow_world_keys_across_window_shifts() {
         let mut old = ChunkMask::new(Vec2::ZERO);
         let mut next = ChunkMask::new(Vec2::new(16., -16.));
