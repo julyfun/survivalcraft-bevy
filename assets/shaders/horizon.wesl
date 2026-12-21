@@ -22,6 +22,23 @@ struct Surface {
     @if(VERTEX_UVS_A) @location(2) @interpolate(flat) tile: vec2<f32>,
 }
 
+fn inward(dir: u32) -> vec2<f32> {
+    // A wall on a chunk boundary belongs to the solid interval behind it.
+    return array<vec2<f32>, 6>(
+        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0), vec2(0.0)
+    )[dir];
+}
+
+fn covered(xz: vec2<f32>) -> bool {
+    let chunk = vec2<i32>(floor(xz / 16.0)) - mask.origin;
+    if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
+        let p = vec2<u32>(chunk);
+        let bits = mask.rows[p.y / 2u][2u * (p.y % 2u) + p.x / 32u];
+        return (bits & (1u << (p.x % 32u))) != 0u;
+    }
+    return false;
+}
+
 @vertex
 fn vertex(v: Vertex) -> Surface {
     let transform = mesh_functions::get_world_from_local(v.instance_index);
@@ -30,6 +47,15 @@ fn vertex(v: Vertex) -> Surface {
     out.position = position_world_to_clip(world.xyz);
     out.world_position = world.xyz;
     out.color = v.color;
+    let code = u32(v.color.a);
+    if (code & 16u) != 0u {
+        out.color.a = f32(code & 15u);
+        let offset = inward((code & 15u) >> 1u);
+        let edge = world.xz + abs(offset.yx) * select(1.0, -1.0, (code & 32u) != 0u);
+        if !covered(edge - offset) || covered(edge + offset) {
+            out.position = vec4(0.0, 0.0, -1.0, 1.0);
+        }
+    }
     @if(VERTEX_UVS_A) { out.tile = v.uv; }
     return out;
 }
@@ -44,7 +70,8 @@ fn texture_detail(in: Surface, dir: u32, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
     let limit = min(0.5, exp2(max_lod) / size);
     let weight = 1.0 - smoothstep(0.3 * limit, limit, footprint);
     if weight <= 0.0 { return 1.0; }
-    let plane = select(select(world.xy, world.zy, (dir & 1u) != 0u), world.xz, dir >= 4u);
+    let wall = vec2(select(world.x, world.z, (dir & 1u) != 0u), -world.y);
+    let plane = select(wall, world.xz, dir >= 4u);
     let lod = log2(max(1.0, footprint * size));
     let index = u32(in.tile.x);
     let slot = vec2<f32>(vec2<u32>(index % 16u, index / 16u));
@@ -73,16 +100,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
     let code = u32(in.color.a);
     let dir = code >> 1u;
-    // A wall on a chunk boundary belongs to the solid interval behind it.
-    let inward = array<vec2<f32>, 6>(
-        vec2(0.0, -0.5), vec2(-0.5, 0.0), vec2(0.0, 0.5), vec2(0.5, 0.0), vec2(0.0), vec2(0.0)
-    )[dir];
-    let chunk = vec2<i32>(floor((in.world_position.xz + inward) / 16.0)) - mask.origin;
-    if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
-        let p = vec2<u32>(chunk);
-        let bits = mask.rows[p.y / 2u][2u * (p.y % 2u) + p.x / 32u];
-        if (bits & (1u << (p.x % 32u))) != 0u { discard; }
-    }
+    if covered(in.world_position.xz + inward(dir)) { discard; }
     var brightness = light;
     if (code & 1u) != 0u {
         @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }

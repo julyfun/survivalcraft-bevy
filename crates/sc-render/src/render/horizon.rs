@@ -93,8 +93,13 @@ impl Sources {
                     None
                 },
             };
+            // Chunk centers are culled at the near distance. Allow for a half
+            // chunk and the grid's snap when bounding possible mask edges.
+            let reach = near + 8 + step;
+            let masked = near > 0 && (finer.is_none() || half * step / 2 <= reach);
             plan.push(Ring {
                 half: half * factor,
+                mask_radius: if masked { reach } else { 0 },
                 grid,
                 finer,
             });
@@ -123,6 +128,7 @@ struct Grid {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Ring {
+    mask_radius: i32,
     half: i32,
     grid: Grid,
     finer: Option<Grid>,
@@ -173,6 +179,7 @@ struct Face {
     id: u16,
     slot: u32,
     tint: [u8; 3],
+    boundary: bool,
 }
 
 impl<'a> Surface<'a> {
@@ -226,6 +233,7 @@ impl<'a> Surface<'a> {
             dir,
             id,
             slot,
+            boundary: false,
             tint: tint.to_array().map(|v| (v * 63.).round() as u8),
         }
     }
@@ -249,6 +257,7 @@ impl<'a> Surface<'a> {
         dir: usize,
         a: Option<(IVec2, Column)>,
         b: Option<(IVec2, Column)>,
+        boundary: bool,
         faces: &mut Faces,
     ) {
         // A missing tile is unknown. A received column with no layers is air.
@@ -264,6 +273,12 @@ impl<'a> Surface<'a> {
                     }
                     if top < high {
                         faces.push(self.face(p, s, dir, top, high));
+                    }
+                    // The mask can remove either column after meshing.
+                    if boundary {
+                        let mut face = self.face(p, s, dir, bottom.max(low), top.min(high));
+                        face.boundary = true;
+                        faces.push(face);
                     }
                     high = bottom;
                     if high <= low {
@@ -362,7 +377,15 @@ impl Quads {
         let rgb = avg * tint * FACE_SHADE[face.dir];
         // Alpha packs the face direction and a land bit for the chunk mask and detail.
         let code = 2 * face.dir + usize::from(!sc_world::fluids::is_water(face.id));
-        self.colors.extend([rgb.extend(code as f32).to_array(); 4]);
+        self.colors.extend(CORNERS[face.dir].map(|[x, _, z]| {
+            // Boundary quads stay within one chunk. Tag the far endpoint along the edge.
+            let flags = if face.boundary {
+                16 | (i32::from(x * size.x + z * size.y > 0) << 5)
+            } else {
+                0
+            };
+            rgb.extend((code as i32 | flags) as f32).to_array()
+        }));
         if surface.settings.detailed() {
             self.tiles
                 .extend([[face.slot as f32, avg.element_sum() / 3.]; 4]);
@@ -449,18 +472,30 @@ impl Ring {
             )
         });
 
+        // A coarse cell can straddle multiple chunks. At an interior cut
+        // both sides refer to the same column, so only mask faces survive.
+        let spacing = if self.mask_radius > 0 {
+            step.min(16)
+        } else {
+            step
+        };
         let mut edges = Vec::with_capacity(side + 1);
         for (dir, across, along, stride) in
             [(1, IVec2::X, IVec2::Y, 1), (0, IVec2::Y, IVec2::X, side)]
         {
-            for line in 1..side {
+            for line in (spacing..side as i32 * step).step_by(spacing as usize) {
                 edges.clear();
                 edges.push(0);
-                let start = origin + across * line as i32 * step;
+                let start = origin + across * line;
+                let boundary = self.mask_radius > 0 && (center + start).dot(across) % 16 == 0;
+                let left = ((line - 1) / step) as usize * stride;
+                let right = (line / step) as usize * stride;
                 for k in 0..side {
-                    let i = line * stride + k * (side / stride);
-                    let (a, b) = (columns[i - stride], columns[i]);
+                    let i = k * (side / stride);
+                    let (a, b) = (columns[left + i], columns[right + i]);
                     let p = center + start + along * k as i32 * step;
+                    let boundary =
+                        boundary && (p - center).abs().max_element() <= self.mask_radius + step;
                     // Only the outer ring emits the seam, at the inner ring's spacing.
                     if let Some(fine) = self.finer
                         && a.is_some() != b.is_some()
@@ -474,23 +509,29 @@ impl Ring {
                         for j in 0..step / fine.step {
                             let q = first + along * j * fine.step;
                             let c = sample(fine, q).map(|c| (q, c));
-                            surface.walls(dir, a.or(c), b.or(c), &mut faces);
+                            surface.walls(dir, a.or(c), b.or(c), boundary, &mut faces);
                             faces.finish_cell();
                             edges.push(k as i32 * step + (j + 1) * fine.step);
                         }
                     } else {
-                        surface.walls(dir, a, b, &mut faces);
+                        surface.walls(dir, a, b, boundary, &mut faces);
                         faces.finish_cell();
                         edges.push((k as i32 + 1) * step);
                     }
                 }
                 faces.merge(edges.len() - 1, |i, w, _, face| {
-                    quads.push(
-                        surface,
-                        start + along * edges[i],
-                        along * (edges[i + w] - edges[i]),
-                        face,
-                    )
+                    let mut p = start + along * edges[i];
+                    let mut length = edges[i + w] - edges[i];
+                    while length > 0 {
+                        let width = if face.boundary {
+                            length.min(16 - (center + p).dot(along).rem_euclid(16))
+                        } else {
+                            length
+                        };
+                        quads.push(surface, p, along * width, face);
+                        p += along * width;
+                        length -= width;
+                    }
                 });
             }
         }
@@ -987,7 +1028,7 @@ mod tests {
         let at = |i| (IVec2::X * i as i32, Column::Live(&data, i));
         let mut faces = Faces::new(4);
         sampler.caps(at(0).0, at(0).1, &mut faces);
-        sampler.walls(1, Some(at(0)), Some(at(1)), &mut faces);
+        sampler.walls(1, Some(at(0)), Some(at(1)), false, &mut faces);
         let spans = faces
             .items
             .iter()
@@ -1005,9 +1046,9 @@ mod tests {
             ]
         );
         faces.items.clear();
-        sampler.walls(1, Some(at(0)), None, &mut faces);
+        sampler.walls(1, Some(at(0)), None, false, &mut faces);
         assert!(faces.items.is_empty());
-        sampler.walls(1, Some(at(0)), Some(at(2)), &mut faces);
+        sampler.walls(1, Some(at(0)), Some(at(2)), false, &mut faces);
         assert_eq!(faces.items.len(), 3);
     }
 
@@ -1088,7 +1129,14 @@ mod tests {
             let mut upper = 0;
             let mut sides = [0; 4];
             let mut area = 0;
-            for quad in mesh.positions.chunks_exact(4) {
+            for (quad, colors) in mesh
+                .positions
+                .chunks_exact(4)
+                .zip(mesh.colors.chunks_exact(4))
+            {
+                if colors[0][3] as u32 & 16 != 0 {
+                    continue;
+                }
                 let [a, b, c, _] = std::array::from_fn(|i| Vec3::from_array(quad[i]));
                 let n = (b - a).cross(c - a);
                 if n.y != 0. {
@@ -1111,6 +1159,40 @@ mod tests {
             assert_eq!(upper, 4);
             assert_eq!(area, 12 * radius * radius);
             assert_eq!(sides, [2 * radius / fine.step; 4]);
+        }
+    }
+
+    #[test]
+    fn mask_edges_close_flat_columns_even_inside_coarse_cells() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let sampler = surface(&geo, &tiles);
+        for near in [64, 448] {
+            let ring = sources(true, false).rings(Vec2::new(-23., 7.), near)[0];
+            let (_, mesh) = ring.build(&sampler, |_, _| Some(Column::Single(layer(79, 7))));
+            let mut directions = 0;
+            for (quad, colors) in mesh
+                .positions
+                .chunks_exact(4)
+                .zip(mesh.colors.chunks_exact(4))
+                .skip(1)
+            {
+                let dir = (colors[0][3] as u32 & 15) >> 1;
+                let axis = (dir & 1) as usize;
+                let mut chunks = [0; 4];
+                for (i, p) in quad.iter().enumerate() {
+                    let code = colors[i][3] as u32;
+                    assert_eq!(code & 31, 16 | (dir * 2) | 1);
+                    let xz = Vec3::from_array(*p).xz().as_ivec2() + ring.grid.center;
+                    let t = xz[axis];
+                    chunks[i] = (t - i32::from(code & 32 != 0)).div_euclid(16);
+                    if xz[1 - axis] == 16 && chunks[i] == 0 {
+                        directions |= 1 << dir;
+                    }
+                }
+                assert_eq!(chunks, [chunks[0]; 4]);
+            }
+            assert_eq!(directions, 15);
         }
     }
 
