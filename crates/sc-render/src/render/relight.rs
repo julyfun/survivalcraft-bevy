@@ -1,8 +1,10 @@
 use super::{ATTRIBUTE_PACKED_COLOR, ATTRIBUTE_PREVIOUS_COLOR};
 use bevy::{mesh::VertexAttributeValues::Unorm8x4, platform::hash::fixed_hash_one, prelude::*};
 
+pub(crate) const FADE_SECONDS: f32 = 0.4;
+
 pub(super) fn remaining(start: f32, now: f32) -> f32 {
-    (1. - (now - start) / 0.4).clamp(0., 1.)
+    (1. - (now - start) / FADE_SECONDS).clamp(0., 1.)
 }
 
 type Colors = Box<[[u8; 4]]>;

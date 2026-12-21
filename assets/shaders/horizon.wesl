@@ -8,7 +8,7 @@ import package::shaders::world_fog;
 
 struct ChunkMask {
     origin: vec2<i32>,
-    rows: array<vec4<u32>, 32>,
+    rows: array<vec4<u32>, 256>,
 }
 @group(MATERIAL_BIND_GROUP) @binding(0) var<uniform> mask: ChunkMask;
 @group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> light: f32;
@@ -29,14 +29,14 @@ fn inward(dir: u32) -> vec2<f32> {
     )[dir];
 }
 
-fn covered(xz: vec2<f32>) -> bool {
+fn near_weight(xz: vec2<f32>) -> f32 {
     let chunk = vec2<i32>(floor(xz / 16.0)) - mask.origin;
     if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
         let p = vec2<u32>(chunk);
-        let bits = mask.rows[p.y / 2u][2u * (p.y % 2u) + p.x / 32u];
-        return (bits & (1u << (p.x % 32u))) != 0u;
+        let word = mask.rows[p.y * 4u + p.x / 16u][p.x / 4u % 4u];
+        return f32((word >> (8u * (p.x % 4u))) & 255u);
     }
-    return false;
+    return 0.0;
 }
 
 @vertex
@@ -49,10 +49,10 @@ fn vertex(v: Vertex) -> Surface {
     out.color = v.color;
     let code = u32(v.color.a);
     if (code & 16u) != 0u {
-        out.color.a = f32(code & 15u);
+        out.color.a = f32(code & 31u);
         let offset = inward((code & 15u) >> 1u);
         let edge = world.xz + abs(offset.yx) * select(1.0, -1.0, (code & 32u) != 0u);
-        if !covered(edge - offset) || covered(edge + offset) {
+        if near_weight(edge - offset) <= near_weight(edge + offset) {
             out.position = vec4(0.0, 0.0, -1.0, 1.0);
         }
     }
@@ -99,8 +99,10 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     @if(VERTEX_UVS_A) let dx = dpdx(in.world_position);
     @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
     let code = u32(in.color.a);
-    let dir = code >> 1u;
-    if covered(in.world_position.xz + inward(dir)) { discard; }
+    let dir = (code & 15u) >> 1u;
+    let offset = inward(dir);
+    if world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz + offset)) { discard; }
+    if (code & 16u) != 0u && !world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz - offset)) { discard; }
     var brightness = light;
     if (code & 1u) != 0u {
         @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }

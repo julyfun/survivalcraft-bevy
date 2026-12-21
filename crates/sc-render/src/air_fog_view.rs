@@ -2,7 +2,7 @@
 use crate::{
     air_fog::{self, Fog, Input},
     render::{
-        Landscape, TerrainMaterial, VertexLight,
+        FADE_SECONDS, Landscape, TerrainMaterial, VertexLight,
         horizon::{ChunkMask, HorizonMaterial},
     },
 };
@@ -207,81 +207,112 @@ pub fn update(
     state.fog = Some(fog);
 }
 
-// Keep the high 24 bits of the positive fog endpoint and reserve the low byte
-// for the previous light's weight. Zero disables each channel independently.
-fn terrain_tag(end: f32, weight: u8) -> MeshTag {
-    MeshTag::new((end.to_bits() & !255) | u32::from(weight))
+// High bits: positive fog endpoint, negative near weight (1..254), or zero for steady terrain.
+// The low byte independently carries the previous light's weight.
+fn terrain_tag(fade: f32, weight: u8) -> MeshTag {
+    MeshTag::new((fade.to_bits() & !255) | u32::from(weight))
 }
 
-pub(crate) fn fog_end(tag: &MeshTag) -> f32 {
-    f32::from_bits(tag.value & !255)
+fn fog_end(tag: &MeshTag) -> f32 {
+    f32::from_bits(tag.value & !255).max(0.)
 }
 
 #[test]
 fn terrain_tag_channels_are_independent() {
-    for end in [0., 0.001, 31.125, 255.999, 512.] {
+    for end in [-254., -1., 0., 0.001, 31.125, 255.999, 512.] {
         for weight in [0, 1, 128, 255] {
             let tag = terrain_tag(end, weight);
             assert_eq!(tag.value as u8, weight);
-            assert!((fog_end(&tag) - end).abs() <= end / 32768.);
+            assert!((fog_end(&tag) - end.max(0.)).abs() <= end.abs() / 32768.);
         }
     }
 }
 
-type ChunkSurface<'a> = (
-    &'a Transform,
-    &'a MeshMaterial3d<TerrainMaterial>,
-    &'a mut MeshTag,
-    &'a mut Visibility,
-    Option<&'a mut VertexLight>,
-);
-
-/// Resolve visibility and horizon ownership together, before render extraction.
+/// Resolve visibility and horizon ownership once per column, before render extraction.
 pub fn fade_chunks(
     air: Res<Presentation>,
     time: Res<Time<Real>>,
     world: Res<Terrain>,
     scene: Res<Landscape>,
     mut materials: ResMut<Assets<HorizonMaterial>>,
-    mut chunks: Query<ChunkSurface, With<Mesh3d>>,
+    mut chunks: Query<(&mut MeshTag, &mut Visibility, Option<&mut VertexLight>), With<Mesh3d>>,
 ) {
     let Some(input) = air.input else { return };
     let eye = Vec3::from_array(input.eye).xz();
     let half = Vec2::splat(8.);
-    let range_squared = input.visibility * input.visibility;
-    let step = 32. * time.delta_secs();
-    let mut mask = ChunkMask::new(eye);
     let section = (input.eye[1] as i32).clamp(0, sc_core::WORLD_HEIGHT - 1) as u16 / 16;
-    for (transform, material, mut tag, mut visibility, light) in &mut chunks {
-        let weight = light.map_or(0, |mut l| l.weight(time.elapsed_secs()));
-        let delta = eye - (transform.translation.xz() + half);
-        if delta.length_squared() > range_squared {
-            visibility.set_if_neq(Visibility::Hidden);
-            tag.set_if_neq(MeshTag::default());
+    let previous = scene.chunk_mask(&materials);
+    let mut mask = ChunkMask::new(eye);
+    // Quantize elapsed time, not frame duration, so high frame rates don't stall the fade.
+    let ticks = |t: f64| (t * 255. / f64::from(FADE_SECONDS)).floor();
+    let now = time.elapsed_secs_f64();
+    let advance = (ticks(now) - ticks(now - time.delta_secs_f64())) as u8;
+
+    for &key in scene.meshes.keys() {
+        let mut surfaces = scene.surfaces(key).peekable();
+        let Some(&(first, has_ground)) = surfaces.peek() else {
             continue;
-        }
-        let key = (transform.translation.xz() / 16.).as_ivec2();
-        let end = fog_end(&tag);
+        };
+        let Ok((tag, visibility, _)) = chunks.get(first) else {
+            continue;
+        };
         let hidden = *visibility == Visibility::Hidden;
-        if air.horizon_distance > 0.
-            && scene.is_ground(material)
+        let delta = eye - (key.as_vec2() * 16. + half);
+        let distance = delta.length();
+        let mut visible = distance <= input.visibility;
+        let mut fade = fog_end(tag);
+        if !visible {
+            fade = 0.;
+        } else if hidden {
+            fade = (delta.abs() - half).length().max(0.001);
+        } else if fade > 0. {
+            fade += 32. * time.delta_secs();
+        }
+        if fade >= input.visibility {
+            fade = 0.;
+        }
+
+        if visible
+            && has_ground
+            && air.horizon_distance > 0.
+            && let Some(previous) = previous
             && world.chunks.get(&key).is_some_and(|c| {
                 c.light.is_some() && c.band.start == 0 && c.band.contains(&section)
             })
         {
-            mask.cover(key);
+            // The previous window has its own origin. A visible chunk without an
+            // earlier mask entry already owns its pixels when the backdrop arrives.
+            let start = match (hidden, previous.weight(key)) {
+                (true, _) => 0,
+                (false, 0) => 255,
+                (false, value) => value,
+            };
+            let limit = ((input.visibility - distance) * (255. / 16.)).round() as u8;
+            let mut near = 255;
+            if (start < 255 || limit < 255) && scene.has_backdrop(key) {
+                near = start.saturating_add(advance).min(limit);
+                visible = near != 0;
+                fade = if visible && near < 255 {
+                    -f32::from(near)
+                } else {
+                    0.
+                };
+            }
+            mask.cover(key, near);
         }
-        let end = if !hidden && end == 0. || air.horizon_distance > 0. && scene.has_backdrop(key) {
-            0.
-        } else if hidden {
-            // The nearest corner lies on the camera's side of each center axis.
-            (delta.abs() - half).length().max(0.001)
+        let target = if visible {
+            Visibility::Inherited
         } else {
-            end + step
+            Visibility::Hidden
         };
-        visibility.set_if_neq(Visibility::Inherited);
-        let haze_end = if end >= input.visibility { 0. } else { end };
-        tag.set_if_neq(terrain_tag(haze_end, weight));
+        for (entity, _) in surfaces {
+            let Ok((mut tag, mut visibility, light)) = chunks.get_mut(entity) else {
+                continue;
+            };
+            let weight = light.map_or(0, |mut l| l.weight(time.elapsed_secs()));
+            visibility.set_if_neq(target);
+            tag.set_if_neq(terrain_tag(fade, weight));
+        }
     }
     scene.set_mask(&mut materials, mask);
 }

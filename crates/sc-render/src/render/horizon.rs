@@ -1,5 +1,5 @@
 //! One snapped grid for streamed and seed-derived terrain.
-use super::{CORNERS, FACE_SHADE, Landscape, TerrainMaterial};
+use super::{CORNERS, FACE_SHADE, Landscape};
 use crate::{air_fog_view, world_texture::WorldAtlas};
 use bevy::{
     asset::RenderAssetUsages,
@@ -632,20 +632,24 @@ struct Coverage {
 }
 
 impl Coverage {
-    // Only emitted quads count. A live tile can be missing on one side of a seam.
-    fn overlaps(&self, key: IVec2) -> bool {
+    // Power-of-two grids align with chunks. Each hit covers a whole cell or a whole chunk.
+    fn covered_area(&self, key: IVec2) -> i32 {
         let ring = self.ring;
         let side = 2 * ring.half;
         let pos = key * 16 - ring.grid.center + IVec2::splat(ring.half * ring.grid.step);
         let cell = |p: IVec2| p.div_euclid(IVec2::splat(ring.grid.step));
         let lo = cell(pos).max(IVec2::ZERO);
         let hi = cell(pos + IVec2::splat(15)).min(IVec2::splat(side - 1));
-        (lo.y..=hi.y).any(|z| {
-            (lo.x..=hi.x).any(|x| {
+        let mut area = 0;
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
                 let i = (z * side + x) as usize;
-                self.cells[i / 32] & (1 << (i % 32)) != 0
-            })
-        })
+                if self.cells[i / 32] & (1 << (i % 32)) != 0 {
+                    area += ring.grid.step.min(16).pow(2);
+                }
+            }
+        }
+        area
     }
 
     fn current(&self, tiles: &Tiles) -> bool {
@@ -667,25 +671,41 @@ impl Coverage {
     }
 }
 
-// Two 64-bit chunk rows per uniform vector, centered on the camera chunk.
-#[derive(Clone, Copy, Default, PartialEq, bevy::render::render_resource::ShaderType)]
+// Four consecutive X weights per word, sixteen per uniform vector.
+#[derive(Clone, PartialEq, bevy::render::render_resource::ShaderType)]
 pub(crate) struct ChunkMask {
     origin: IVec2,
-    rows: [UVec4; 32],
+    rows: [UVec4; 256],
 }
 
 impl ChunkMask {
     pub(crate) fn new(eye: Vec2) -> Self {
         Self {
             origin: (eye / 16.).floor().as_ivec2() - IVec2::splat(32),
-            rows: default(),
+            rows: [UVec4::ZERO; 256],
         }
     }
 
-    pub(crate) fn cover(&mut self, key: IVec2) {
+    fn address(&self, key: IVec2) -> Option<(usize, usize, u32)> {
         let p = (key - self.origin).as_uvec2();
-        if p.max_element() < 64 {
-            self.rows[(p.y / 2) as usize][(2 * (p.y % 2) + p.x / 32) as usize] |= 1 << (p.x % 32);
+        (p.max_element() < 64).then(|| {
+            (
+                (p.y * 4 + p.x / 16) as usize,
+                (p.x / 4 % 4) as usize,
+                8 * (p.x % 4),
+            )
+        })
+    }
+
+    pub(crate) fn weight(&self, key: IVec2) -> u8 {
+        self.address(key).map_or(0, |(row, word, shift)| {
+            (self.rows[row][word] >> shift) as u8
+        })
+    }
+
+    pub(crate) fn cover(&mut self, key: IVec2, weight: u8) {
+        if let Some((row, word, shift)) = self.address(key) {
+            self.rows[row][word] |= u32::from(weight) << shift;
         }
     }
 }
@@ -722,15 +742,21 @@ impl Material for HorizonMaterial {
 }
 
 impl Landscape {
-    pub(crate) fn is_ground(&self, material: &MeshMaterial3d<TerrainMaterial>) -> bool {
-        material.0 != self.fire_material
+    pub(crate) fn chunk_mask<'a>(
+        &self,
+        materials: &'a Assets<HorizonMaterial>,
+    ) -> Option<&'a ChunkMask> {
+        materials.get(&self.horizon.material).map(|m| &m.mask)
     }
 
     pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
         self.horizon
             .visible
             .iter()
-            .any(|(c, e)| e.is_some() && c.overlaps(key))
+            .filter(|(_, e)| e.is_some())
+            .map(|(c, _)| c.covered_area(key))
+            .sum::<i32>()
+            == 16 * 16
     }
 
     pub(crate) fn set_mask(&self, materials: &mut Assets<HorizonMaterial>, mask: ChunkMask) {
@@ -813,7 +839,7 @@ impl Horizon {
             }
         } else {
             self.material = materials.add(HorizonMaterial {
-                mask: default(),
+                mask: ChunkMask::new(Vec2::ZERO),
                 atlas: atlas.clone(),
                 light,
                 from: light,
@@ -988,6 +1014,25 @@ mod tests {
     use sc_world::horizon::{HorizonQuality::*, LiveDistance};
 
     #[test]
+    fn packed_weights_follow_world_keys_across_window_shifts() {
+        let mut old = ChunkMask::new(Vec2::ZERO);
+        let mut next = ChunkMask::new(Vec2::new(16., -16.));
+        for x in -32..32 {
+            old.cover(IVec2::new(x, -1), (x + 33) as u8);
+        }
+        for x in -32..33 {
+            let key = IVec2::new(x, -1);
+            next.cover(key, old.weight(key));
+            let expected = if (-31..32).contains(&x) {
+                (x + 33) as u8
+            } else {
+                0
+            };
+            assert_eq!(next.weight(key), expected);
+        }
+    }
+
+    #[test]
     fn seed_rings_cover_each_preset_with_merged_tops() {
         let geo = Geography::new(1, default());
         let eye = Vec2::new(-1031.5, 511.9);
@@ -1117,14 +1162,22 @@ mod tests {
         );
         assert_eq!(mesh.positions[8], [0., 81., 80.]);
         assert_eq!(mesh.positions[10], [0., 91.125, -80.]);
-        let coverage = Coverage {
+        let mut coverage = Coverage {
             ring,
             cells,
             revisions: default(),
         };
         for x in -6..=5 {
-            assert_eq!(coverage.overlaps(IVec2::new(x, 0)), (-5..5).contains(&x));
+            assert_eq!(
+                coverage.covered_area(IVec2::new(x, 0)) == 256,
+                (-5..5).contains(&x)
+            );
         }
+        coverage.cells[0] &= !1;
+        assert_eq!(
+            coverage.covered_area(IVec2::splat(-5)),
+            256 - ring.grid.step.pow(2)
+        );
     }
 
     #[test]
@@ -1674,7 +1727,11 @@ mod tests {
         tiles.remove(&TileKey::at(IVec2::ZERO, 32));
         h.visible = build(live, &tiles, 0);
         assert_eq!(ready(&h, 2048), 2048.);
-        assert!(!h.visible.iter().any(|(c, _)| c.overlaps(IVec2::splat(16))));
+        assert!(
+            h.visible
+                .iter()
+                .all(|(c, _)| c.covered_area(IVec2::splat(16)) == 0)
+        );
         h.visible = build(sources(true, true), &tiles, 0);
         assert_eq!(ready(&h, 19456), 9728.);
         assert_eq!(ready(&h, 2432), 2432.);
@@ -1692,7 +1749,13 @@ mod tests {
         for x in [4., 5.] {
             assert_eq!(h.ready_distance(Vec2::splat(x), 9728), 9728.);
         }
-        assert!(h.visible.iter().any(|(c, _)| c.overlaps(IVec2::ZERO)));
+        assert_eq!(
+            h.visible
+                .iter()
+                .map(|(c, _)| c.covered_area(IVec2::ZERO))
+                .sum::<i32>(),
+            256
+        );
 
         let mut low = sources(true, false);
         low.options.quality = Low;

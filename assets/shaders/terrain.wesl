@@ -22,7 +22,7 @@ struct Surface {
     @location(0) world: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) @interpolate(flat) haze_end: f32,
+    @location(3) @interpolate(flat) fade: f32,
 }
 
 @vertex
@@ -47,8 +47,10 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     }
 
     var air = world_fog::shared_fog;
-    if in.haze_end > 0.0 && air.haze.y > 0.0 {
-        let end = min(in.haze_end, air.haze.x + 1.0 / air.haze.y);
+    if in.fade < 0.0 {
+        if !world_fog::near_pixel(in.position.xy, -in.fade) { discard; }
+    } else if in.fade > 0.0 && air.haze.y > 0.0 {
+        let end = min(in.fade, air.haze.x + 1.0 / air.haze.y);
         air.haze.x = min(air.haze.x, end - 1.0);
         air.haze.y = 1.0 / (end - air.haze.x);
     }

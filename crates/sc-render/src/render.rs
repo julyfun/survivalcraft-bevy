@@ -33,6 +33,7 @@ mod terrain_feedback_tests;
 pub mod web_mesh;
 pub mod horizon;
 mod relight;
+pub(crate) use relight::FADE_SECONDS;
 pub use relight::VertexLight;
 
 const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
@@ -139,6 +140,16 @@ impl Landscape {
             .into_iter()
             .filter_map(move |layer| layer.get(&key))
             .flat_map(|m| m.values().copied())
+    }
+    pub(crate) fn surfaces(&self, key: IVec2) -> impl Iterator<Item = (Entity, bool)> + '_ {
+        let fire = self
+            .fire_meshes
+            .get(&key)
+            .into_iter()
+            .flat_map(|m| m.values());
+        self.entities(key)
+            .map(|e| (e, true))
+            .chain(fire.map(|&e| (e, false)))
     }
     pub fn reset(&mut self, commands: &mut Commands) {
         self.horizon.clear(commands);
@@ -1771,10 +1782,10 @@ pub fn stream(
     let mut lamps_updated = false;
     for (k, batch) in scene.jobs.collect(&mut world, region) {
         let fade = scene
-            .meshes
-            .get(&k)
-            .and_then(|m| m.values().find_map(|&e| displayed.get(e).ok()))
-            .map(|(tag, &visibility, _)| (crate::air_fog_view::fog_end(tag), visibility));
+            .surfaces(k)
+            .find_map(|(e, _)| displayed.get(e).ok())
+            .map(|(tag, &visibility, _)| (MeshTag::new(tag.value & !255), visibility))
+            .unwrap_or((MeshTag::default(), Visibility::Hidden));
         scene.meshes.entry(k).or_default();
         let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
         for layer in [
@@ -1827,17 +1838,12 @@ pub fn stream(
                     continue;
                 };
                 let entity = layer.entry(k).or_default().entry(sy).or_insert_with(|| {
-                    let (tag, visibility) = fade.map_or_else(
-                        || (MeshTag::default(), Visibility::Hidden),
-                        |(end, visibility)| (MeshTag::new(end.to_bits()), visibility),
-                    );
                     commands
                         .spawn((
                             MeshMaterial3d(material.clone()),
                             Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
                             NoAutoAabb,
-                            tag,
-                            visibility,
+                            fade.clone(),
                         ))
                         .id()
                 });

@@ -3,6 +3,12 @@ import constants::MATERIAL_BIND_GROUP;
 struct AirFog {color:vec4<f32>,haze:vec4<f32>,layer:vec4<f32>}
 @group(MATERIAL_BIND_GROUP) @binding(101) var<uniform> local_fog:AirFog;
 @group(MATERIAL_BIND_GROUP) @binding(102) var<storage,read> shared_fog:AirFog;
+fn near_pixel(pixel: vec2<f32>, weight: f32) -> bool {
+    if weight <= 0.0 { return false; }
+    if weight >= 255.0 { return true; }
+    let u = fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+    return u < weight / 255.0;
+}
 fn tile_uv(uv:vec2<f32>,center:vec2<f32>)->vec2<f32> {
     if center.x<0.0 {return uv;}
     let half_tile=vec2<f32>((0.5-0.001)/16.0);
