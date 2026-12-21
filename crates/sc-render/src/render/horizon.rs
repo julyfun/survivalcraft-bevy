@@ -237,7 +237,11 @@ enum Column<'a> {
 }
 
 fn column_top(s: Sample) -> f32 {
-    f32::from(s.height) + if s.cover == Cover::Snow { 1.125 } else { 1. }
+    f32::from(s.height)
+        + match s.cover {
+            Cover::Snow => 1.125,
+            Cover::None => sc_world::fluids::level_height(s.block_value).unwrap_or(1.),
+        }
 }
 impl Column<'_> {
     // Highest first, with exclusive top edges including any thin snow.
@@ -516,9 +520,13 @@ impl Quads {
 }
 
 impl Ring {
+    fn radius(self) -> i32 {
+        self.half * self.grid.step
+    }
+
     fn window(self) -> (u16, IVec2, IVec2) {
         let step = self.grid.step as u16;
-        let extent = IVec2::splat(self.half * self.grid.step);
+        let extent = IVec2::splat(self.radius());
         (
             step,
             TileKey::at(self.grid.center - extent, step).tile_xz,
@@ -561,7 +569,7 @@ impl Ring {
             return false;
         };
         let local = p - finer.center;
-        let radius = self.half * self.grid.step / 2;
+        let radius = self.radius() / 2;
         local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
     }
 
@@ -573,7 +581,7 @@ impl Ring {
         let overlaps = |center: IVec2, radius: i32| {
             lo.cmplt(center + radius).all() && hi.cmpge(center - radius).all()
         };
-        let radius = self.half * self.grid.step;
+        let radius = self.radius();
         if source.step(self.grid) == Some(step)
             && overlaps(self.grid.center, radius)
             && !(self.carved(lo) && self.carved(hi))
@@ -629,7 +637,7 @@ impl Ring {
     ) -> (Vec<u32>, Quads) {
         let side = (2 * self.half) as usize;
         let Grid { step, center, .. } = self.grid;
-        let origin = IVec2::splat(-self.half * step);
+        let origin = IVec2::splat(-self.radius());
         let offset = |i: usize| origin + IVec2::new((i % side) as i32, (i / side) as i32) * step;
         let mut cells = vec![0u32; (side * side).div_ceil(32)];
         let mut columns = Vec::with_capacity(side * side);
@@ -756,7 +764,7 @@ impl Coverage {
     fn covered_area(&self, key: IVec2) -> i32 {
         let ring = self.ring;
         let side = 2 * ring.half;
-        let pos = key * 16 - ring.grid.center + IVec2::splat(ring.half * ring.grid.step);
+        let pos = key * 16 - ring.grid.center + IVec2::splat(ring.radius());
         let cell = |p: IVec2| p.div_euclid(IVec2::splat(ring.grid.step));
         let lo = cell(pos).max(IVec2::ZERO);
         let hi = cell(pos + IVec2::splat(15)).min(IVec2::splat(side - 1));
@@ -789,7 +797,7 @@ impl Coverage {
         if let Some(i) = missing.iter().position(|&r| r == self.ring)
             && self.current(tiles)
         {
-            missing.swap_remove(i);
+            missing.remove(i);
             return true;
         }
         false
@@ -1078,16 +1086,36 @@ impl Horizon {
                 keep.push(coverage.ring);
             }
         }
-        batch.retain(|(c, _)| c.claim(&mut missing, tiles));
-        let additive = !self.rebuild && self.fade.is_none() && keep.len() == self.visible.len();
-        if additive && !batch.is_empty() {
+        // With no old rings to replace, even a cold rebuild can publish one ring at a time.
+        let additive = keep.len() == self.visible.len();
+        batch.retain(|(c, _)| {
+            (!additive || missing.first() == Some(&c.ring)) && c.claim(&mut missing, tiles)
+        });
+        if !additive && missing.is_empty() {
+            let shifted = !self.rebuild
+                && keep.len() + batch.len() == self.visible.len()
+                && batch.iter().all(|(next, mesh)| {
+                    self.visible.iter().any(|(old, entity)| {
+                        entity.is_some() == mesh.is_some() && old.shifted_to(next)
+                    })
+                });
+            let blend = !shifted
+                && (batch.iter().any(|(_, m)| m.is_some())
+                    || self
+                        .visible
+                        .iter()
+                        .any(|(c, e)| e.is_some() && !keep.contains(&c.ring)));
+            self.replace(commands, &keep, blend);
+        }
+        if additive || missing.is_empty() {
+            self.rebuild = false;
             for (coverage, mesh) in batch.drain(..) {
                 let center = coverage.ring.grid.center;
                 let entity = mesh.map(|mesh| {
                     commands
                         .spawn((
                             Mesh3d(meshes.add(mesh)),
-                            MeshTag::default(),
+                            MeshTag::new(if self.fade.is_some() { 2 } else { 0 }),
                             MeshMaterial3d(self.material.clone()),
                             Transform::from_xyz(center.x as f32, 0., center.y as f32),
                         ))
@@ -1099,54 +1127,13 @@ impl Horizon {
                 self.task = None;
                 return;
             }
-        }
-        if missing.is_empty() {
-            self.task = None;
-            if keep.len() == self.visible.len() && batch.is_empty() {
-                return;
-            }
-            let shifted = !self.rebuild
-                && keep.len() + batch.len() == self.visible.len()
-                && batch.iter().all(|(next, mesh)| {
-                    self.visible.iter().any(|(old, entity)| {
-                        entity.is_some() == mesh.is_some() && old.shifted_to(next)
-                    })
-                });
-            self.rebuild = false;
-            let blend = !shifted
-                && (batch.iter().any(|(_, m)| m.is_some())
-                    || self
-                        .visible
-                        .iter()
-                        .any(|(c, e)| e.is_some() && !keep.contains(&c.ring)));
-            self.replace(commands, &keep, blend);
-            for (coverage, mesh) in batch {
-                let center = coverage.ring.grid.center;
-                let entity = mesh.map(|mesh| {
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(mesh)),
-                            MeshTag::new(if blend { 2 } else { 0 }),
-                            MeshMaterial3d(self.material.clone()),
-                            Transform::from_xyz(center.x as f32, 0., center.y as f32),
-                        ))
-                        .id()
-                });
-                self.visible.push((coverage, entity));
-            }
-            return;
+            missing.truncate(1);
         }
         let previous = self.seeds.clone();
-        let build = if additive {
-            missing.truncate(1);
-            missing
-        } else {
-            missing
-        };
         let tiles = SOURCES.map(|source| {
             tiles[source as usize]
                 .iter()
-                .filter(|(key, _)| build.iter().any(|r| r.uses(source, **key)))
+                .filter(|(key, _)| missing.iter().any(|r| r.uses(source, **key)))
                 .map(|(&k, t)| (k, t.clone()))
                 .collect::<Tiles>()
         });
@@ -1167,7 +1154,7 @@ impl Horizon {
                 settings,
             };
             let mut seeds = previous.aligned(&plan);
-            for ring in build {
+            for ring in missing {
                 // Let a cancelled task release its source snapshot between rings.
                 bevy::tasks::futures_lite::future::yield_now().await;
                 batch.push(ring.mesh(&surface, &mut seeds));
@@ -1177,17 +1164,22 @@ impl Horizon {
     }
 
     fn ready_distance(&self, eye: Vec2, requested: i32) -> f32 {
-        let Some((outer, _)) = self
+        let rings = self
             .visible
             .iter()
-            .filter(|(_, e)| e.is_some())
-            .max_by_key(|(c, _)| c.ring.half * c.ring.grid.step)
-        else {
+            .filter_map(|(c, entity)| entity.map(|_| c.ring));
+        let Some(mut ring) = rings.clone().find(|r| r.finer.is_none()) else {
             return 0.;
         };
-        let ring = outer.ring;
+        // At the step cap several consecutive rings can share the same grid.
+        while let Some(next) = rings
+            .clone()
+            .find(|r| r.finer == Some(ring.grid) && r.radius() == 2 * ring.radius())
+        {
+            ring = next;
+        }
         let offset = (eye - ring.grid.center.as_vec2()).abs().max_element();
-        let covered = (ring.half * ring.grid.step) as f32 - offset.max(ring.grid.step as f32);
+        let covered = ring.radius() as f32 - offset.max(ring.grid.step as f32);
         covered.clamp(0., requested as f32)
     }
 }
@@ -1273,10 +1265,7 @@ pub fn update(
                     plan,
                 );
             }
-            let ready = horizon.ready_distance(eye, sources.distance());
-            if horizon.task.is_none() || ready > horizon.distance {
-                horizon.distance = ready;
-            }
+            horizon.distance = horizon.ready_distance(eye, sources.distance());
         }
     } else {
         client.pull_horizon(&[], false);
@@ -1715,9 +1704,10 @@ mod tests {
         let geo = Geography::new(1, default());
         let tiles = Tiles::new();
         let sampler = surface(&geo, &tiles);
-        for near in [64, 448] {
+        for (near, id, top) in [(64, 18, 79.875), (448, 7, 80.)] {
             let ring = sources(true, false).rings(Vec2::new(-23., 7.), near)[0];
-            let (_, mesh) = ring.build(&sampler, |_, _| Some(Column::Single(layer(79, 7))));
+            let (_, mesh) = ring.build(&sampler, |_, _| Some(Column::Single(layer(79, id))));
+            assert!(mesh.positions[..4].iter().all(|p| p[1] == top));
             let mut directions = 0;
             for (quad, colors) in mesh
                 .positions
@@ -1730,7 +1720,8 @@ mod tests {
                 let mut chunks = [0; 4];
                 for (i, p) in quad.iter().enumerate() {
                     let code = colors[i][3] as u32;
-                    assert_eq!(code & 31, 16 | (dir * 2) | 1);
+                    assert_eq!(code & 31, 16 | (dir * 2) | u32::from(id != 18));
+                    assert_eq!(p[1], if i < 2 { 0. } else { top });
                     let xz = Vec3::from_array(*p).xz().as_ivec2() + ring.grid.center;
                     let t = xz[axis];
                     chunks[i] = (t - i32::from(code & 32 != 0)).div_euclid(16);
@@ -1961,7 +1952,7 @@ mod tests {
                 .map(|r| r.mesh(&sampler, &mut seeds))
                 .collect::<Batch>()
         };
-        let remaining = |batch: &Batch, tiles: &Tiles| {
+        let remaining = |batch: &[(Coverage, Option<Mesh>)], tiles: &Tiles| {
             let mut missing = plan.to_vec();
             for (coverage, _) in batch {
                 coverage.claim(&mut missing, live_only(tiles));
@@ -1969,6 +1960,7 @@ mod tests {
             missing
         };
         let old = build(&tiles);
+        assert!(remaining(&old[..1], &tiles) == plan[1..]);
         assert!(remaining(&old, &tiles).is_empty());
         tiles.insert(right, tile(right, 2, 200));
         assert!(remaining(&old, &tiles) == plan[..1]);
@@ -2116,7 +2108,7 @@ mod tests {
     }
 
     #[test]
-    fn fog_range_tracks_the_outer_ring_independently_of_local_gaps() {
+    fn fog_range_requires_contiguous_rings_but_allows_local_gaps() {
         let geo = Geography::new(1, default());
         let mut h = Horizon::default();
         let ready = |h: &Horizon, d| h.ready_distance(Vec2::ZERO, d);
@@ -2160,6 +2152,11 @@ mod tests {
         h.visible = build(ultra, &tiles, 64);
         h.visible.reverse();
         assert_eq!(ready(&h, 19456), 19456.);
+        h.visible.remove(1);
+        let inner = h.visible[1].0.ring;
+        assert_eq!(ready(&h, 19456), (inner.radius() - inner.grid.step) as f32);
+        h.visible.pop();
+        assert_eq!(ready(&h, 19456), 0.);
 
         h.visible = build(sources(true, false), &tiles, 64);
         h.visible.reverse();

@@ -102,19 +102,7 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
     let offset = inward(dir);
-    let xz = in.world_position.xz + offset;
-    var near = near_weight(xz);
-    if dir >= 4u && near > 0.0 {
-        let f = fract(xz / 16.0) * 16.0;
-        let edge = 0.0625;
-        if min(min(f.x, 16.0 - f.x), min(f.y, 16.0 - f.y)) < edge {
-            // Keep a narrow underlap at chunk borders so float drift never exposes sky pixels.
-            near = min(
-                min(near_weight(xz + vec2(edge, 0.0)), near_weight(xz - vec2(edge, 0.0))),
-                min(near_weight(xz + vec2(0.0, edge)), near_weight(xz - vec2(0.0, edge))),
-            );
-        }
-    }
+    let near = near_weight(in.world_position.xz + offset);
     if world_fog::near_pixel(in.position.xy, near) { discard; }
     let role = code >> 5u;
     if role != 0u {
