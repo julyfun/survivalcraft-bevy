@@ -276,6 +276,27 @@ pub fn allocate_and_free_meshes(
     );
 }
 
+// Interleave position, UV and color in one sequential pass over mapped upload memory.
+fn write_vertices(mesh: &Mesh, dst: wgpu::WriteOnly<'_, [u8]>) {
+    use bevy_mesh::VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
+
+    let mut attrs = mesh.attributes().map(|(_, values)| values);
+    if let (Some(Float32x3(pos)), Some(Float32x2(uv)), Some(Float32x4(color)), None) =
+        (attrs.next(), attrs.next(), attrs.next(), attrs.next())
+    {
+        let vertices =
+            pos.iter()
+                .zip(uv)
+                .zip(color)
+                .map(|((&[x, y, z], &[u, v]), &[r, g, b, a])| {
+                    bytemuck::cast([x, y, z, u, v, r, g, b, a])
+                });
+        dst.into_chunks::<36>().0.write_iter(vertices);
+    } else {
+        mesh.write_packed_vertex_buffer_data(dst);
+    }
+}
+
 impl MeshAllocator {
     /// Returns the buffer and range within that buffer of the metadata for
     /// the mesh with the given ID.
@@ -577,7 +598,7 @@ impl MeshAllocator {
         self.copy_element_data(
             &MeshAllocationKey::new(*mesh_id, ElementClass::Vertex),
             mesh.get_vertex_buffer_size(),
-            |slice| mesh.write_packed_vertex_buffer_data(slice),
+            |slice| write_vertices(mesh, slice),
             render_device,
             render_queue,
         );
