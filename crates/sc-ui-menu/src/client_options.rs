@@ -64,12 +64,17 @@ extern "C" {
     fn load_seed_gen() -> Option<String>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGameSeedGen)]
     fn save_seed_gen(value: &str) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadHighHorizon)]
+    fn load_high_horizon() -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = saveHighHorizon)]
+    fn save_high_horizon(high: bool) -> bool;
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub fn load_web() -> Options {
     Options {
         performance: load_performance().unwrap_or(Options::default().performance),
+        high_horizon: load_high_horizon(),
         seed_gen: load_seed_gen()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
@@ -155,7 +160,7 @@ struct Section(Category);
 struct SettingsScroll;
 
 #[derive(Component)]
-struct SeedDialog;
+struct GraphicsDialog;
 
 #[derive(Component)]
 struct SeedLabel;
@@ -176,6 +181,8 @@ enum SaveTarget {
     Performance = 256,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     SeedGen = 512,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    Horizon = 1024,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Controls = 8,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -204,6 +211,8 @@ pub enum Toggle {
     SeedGen,
     SeedList(HorizonField),
     ChooseSeed(HorizonSettings<SeedDistance>),
+    HorizonDetail,
+    ChooseDetail(bool),
     Controls,
     Performance,
     Vsync,
@@ -261,12 +270,15 @@ impl Label {
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
             Self::Button(Toggle::SeedGen) => "ui-setting-seed-gen",
+            Self::Button(Toggle::HorizonDetail) => "ui-setting-horizon-detail",
             Self::Button(Toggle::SeedList(HorizonField::Distance)) => "ui-setting-seed-distance",
             Self::Button(Toggle::SeedList(HorizonField::Quality)) => "ui-setting-seed-quality",
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
-            Self::Button(Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_)) => {
+            Self::Button(
+                Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_) | Toggle::ChooseDetail(_),
+            ) => {
                 unreachable!()
             }
         }
@@ -407,6 +419,7 @@ fn setup(
                                     setting_button(p, Toggle::SeedGen);
                                     setting_button(p, Toggle::SeedList(HorizonField::Distance));
                                     setting_button(p, Toggle::SeedList(HorizonField::Quality));
+                                    setting_button(p, Toggle::HorizonDetail);
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -476,6 +489,11 @@ fn toggle(
                 serde_json::to_string(&options.seed_gen).is_ok_and(|json| save_seed_gen(&json)),
             );
         }
+        Toggle::ChooseDetail(high) => {
+            options.high_horizon = high;
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            failures.record(SaveTarget::Horizon, save_high_horizon(high));
+        }
         Toggle::Performance => {
             options.performance = !options.performance;
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -504,7 +522,11 @@ fn toggle(
             game.sound = !game.sound;
             return;
         }
-        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) | Toggle::SeedList(_) => return,
+        Toggle::Fullscreen
+        | Toggle::Back
+        | Toggle::Section(_)
+        | Toggle::SeedList(_)
+        | Toggle::HorizonDetail => return,
     }
     failures.record(SaveTarget::Options, options.save().is_ok());
 }
@@ -516,7 +538,7 @@ fn toggle(
 fn activate(
     event: On<Activate>,
     buttons: Query<&Toggle, Without<InteractionDisabled>>,
-    mut dialogs: Query<&mut Motion, With<SeedDialog>>,
+    mut dialogs: Query<&mut Motion, With<GraphicsDialog>>,
     mut options: ResMut<Options>,
     mut game: ResMut<Session>,
     mut category: ResMut<Category>,
@@ -533,38 +555,50 @@ fn activate(
         return;
     };
     let sound = game.sound;
+    let choice = matches!(option, Toggle::ChooseSeed(_) | Toggle::ChooseDetail(_));
     if let Ok(mut dialog) = dialogs.single_mut() {
-        if !dialog.open || !matches!(option, Toggle::Back | Toggle::ChooseSeed(_)) {
+        if !dialog.open || !(choice || matches!(option, Toggle::Back)) {
             return;
         }
         dialog.open = false;
         if matches!(option, Toggle::Back) {
             return;
         }
-    } else if matches!(option, Toggle::ChooseSeed(_)) {
+    } else if choice {
         return;
     }
     match option {
-        Toggle::SeedList(field) => {
-            let dialog = option_rows::selection_dialog(&mut commands, field.title(), |p| {
-                option_rows::description(p, &locale, locale.text("ui-setting-seed-description"));
-                for (name, settings) in
-                    field.choices(&locale, options.seed_gen, SeedDistance::ALL, |d| d as i32)
-                {
-                    option_rows::selection_row(
+        Toggle::SeedList(_) | Toggle::HorizonDetail => {
+            let title = if let Toggle::SeedList(field) = option {
+                field.title()
+            } else {
+                "ui-select-horizon-detail"
+            };
+            let dialog = option_rows::selection_dialog(&mut commands, title, |p| {
+                let row = |p: &mut ChildSpawnerCommands, name: String, action: Toggle| {
+                    option_rows::selection_row(p, &locale, &name, String::new(), action, false);
+                };
+                if let Toggle::SeedList(field) = option {
+                    option_rows::description(
                         p,
                         &locale,
-                        &name,
-                        String::new(),
-                        Toggle::ChooseSeed(settings),
-                        false,
+                        locale.text("ui-setting-seed-description"),
                     );
+                    for (name, settings) in
+                        field.choices(&locale, options.seed_gen, SeedDistance::ALL, |d| d as i32)
+                    {
+                        row(p, name, Toggle::ChooseSeed(settings));
+                    }
+                } else {
+                    for high in [false, true] {
+                        row(p, locale.text(detail_key(high)), Toggle::ChooseDetail(high));
+                    }
                 }
             });
             commands
                 .entity(dialog.backdrop)
                 .insert((Button, Toggle::Back));
-            commands.entity(dialog.panel).insert(SeedDialog);
+            commands.entity(dialog.panel).insert(GraphicsDialog);
         }
         Toggle::Section(section) => {
             category.set_if_neq(section);
@@ -639,7 +673,7 @@ fn save_sensitivity(
 
 fn slide(
     event: On<ValueChange<f32>>,
-    dialogs: Query<(), With<SeedDialog>>,
+    dialogs: Query<(), With<GraphicsDialog>>,
     settings: Query<(&Setting, &SliderValue)>,
     mut options: ResMut<Options>,
     mut feedback: option_rows::SliderFeedback,
@@ -703,7 +737,7 @@ fn slide(
 
 fn update(
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut dialogs: Query<&mut Motion, With<SeedDialog>>,
+    mut dialogs: Query<&mut Motion, With<GraphicsDialog>>,
     mut category: ResMut<Category>,
     mut game: ResMut<Session>,
     mut options: ResMut<Options>,
@@ -882,6 +916,7 @@ fn draw(
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
                 Toggle::SeedGen => state_key(options.seed_gen.enabled),
+                Toggle::HorizonDetail => detail_key(options.high_horizon),
                 Toggle::SeedList(HorizonField::Distance) => {
                     args.set("meters", options.seed_gen.distance as i32);
                     "ui-setting-distance-value"
@@ -898,11 +933,22 @@ fn draw(
                         "ui-setting-fullscreen-enter"
                     }
                 }
-                Toggle::Back | Toggle::Section(_) | Toggle::ChooseSeed(_) => continue,
+                Toggle::Back
+                | Toggle::Section(_)
+                | Toggle::ChooseSeed(_)
+                | Toggle::ChooseDetail(_) => continue,
             },
         };
         let value = locale.format(key, Some(&args));
         sc_i18n::native_fonts::set_text(&mut text, &value);
+    }
+}
+
+fn detail_key(high: bool) -> &'static str {
+    if high {
+        "ui-horizon-high"
+    } else {
+        "ui-horizon-low"
     }
 }
 

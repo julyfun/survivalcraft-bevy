@@ -13,7 +13,8 @@ use sc_client::{Player, Session, client::Client, options::Options};
 use sc_core::noise::Geography;
 use sc_world::{
     horizon::{
-        HorizonSettings, LiveDistance, Sample, SeedDistance, Tile, TileKey, VertexQuality, sample,
+        HorizonSettings, LiveDistance, Sample, SeedDistance, Tile, TileKey, VertexQuality,
+        sample_with_footprint,
     },
     terrain::Terrain,
 };
@@ -33,6 +34,7 @@ type Revisions = HashMap<TileKey, Option<u64>>;
 
 #[derive(Clone, Copy)]
 struct Sources {
+    high: bool,
     seed: HorizonSettings<SeedDistance>,
     live: HorizonSettings<LiveDistance>,
 }
@@ -72,7 +74,10 @@ impl Sources {
                     },
                 })
             };
-            let grid = Grid {
+            // Cap near grids at the existing Ultra budget. Live keeps its subscribed spacing.
+            let dense = self.high && half < VertexQuality::Ultra.grid().0 && plan.len() < 2;
+            let factor = if dense { 2 } else { 1 };
+            let mut grid = Grid {
                 seed: layer(
                     self.seed.enabled,
                     self.seed.quality,
@@ -84,11 +89,15 @@ impl Sources {
                     self.live.distance as i32,
                 ),
             };
+            if let Some(seed) = &mut grid.seed {
+                seed.step /= factor;
+            }
             let center = (eye / (2 * step) as f32).round().as_ivec2() * (2 * step);
             plan.push(Ring {
                 center,
-                half,
-                step,
+                half: half * factor,
+                step: step / factor,
+                edge_stride: if dense && plan.len() == 1 { 4 } else { 2 },
                 hole,
                 grid,
             });
@@ -124,6 +133,7 @@ struct Ring {
     center: IVec2,
     half: i32,
     step: i32,
+    edge_stride: usize,
     hole: Hole,
     grid: Grid,
 }
@@ -133,6 +143,7 @@ struct Vertex {
     height: f32,
     rgb: Vec3,
     land: f32,
+    slot: u32,
 }
 
 impl Vertex {
@@ -141,6 +152,7 @@ impl Vertex {
             height: self.height.lerp(other.height, t),
             rgb: self.rgb.lerp(other.rgb, t),
             land: self.land.lerp(other.land, t),
+            slot: if t < 0.5 { self.slot } else { other.slot },
         }
     }
 }
@@ -191,6 +203,7 @@ impl Palette {
         let [r, g, b, _] = tint;
         let rgb = Color::linear_rgb(r, g, b).to_srgba().to_vec3() * self.averages[slot as usize];
         Vertex {
+            slot,
             height: sample.height,
             rgb: Color::srgb(rgb.x, rgb.y, rgb.z).to_linear().to_vec3(),
             land: if sc_world::fluids::is_water((value & 1023) as u16) {
@@ -207,7 +220,8 @@ struct Surface<'a> {
     tiles: &'a Tiles,
     geo: &'a Geography,
     flat: bool,
-    seeds: HashMap<IVec2, Vertex>,
+    high: bool,
+    seeds: HashMap<(IVec2, i32), Vertex>,
 }
 
 impl Surface<'_> {
@@ -227,12 +241,21 @@ impl Surface<'_> {
             return Some(value);
         }
         let layer = grid.seed.filter(|l| distance <= l.radius)?;
-        let generate = |q| self.palette.vertex(q, sample(self.geo, self.flat, q));
+        let generate = |q| {
+            let seed =
+                sample_with_footprint(self.geo, self.flat, q, self.high.then_some(layer.step));
+            self.palette.vertex(q, seed)
+        };
         if layer.step <= ring.step {
             return Some(generate(p));
         }
         interpolate(p, layer.step, |q| {
-            Some(*self.seeds.entry(q).or_insert_with(|| generate(q)))
+            Some(
+                *self
+                    .seeds
+                    .entry((q, layer.step))
+                    .or_insert_with(|| generate(q)),
+            )
         })
     }
 }
@@ -273,16 +296,21 @@ impl Ring {
                 vertices.push(surface.at(self, p, &mut revisions));
             }
         }
-        for i in (1..side - 1).step_by(2) {
+        let stride = self.edge_stride;
+        for i in 1..side - 1 {
+            let rem = i % stride;
+            if rem == 0 {
+                continue;
+            }
             for (k, d) in [
                 (i, 1),
                 (side * (side - 1) + i, 1),
                 (i * side, side),
                 (i * side + side - 1, side),
             ] {
-                vertices[k] = vertices[k - d]
-                    .zip(vertices[k + d])
-                    .map(|(a, b)| a.lerp(b, 0.5));
+                vertices[k] = vertices[k - rem * d]
+                    .zip(vertices[k + (stride - rem) * d])
+                    .map(|(a, b)| a.lerp(b, rem as f32 / stride as f32));
             }
         }
         let mut indices = Vec::with_capacity(6 * side * side);
@@ -334,13 +362,25 @@ impl Ring {
             }
         }
         let mesh = (!indices.is_empty()).then(|| {
-            Mesh::new(
+            let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::RENDER_WORLD,
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-            .with_inserted_indices(Indices::U16(indices))
+            .with_inserted_indices(Indices::U16(indices));
+            if surface.high {
+                let tiles: Vec<_> = vertices
+                    .iter()
+                    .map(|v| {
+                        let slot = v.unwrap_or_default().slot;
+                        let mean = surface.palette.averages[slot as usize].element_sum() / 3.;
+                        [slot as f32, mean]
+                    })
+                    .collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, tiles);
+            }
+            mesh
         });
         (
             Coverage {
@@ -424,6 +464,9 @@ pub struct HorizonMaterial {
     mask: ChunkMask,
     #[uniform(1)]
     light: f32,
+    #[texture(2)]
+    #[sampler(3)]
+    atlas: Handle<Image>,
     from: f32,
     target: f32,
     start: f32,
@@ -432,6 +475,9 @@ pub struct HorizonMaterial {
 }
 
 impl Material for HorizonMaterial {
+    fn vertex_shader() -> ShaderRef {
+        Self::fragment_shader()
+    }
     fn fragment_shader() -> ShaderRef {
         "shaders/horizon.wesl".into()
     }
@@ -472,6 +518,7 @@ pub(super) struct Horizon {
     visible: Vec<(Coverage, Option<Entity>)>,
     task: Option<Task<Batch>>,
     season: (i32, i32),
+    high: bool,
     recolor: bool,
 }
 
@@ -482,18 +529,28 @@ impl Horizon {
         self.retain(&[], commands);
     }
 
-    fn update_colors(&mut self, season: (i32, i32), atlas_changed: bool) {
-        if atlas_changed || self.season != season {
+    fn update_inputs(&mut self, season: (i32, i32), atlas_changed: bool, high: bool) {
+        if atlas_changed || self.season != season || self.high != high {
             self.season = season;
+            self.high = high;
             self.task = None;
             self.recolor = true;
         }
     }
 
-    fn light(&mut self, world: &Terrain, materials: &mut Assets<HorizonMaterial>, now: f32) {
+    fn light(
+        &mut self,
+        world: &Terrain,
+        materials: &mut Assets<HorizonMaterial>,
+        atlas: &Handle<Image>,
+        now: f32,
+    ) {
         let env = &world.environment;
         let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
         if let Some(mut mat) = materials.get_mut(&self.material) {
+            if mat.atlas != *atlas {
+                mat.atlas = atlas.clone();
+            }
             if mat.target != light {
                 mat.from = mat.light;
                 mat.start = now;
@@ -505,6 +562,7 @@ impl Horizon {
         } else {
             self.material = materials.add(HorizonMaterial {
                 mask: default(),
+                atlas: atlas.clone(),
                 light,
                 from: light,
                 target: light,
@@ -573,6 +631,7 @@ impl Horizon {
         let tiles = tiles.clone();
         let geo = Geography::new(world.seed, world.continent());
         let flat = world.flat;
+        let high = self.high;
         let palette = Palette {
             averages: atlas.averages.clone(),
             slots: world.tiles,
@@ -584,6 +643,7 @@ impl Horizon {
                 tiles: &tiles,
                 geo: &geo,
                 flat,
+                high,
                 seeds: HashMap::new(),
             };
             batch.extend(missing.into_iter().map(|ring| ring.mesh(&mut surface)));
@@ -617,6 +677,7 @@ pub fn update(
     mut camera: Single<(&Transform, &mut Projection), With<Player>>,
 ) {
     let mut sources = Sources {
+        high: options.high_horizon,
         seed: options.seed_gen,
         live: game.rules.live_terrain,
     };
@@ -635,8 +696,8 @@ pub fn update(
         }) {
             horizon.clear(&mut commands);
         }
-        horizon.update_colors(world.season(), atlas.is_changed());
-        horizon.light(&world, &mut materials, time.elapsed_secs());
+        horizon.update_inputs(world.season(), atlas.is_changed(), sources.high);
+        horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
         horizon.refresh(
             &mut commands,
             &mut meshes,
@@ -703,6 +764,7 @@ mod tests {
 
     fn sources(seed: bool, live: bool) -> Sources {
         Sources {
+            high: false,
             seed: HorizonSettings {
                 enabled: seed,
                 quality: Medium,
@@ -730,6 +792,7 @@ mod tests {
             geo,
             tiles,
             flat: true,
+            high: false,
             seeds: HashMap::new(),
         }
     }
@@ -748,6 +811,37 @@ mod tests {
     }
 
     #[test]
+    fn detail_refines_near_rings_without_changing_live_or_shared_edges() {
+        let geo = Geography::new(1, default());
+        let tiles = Tiles::new();
+        let mut sampler = surface(&geo, &tiles);
+        let eye = Vec2::new(-917.5, 31.8);
+        let mut s = sources(true, true);
+        let low = s.rings(eye, 64);
+        let mesh = low[0].mesh(&mut sampler).1.unwrap();
+        assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+        s.high = true;
+        sampler.high = true;
+        sampler.flat = false;
+        let high = s.rings(eye, 64);
+        assert!(low[3..] == high[3..]);
+        for (i, (&a, &b)) in low.iter().zip(&high).enumerate() {
+            assert!(a.grid.live == b.grid.live);
+            assert_eq!(a.half * a.step, b.half * b.step);
+            assert_eq!(b.step, if i < 2 { a.step / 2 } else { a.step });
+        }
+        for rings in high.windows(2) {
+            let [a, b] = [rings[0], rings[1]];
+            assert_eq!(a.step * a.edge_stride as i32, b.step);
+            let p = a.center + IVec2::X * a.half * a.step;
+            let mut deps = Revisions::new();
+            assert_eq!(sampler.at(a, p, &mut deps), sampler.at(b, p, &mut deps));
+        }
+        let mesh = high[1].mesh(&mut sampler).1.unwrap();
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+    }
+
+    #[test]
     fn switches_and_live_priority() {
         let geo = Geography::new(1, default());
         let p = IVec2::new(4, 4);
@@ -762,12 +856,19 @@ mod tests {
         let seed = read(true, false, &tiles).unwrap();
         assert_ne!(seed.height, 180.);
         let live = Vertex {
+            slot: 18,
             height: 180.,
             rgb: Vec3::X,
             land: 1.,
         };
         assert_eq!(read(false, true, &tiles), Some(live));
         assert_eq!(read(true, true, &tiles), Some(live));
+        let mut s = sources(true, true);
+        s.high = true;
+        let ring = s.rings(Vec2::ZERO, 0)[0];
+        let mut sampler = surface(&geo, &tiles);
+        sampler.high = true;
+        assert_eq!(sampler.at(ring, p, &mut Revisions::new()), Some(live));
         tiles.clear();
         assert_eq!(read(true, true, &tiles), Some(seed));
         assert_eq!(read(false, true, &tiles), None);
@@ -871,19 +972,25 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn atlas_and_season_changes_cancel_pending_colors() {
+    fn input_changes_cancel_pending_meshes() {
         let executor = bevy::tasks::ThreadExecutor::new();
         let mut h = Horizon {
             task: Some(executor.spawn(std::future::pending())),
             ..default()
         };
-        h.update_colors((0, 0), false);
+        h.update_inputs((0, 0), false, false);
         assert!(h.task.is_some() && !h.recolor);
-        h.update_colors((0, 0), true);
+        h.update_inputs((0, 0), true, false);
         assert!(h.task.is_none() && h.recolor);
         h.task = Some(executor.spawn(std::future::pending()));
-        h.update_colors((1, 0), false);
+        h.update_inputs((1, 0), false, false);
         assert!(h.task.is_none());
+        for high in [true, false] {
+            h.recolor = false;
+            h.task = Some(executor.spawn(std::future::pending()));
+            h.update_inputs((1, 0), false, high);
+            assert!(h.task.is_none() && h.recolor);
+        }
         h.task = Some(executor.spawn(std::future::pending()));
         h.clear(&mut World::new().commands());
         assert!(h.task.is_none());

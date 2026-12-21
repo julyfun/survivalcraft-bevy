@@ -1,4 +1,8 @@
-import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::{
+    forward_io::Vertex,
+    mesh_functions,
+    view_transformations::position_world_to_clip,
+};
 import constants::MATERIAL_BIND_GROUP;
 import package::shaders::world_fog;
 
@@ -8,6 +12,48 @@ struct ChunkMask {
 }
 @group(MATERIAL_BIND_GROUP) @binding(0) var<uniform> mask: ChunkMask;
 @group(MATERIAL_BIND_GROUP) @binding(1) var<uniform> light: f32;
+@if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(2) var atlas: texture_2d<f32>;
+@if(VERTEX_UVS_A) @group(MATERIAL_BIND_GROUP) @binding(3) var atlas_sampler: sampler;
+
+struct Surface {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @if(VERTEX_UVS_A) @location(2) @interpolate(flat) tile: vec2<f32>,
+}
+
+@vertex
+fn vertex(v: Vertex) -> Surface {
+    let transform = mesh_functions::get_world_from_local(v.instance_index);
+    let world = mesh_functions::mesh_position_local_to_world(transform, vec4<f32>(v.position, 1.0));
+    var out: Surface;
+    out.position = position_world_to_clip(world.xyz);
+    out.world_position = world.xyz;
+    out.color = v.color;
+    @if(VERTEX_UVS_A) { out.tile = v.uv; }
+    return out;
+}
+
+@if(VERTEX_UVS_A)
+fn texture_detail(in: Surface, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
+    let scale = 0.25;
+    let world = in.world_position * scale;
+    let footprint = max(length(dx), length(dy)) * scale;
+    let size = f32(textureDimensions(atlas, 0).x) / 16.0;
+    let max_lod = f32(textureNumLevels(atlas) - 1u);
+    let limit = min(0.5, exp2(max_lod) / size);
+    let weight = in.color.a * (1.0 - smoothstep(0.3 * limit, limit, footprint));
+    if weight <= 0.0 { return 1.0; }
+    let n = abs(cross(dx, dy));
+    let plane = select(select(world.xy, world.zy, n.x > n.z), world.xz, n.y >= max(n.x, n.z));
+    let lod = log2(max(1.0, footprint * size));
+    let index = u32(in.tile.x);
+    let slot = vec2<f32>(vec2<u32>(index % 16u, index / 16u));
+    let uv = world_fog::tile_uv((slot + fract(plane)) / 16.0, (slot + 0.5) / 16.0);
+    let tex = textureSampleLevel(atlas, atlas_sampler, uv, lod);
+    let delta = dot(world_fog::linear_to_srgb(tex.rgb), vec3<f32>(1.0 / 3.0)) - in.tile.y;
+    return 1.0 + 0.65 * clamp(delta, -0.35, 0.35) * weight * tex.a;
+}
 
 fn value_noise(p: vec2<f32>) -> f32 {
     let cell = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
@@ -21,9 +67,11 @@ fn value_noise(p: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(in: Surface) -> @location(0) vec4<f32> {
     let p = (in.world_position.xz + in.world_position.y * vec2<f32>(0.47, -0.71)) / 6.0;
     let footprint = fwidth(p);
+    @if(VERTEX_UVS_A) let dx = dpdx(in.world_position);
+    @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
     let chunk = vec2<i32>(floor(in.world_position.xz / 16.0)) - mask.origin;
     if all(chunk >= vec2<i32>(0)) && all(chunk < vec2<i32>(64)) {
         let p = vec2<u32>(chunk);
@@ -32,10 +80,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let detail = in.color.a * (1.0 - smoothstep(0.25, 0.8, max(footprint.x, footprint.y)));
     var brightness = light;
+    @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dx, dy); }
     if detail > 0.0 {
         brightness *= 1.0 + 0.06 * detail * value_noise(p);
     }
     let color = vec4<f32>(world_fog::linear_to_srgb(in.color.rgb) * brightness, 1.0);
-    let fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position.xyz, 1.0);
+    let fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position, 1.0);
     return vec4<f32>(world_fog::srgb_to_linear(fogged.rgb), 1.0);
 }

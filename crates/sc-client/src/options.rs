@@ -58,6 +58,7 @@ impl ViewDistance {
 pub struct Options {
     pub performance: bool,
     pub seed_gen: HorizonSettings<SeedDistance>,
+    pub high_horizon: bool,
     pub vsync: bool,
     pub dark_area_brightness: f32,
     pub move_sensitivity: f32,
@@ -80,6 +81,7 @@ impl Default for Options {
         Self {
             performance: true,
             seed_gen: HorizonSettings::default(),
+            high_horizon: false,
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             move_sensitivity: crate::sensitivity::DEFAULT,
@@ -220,11 +222,16 @@ mod tests {
         let path = dir.path().join("options.json");
         let mut options = Options::load(&path).unwrap();
         assert!(options.seed_gen.enabled);
+        assert!(!options.high_horizon);
+        assert!(!serde_json::from_str::<Options>("{}").unwrap().high_horizon);
+        options.high_horizon = true;
         options.seed_gen.enabled = false;
         options.seed_gen.distance = SeedDistance::M9728;
         options.seed_gen.quality = VertexQuality::High;
         options.save().unwrap();
-        assert_eq!(Options::load(&path).unwrap().seed_gen, options.seed_gen);
+        let saved = Options::load(&path).unwrap();
+        assert_eq!(saved.seed_gen, options.seed_gen);
+        assert!(saved.high_horizon);
     }
 
     #[test]

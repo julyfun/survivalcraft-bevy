@@ -735,6 +735,14 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
+    window.loadHighHorizon = () => {
+        try { return localStorage.getItem("survivalcraft-high-horizon") === "true"; }
+        catch { return false; }
+    };
+    window.saveHighHorizon = value => {
+        try { localStorage.setItem("survivalcraft-high-horizon", String(value)); return true; }
+        catch { return false; }
+    };
     window.loadGameSeedGen = () => {
         try { return localStorage.getItem("survivalcraft-seed-gen") ?? undefined; }
         catch { return undefined; }

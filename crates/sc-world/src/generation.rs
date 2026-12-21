@@ -70,6 +70,32 @@ pub(crate) fn sandy((temp, humidity): (u8, u8), ridge: f32, shore: impl FnOnce()
     ridge < 0.97 && ((temp > 8 && humidity < 8) || shore().abs() < 16.)
 }
 
+pub(crate) fn density_column(x: f32, z: f32, height: f32, ridge: f32) -> impl Fn(f32) -> f32 {
+    let scale = 0.04 + (1. - 0.04) * ((ridge - 0.84) / (1. - 0.84)).clamp(0., 1.);
+    move |y| {
+        let turbulence = 55.
+            * scale
+            * (height - y).clamp(0., 1.)
+            * (2. * noise3(x * 0.03, y * 0.03, z * 0.03) - 1.);
+        height - (y + turbulence) + (4. * (55. - y)).max(0.)
+    }
+}
+
+pub(crate) fn rock_layer(sandy: bool, ridge: f32, humidity: u8) -> impl Fn(f32) -> u16 {
+    let f = ridge - 0.01 * humidity as f32;
+    let sand_limit = 100. + (0. - 100.) * f;
+    let granite_limit = 300. + (30. - 300.) * f;
+    move |density| {
+        if sandy && density < sand_limit {
+            4
+        } else if density < granite_limit {
+            3
+        } else {
+            67
+        }
+    }
+}
+
 // GenerateChunkContentsPass1/2: density on a 4 x 8 x 4 lattice.
 // Preserve the original incremental X, then Z, then Y interpolation order;
 // independent lerps change rounding and can flip the sign at rock/air boundaries.
@@ -81,14 +107,9 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
             let x = (origin.x + gx as i32 * 4) as f32;
             let z = (origin.y + z1 + gz as i32 * 4) as f32;
             let (height, ridge) = geo.height_and_ridge(x, z, geo.shore(x, z));
-            let scale = 0.04 + (1. - 0.04) * ((ridge - 0.84) / (1. - 0.84)).clamp(0., 1.);
+            let sample = density_column(x, z, height, ridge);
             for (gy, d) in column.iter_mut().enumerate() {
-                let y = (gy * 8) as f32;
-                let turbulence = 55.
-                    * scale
-                    * (height - y).clamp(0., 1.)
-                    * (2. * noise3(x * 0.03, y * 0.03, z * 0.03) - 1.);
-                *d = height - (y + turbulence) + (4. * (55. - y)).max(0.);
+                *d = sample((gy * 8) as f32);
             }
         }
     }
@@ -121,21 +142,15 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
                         let (temp, humidity) = out.climate[(x + 16 * z) as usize];
                         let ridge = geo.ridge(wx, wz);
                         let sandy = sandy((temp, humidity), ridge, || geo.shore(wx, wz));
-                        let f = ridge - 0.01 * humidity as f32;
-                        let sand_limit = 100. + (0. - 100.) * f;
-                        let granite_limit = 300. + (30. - 300.) * f;
+                        let rock = rock_layer(sandy, ridge, humidity);
                         let mut value = lo;
                         let dy_value = (hi - lo) / 8.;
                         for dy in 0..8 {
                             let y = gy as i32 * 8 + dy;
                             let id = if value < 0. {
                                 if y <= geo.continent().ocean_level() { 18 } else { 0 }
-                            } else if sandy && value < sand_limit {
-                                4
-                            } else if value < granite_limit {
-                                3
                             } else {
-                                67
+                                rock(value)
                             };
                             out.set(x, y, z, id);
                             value += dy_value;

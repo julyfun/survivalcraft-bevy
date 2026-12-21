@@ -194,6 +194,27 @@ impl HorizonSettings<LiveDistance> {
 }
 
 pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
+    sample_with_footprint(geo, flat, p, None)
+}
+
+// Follow the vertical density lattice down to its first solid interval.
+fn surface(x: f32, z: f32, height: f32, ridge: f32) -> (f32, f32) {
+    let density = generation::density_column(x, z, height, ridge);
+    let mut y = (height.max(55.) / 8.).floor() * 8.;
+    let mut above = height - (y + 8.);
+    loop {
+        let d = density(y);
+        if d >= 0. {
+            let slope = (d - above) / 8.;
+            let offset = d / slope;
+            return (y + offset, offset.fract() * slope);
+        }
+        above = d;
+        y -= 8.;
+    }
+}
+
+pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option<i32>) -> Sample {
     let [x, z] = p.as_vec2().to_array();
     let settings = geo.continent();
     let sea = settings.ocean_level() as f32;
@@ -215,6 +236,20 @@ pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
     }
     let shore = geo.shore(x, z);
     let (height, ridge) = geo.height_and_ridge(x, z, shore);
+    let (mut height, density) = match step {
+        Some(_) => surface(x, z, height, ridge),
+        None => (height, 0.),
+    };
+    // Filter only coarse land footprints, keeping the water plane intact.
+    if let Some(step) = step
+        && step >= 16
+        && height > sea
+    {
+        let r = step as f32 * 0.25;
+        let tap = |x, z| geo.height(x, z, geo.shore(x, z)).max(sea);
+        height =
+            height * 0.5 + (tap(x - r, z) + tap(x + r, z) + tap(x, z - r) + tap(x, z + r)) * 0.125;
+    }
     let climate @ (temp, humidity) = geo.climate(x, z);
     let block_value = if height < sea {
         18
@@ -222,7 +257,7 @@ pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
         let high = height as i32;
         let sandy = generation::sandy(climate, ridge, || shore);
         let ground = if generation::cover_depth(high, ridge, humidity).1 == 0 {
-            if sandy { 4 } else { 3 }
+            generation::rock_layer(sandy, ridge, humidity)(density)
         } else if sandy {
             generation::sand_cover(temp)
         } else {
@@ -238,5 +273,42 @@ pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
         height: height.max(sea),
         block_value: u32::from(block_value),
         climate,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_tracks_solid_columns_and_filters_only_coarse_land() {
+        let geo = Geography::new(1, Default::default());
+        let mut filtered = false;
+        for k in [IVec2::ZERO, IVec2::splat(32), IVec2::new(10, 20)] {
+            let chunk = generation::continent_through_pass(&geo, 1, k, 2);
+            for x in (0..16).step_by(4) {
+                for z in (0..16).step_by(4) {
+                    let p = k * 16 + IVec2::new(x, z);
+                    let at = |step| sample_with_footprint(&geo, false, p, Some(step));
+                    let fine = at(4);
+                    let top = (0..generation::GENERATION_HEIGHT)
+                        .rev()
+                        .find(|&y| chunk.id(x, y, z) != 0)
+                        .unwrap();
+                    assert_eq!(fine.height as i32, top);
+                    assert_eq!(fine.height, at(8).height);
+                    let coarse = at(16);
+                    if fine.block_value == 18 {
+                        assert_eq!(fine.height, coarse.height);
+                    }
+                    filtered |= fine.height != coarse.height;
+                    assert_eq!(
+                        sample(&geo, true, p).encode(),
+                        sample_with_footprint(&geo, true, p, Some(16)).encode()
+                    );
+                }
+            }
+        }
+        assert!(filtered);
     }
 }
