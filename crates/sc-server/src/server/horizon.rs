@@ -324,6 +324,7 @@ mod tests {
         chunk.set(0, 23, 0, 13);
         chunk.set(0, 24, 0, 61);
         chunk.set(0, 25, 0, 19);
+        chunk.set(2, 25, 0, 197);
         chunk.set(0, 8000, 0, 4);
         for (lo, hi) in [
             (0, 48),

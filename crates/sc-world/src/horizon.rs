@@ -153,9 +153,11 @@ impl Samples {
         let mut layers = [(0u16, Sample::default()); MAX_LAYERS + 1];
         let mut count: usize = 0;
         let mut previous = 0;
-        for sy in chunk.cells.matching(solid).rev() {
+        // Wall-mounted ivy has no volume and must not replace its support.
+        let occupies = |id| id != 197 && solid(id);
+        for sy in chunk.cells.matching(occupies).rev() {
             for (dy, id) in chunk.section_column(sy, x, z).into_iter().enumerate().rev() {
-                if !solid(id) {
+                if !occupies(id) {
                     continue;
                 }
                 let y = sy as u16 * 16 + dy as u16;
