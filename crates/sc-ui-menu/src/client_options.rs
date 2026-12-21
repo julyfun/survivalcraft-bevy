@@ -203,7 +203,6 @@ pub enum Toggle {
     Section(Category),
     SeedFill,
     ServerHorizon,
-    MultiLayer,
     HorizonList(HorizonField),
     ChooseHorizon(HorizonOptions),
     Controls,
@@ -264,7 +263,6 @@ impl Label {
             Self::Button(Toggle::Performance) => "ui-setting-performance",
             Self::Button(Toggle::ServerHorizon) => "ui-setting-server-horizon",
             Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
-            Self::Button(Toggle::MultiLayer) => "ui-setting-multi-layer",
             Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
                 "ui-setting-horizon-distance"
             }
@@ -420,7 +418,6 @@ fn setup(
                                     ))
                                     .with_children(|p| setting_button(p, Toggle::ServerHorizon));
                                     setting_button(p, Toggle::SeedFill);
-                                    setting_button(p, Toggle::MultiLayer);
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -478,14 +475,10 @@ fn toggle(
     failures: &mut SaveFailures,
 ) {
     match option {
-        Toggle::ServerHorizon
-        | Toggle::SeedFill
-        | Toggle::MultiLayer
-        | Toggle::ChooseHorizon(_) => {
+        Toggle::ServerHorizon | Toggle::SeedFill | Toggle::ChooseHorizon(_) => {
             match option {
                 Toggle::ChooseHorizon(settings) => options.horizon = settings,
                 Toggle::ServerHorizon => options.horizon.use_server ^= true,
-                Toggle::MultiLayer => options.horizon.multi_layer ^= true,
                 _ => options.horizon.seed_fill ^= true,
             }
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -902,7 +895,6 @@ fn draw(
                 Toggle::Performance => state_key(options.performance),
                 Toggle::ServerHorizon => state_key(options.horizon.use_server),
                 Toggle::SeedFill => state_key(options.horizon.seed_fill),
-                Toggle::MultiLayer => state_key(options.horizon.multi_layer),
                 Toggle::HorizonList(HorizonField::Distance) => {
                     if options.horizon.distance == HorizonDistance::Off {
                         state_key(false)

@@ -58,8 +58,8 @@ impl Sources {
         }
         let (half, mut step, dense_rings) = match self.options.quality {
             HorizonQuality::Low => (12, 8, 0),
-            HorizonQuality::Medium => (20, 4, 0),
-            HorizonQuality::High => (20, 4, 2),
+            HorizonQuality::Medium => (22, 4, 0),
+            HorizonQuality::High => (22, 4, 2),
             HorizonQuality::Ultra => (40, 2, 5),
         };
         while half * step < near {
@@ -256,11 +256,7 @@ impl<'a> Surface<'a> {
             let local = (p - key.origin()) / step;
             let i = (local.x + 16 * local.y) as usize;
             if let Some(tile) = tile.filter(|t| t.samples.known(i)) {
-                return if self.settings.multi_layer {
-                    Some(Column::Live(&tile.samples, i))
-                } else {
-                    tile.samples.top(i).map(Column::Single)
-                };
+                return Some(Column::Live(&tile.samples, i));
             }
         }
         grid.seed.then(|| {
@@ -873,11 +869,7 @@ impl Horizon {
         if reset {
             self.seeds = Seeds::default();
         }
-        if reset
-            || atlas_changed
-            || self.season != season
-            || self.settings.multi_layer != settings.multi_layer
-        {
+        if reset || atlas_changed || self.season != season {
             self.season = season;
             self.settings = settings;
             self.task = None;
@@ -1355,7 +1347,6 @@ mod tests {
             options: HorizonOptions {
                 seed_fill: seed,
                 use_server: live,
-                multi_layer: true,
                 quality: Medium,
                 distance: HorizonDistance::M9728,
             },
@@ -1435,23 +1426,21 @@ mod tests {
             mesh.colors[8],
             Vec3::splat(FACE_SHADE[1]).extend(3.).to_array()
         );
-        assert_eq!(mesh.positions[8], [0., 81., 80.]);
-        assert_eq!(mesh.positions[10], [0., 91.125, -80.]);
+        let extent = (ring.half * ring.grid.step) as f32;
+        assert_eq!(mesh.positions[8], [0., 81., extent]);
+        assert_eq!(mesh.positions[10], [0., 91.125, -extent]);
         let mut coverage = Coverage {
             ring,
             cells,
             revisions: default(),
         };
-        for x in -6..=5 {
-            assert_eq!(
-                coverage.covered_area(IVec2::new(x, 0)) == 256,
-                (-5..5).contains(&x)
-            );
-        }
+        assert_eq!(coverage.covered_area(IVec2::splat(-5)), 256);
+        assert_eq!(coverage.covered_area(IVec2::new(5, 0)), 8 * 16);
+        assert_eq!(coverage.covered_area(IVec2::splat(-6)), 8 * 8);
         coverage.cells[0] &= !1;
         assert_eq!(
-            coverage.covered_area(IVec2::splat(-5)),
-            256 - ring.grid.step.pow(2)
+            coverage.covered_area(IVec2::splat(-6)),
+            8 * 8 - ring.grid.step.pow(2)
         );
     }
 
@@ -1520,30 +1509,27 @@ mod tests {
         let mut s = sources(false, true);
         s.options.quality = Ultra;
         let ring = s.rings(Vec2::ZERO, 64)[0];
-        for multi in [false, true] {
-            sampler.settings.multi_layer = multi;
-            let mut deps = Revisions::new();
-            let (cells, q) = ring.build(&sampler, |grid, p| {
-                sampler.at(grid, p, &mut deps, &mut Seeds::default())
-            });
-            assert_eq!(cells.iter().map(|v| v.count_ones()).sum::<u32>(), 256);
-            assert_eq!(q.positions.len(), if multi { 16 } else { 12 });
-            let mut underside = false;
-            for (n, quad) in q.positions.chunks_exact(4).enumerate() {
-                let [a, b, c, _] = std::array::from_fn(|i| Vec3::from_array(quad[i]));
-                let normal = (b - a).cross(c - a);
-                if normal.y < 0. {
-                    underside = true;
-                    assert_eq!((a.y, normal.y), (20., -128.));
-                    assert_eq!(q.colors[4 * n], [0.5, 0.5, 0.5, 11.]);
-                } else if normal.y == 0. {
-                    assert_eq!(normal.x, if multi { 32. } else { 192. });
-                } else if a.y == 10. {
-                    assert_eq!(normal.y, if multi { 256. } else { 128. });
-                }
+        let mut deps = Revisions::new();
+        let (cells, q) = ring.build(&sampler, |grid, p| {
+            sampler.at(grid, p, &mut deps, &mut Seeds::default())
+        });
+        assert_eq!(cells.iter().map(|v| v.count_ones()).sum::<u32>(), 256);
+        assert_eq!(q.positions.len(), 16);
+        let mut underside = false;
+        for (n, quad) in q.positions.chunks_exact(4).enumerate() {
+            let [a, b, c, _] = std::array::from_fn(|i| Vec3::from_array(quad[i]));
+            let normal = (b - a).cross(c - a);
+            if normal.y < 0. {
+                underside = true;
+                assert_eq!((a.y, normal.y), (20., -128.));
+                assert_eq!(q.colors[4 * n], [0.5, 0.5, 0.5, 11.]);
+            } else if normal.y == 0. {
+                assert_eq!(normal.x, 32.);
+            } else if a.y == 10. {
+                assert_eq!(normal.y, 256.);
             }
-            assert_eq!(underside, multi);
         }
+        assert!(underside);
     }
 
     #[test]
@@ -1980,9 +1966,8 @@ mod tests {
         h.task = Some(executor.spawn(std::future::pending()));
         h.update_inputs((1, 0), false, settings);
         assert!(h.task.is_none());
-        for (quality, multi_layer) in [(High, true), (Low, true), (Low, false), (Low, true)] {
+        for quality in [High, Low] {
             settings.quality = quality;
-            settings.multi_layer = multi_layer;
             h.rebuild = false;
             h.task = Some(executor.spawn(std::future::pending()));
             h.update_inputs((1, 0), false, settings);
@@ -2064,7 +2049,7 @@ mod tests {
                 .all(|(c, _)| c.covered_area(IVec2::ZERO) == 0)
         );
         h.visible = build(sources(true, true), &tiles, 0);
-        assert_eq!(ready(&h, 19456), 9728.);
+        assert_eq!(ready(&h, 19456), 10752.);
         assert_eq!(ready(&h, 2432), 2432.);
         assert_eq!(h.ready_distance(Vec2::splat(12000.), 9728), 0.);
 

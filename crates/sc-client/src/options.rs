@@ -84,7 +84,6 @@ pub struct HorizonOptions {
     pub quality: HorizonQuality,
     #[serde(alias = "enabled")]
     pub seed_fill: bool,
-    pub multi_layer: bool,
     pub use_server: bool,
 }
 
@@ -99,7 +98,6 @@ impl Default for HorizonOptions {
             distance,
             quality,
             seed_fill: true,
-            multi_layer: true,
             use_server: true,
         }
     }
@@ -295,7 +293,7 @@ mod tests {
         let mut options = Options::load(&path).unwrap();
         let h = options.horizon;
         assert_eq!(serde_json::from_str::<Options>("{}").unwrap().horizon, h);
-        assert!(h.seed_fill && h.multi_layer && h.use_server && !h.detailed());
+        assert!(h.seed_fill && h.use_server && !h.detailed());
         use sc_world::horizon::LiveDistance;
         for use_server in [false, true] {
             let mut settings = HorizonOptions {
@@ -328,14 +326,13 @@ mod tests {
         std::fs::write(&path, br#"{"seed_gen":{"enabled":false,"quality":"Medium","distance":"M2432"},"high_horizon":true}"#).unwrap();
         let migrated = Options::load(&path).unwrap().horizon;
         assert_eq!(migrated.distance, HorizonDistance::M2048);
-        assert!(!migrated.seed_fill && migrated.multi_layer && migrated.detailed());
+        assert!(!migrated.seed_fill && migrated.detailed());
         for distance in HorizonDistance::ALL {
             for quality in HorizonQuality::ALL {
                 options.horizon = HorizonOptions {
                     distance,
                     quality,
                     seed_fill: false,
-                    multi_layer: false,
                     use_server: false,
                 };
                 options.save().unwrap();

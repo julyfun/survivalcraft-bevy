@@ -1,6 +1,7 @@
 import bevy_pbr::render::{
     forward_io::Vertex,
     mesh_functions,
+    mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
 import constants::MATERIAL_BIND_GROUP;
@@ -109,15 +110,26 @@ fn fragment(in: Surface) -> @location(0) vec4<f32> {
         if world_fog::near_pixel(in.position.xy, split) != (role == 2u) { discard; }
     }
     if (code & 16u) != 0u && !world_fog::near_pixel(in.position.xy, near_weight(in.world_position.xz - offset)) { discard; }
+    let air = smoothstep(64.0, 896.0, distance(view.world_position.xyz, in.world_position));
     var brightness = light_blend.x;
+    if dir < 4u {
+        // Lift the darker wall pair more, keeping tops and undersides unchanged.
+        brightness *= 1.0 + air * select(0.07, 0.20, (dir & 1u) != 0u);
+    }
     if (code & 1u) != 0u {
         @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }
-        let detail = 1.0 - smoothstep(0.25, 0.8, max(footprint.x, footprint.y));
+        let width = max(footprint.x, footprint.y);
+        let detail = 1.0 - smoothstep(0.25, 0.8, width);
         if detail > 0.0 {
             brightness *= 1.0 + 0.06 * detail * value_noise(p);
         }
+        let broad = air * (1.0 - smoothstep(0.25, 0.8, width / 6.0));
+        if broad > 0.0 {
+            brightness *= 1.0 + 0.035 * broad * value_noise(p / 6.0);
+        }
     }
-    let color = vec4<f32>(in.color.rgb * brightness, 1.0);
+    let gray = dot(in.color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    let color = vec4<f32>(mix(in.color.rgb, vec3(gray), 0.12 * air) * brightness, 1.0);
     let fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position, 1.0);
     return vec4<f32>(world_fog::srgb_to_linear(fogged.rgb), 1.0);
 }

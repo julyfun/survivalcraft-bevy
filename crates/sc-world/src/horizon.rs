@@ -108,11 +108,21 @@ pub(crate) fn solid(id: u16) -> bool {
     !matches!(id, 0 | 61) && !crate::raycast::cross(id)
 }
 
-fn material_group(id: u16) -> (bool, bool) {
-    (
-        crate::block_properties::is_leaf(u32::from(id)),
-        crate::block_properties::wood_bark_tile(id).is_some(),
-    )
+#[derive(PartialEq, Eq)]
+enum Material {
+    Other,
+    Leaf,
+    Wood,
+}
+
+fn material_group(value: u32) -> Material {
+    if crate::block_properties::is_leaf(value) {
+        Material::Leaf
+    } else if crate::block_properties::wood_bark_tile((value & 1023) as u16).is_some() {
+        Material::Wood
+    } else {
+        Material::Other
+    }
 }
 
 type Run = (u16, Sample);
@@ -125,13 +135,25 @@ struct Runs {
 
 impl Runs {
     fn push(&mut self, bottom: u16, mut sample: Sample) {
-        if self.len > 0 {
-            let last = &mut self.data[self.len - 1];
-            if last.0 == sample.height + 1 {
-                if last.1.block_value == sample.block_value {
-                    last.0 = bottom;
-                    return;
+        if let Some(last) = self.data[..self.len].last_mut() {
+            let top = sample.height + 1;
+            if last.0 == top && last.1.block_value == sample.block_value {
+                last.0 = bottom;
+                return;
+            }
+            // Close short canopy gaps while keeping bark distinct from foliage.
+            if last.0 <= top + 2 {
+                let upper = material_group(last.1.block_value);
+                let lower = material_group(sample.block_value);
+                if upper != Material::Other && lower != Material::Other {
+                    if upper == lower {
+                        last.0 = bottom;
+                        return;
+                    }
+                    last.0 = top;
                 }
+            }
+            if last.0 == top {
                 sample.cover = Cover::None;
             }
         }
@@ -141,7 +163,20 @@ impl Runs {
             // Keep the skyline and base. On ties discard the lower middle run.
             let mut drop = 1;
             let thickness = |n: usize| self.data[n].1.height - self.data[n].0;
-            for n in 2..MAX_LAYERS {
+            for n in 1..MAX_LAYERS {
+                // Prefer losing an internal tree boundary to cutting a hole in the trunk.
+                let [above, middle, below] = [n - 1, n, n + 1].map(|i| self.data[i]);
+                if above.0 == middle.1.height + 1
+                    && middle.0 == below.1.height + 1
+                    && [above, middle, below]
+                        .iter()
+                        .all(|(_, s)| material_group(s.block_value) != Material::Other)
+                {
+                    self.data[n - 1].0 = below.0;
+                    self.data.copy_within(n + 2..self.len, n);
+                    self.len -= 2;
+                    return;
+                }
                 if thickness(n) <= thickness(drop) {
                     drop = n;
                 }
@@ -338,7 +373,8 @@ impl Samples {
                 let y = sy as u16 * 16 + dy as u16;
                 if runs.len > 0
                     && runs.data[runs.len - 1].0 == y + 1
-                    && (id == previous || material_group(id) == material_group(previous))
+                    && (id == previous
+                        || material_group(id.into()) == material_group(previous.into()))
                 {
                     runs.data[runs.len - 1].0 = y;
                 } else {
@@ -582,6 +618,33 @@ mod tests {
         let removed = combined.updated(parent, [&child]).unwrap();
         assert!(!removed.known(136));
         assert_eq!(removed.top(0), combined.top(0));
+    }
+
+    #[test]
+    fn spruce_gaps_close_before_clipping_and_stay_closed_after_reduction() {
+        let mut chunk = Chunk::empty();
+        for (dy, id) in [3, 11, 11, 0, 14, 0, 0, 14, 0, 14, 61]
+            .into_iter()
+            .enumerate()
+        {
+            chunk.set(0, 6 + dy as i32, 0, id);
+        }
+        // A taller neighbor splits the crown into alternating wood and leaf slices.
+        for y in 7..=20 {
+            chunk.set(1, y, 0, if y < 19 { 11 } else { 14 });
+        }
+        for (y, id) in [(15, 14), (11, 14), (10, 18), (9, 11)] {
+            chunk.set(2, y, 0, id);
+        }
+        let samples = Samples::from_chunk(&chunk);
+        let spans = |(lo, s): Run| (lo, s.height, s.block_value);
+        let tree = |top| [(9, top, 14), (7, 8, 11), (6, 6, 3)];
+        assert!(samples.layers(0).map(spans).eq(tree(15)));
+        assert_eq!(samples.top(0).unwrap().cover, Cover::Snow);
+        let reduced = samples.reduce([0, 1, 16, 17]);
+        assert!(reduced.slice().iter().copied().map(spans).eq(tree(20)));
+        let separated = [(15, 15, 14), (11, 11, 14), (10, 10, 18), (9, 9, 11)];
+        assert!(samples.layers(2).map(spans).eq(separated));
     }
 
     #[test]

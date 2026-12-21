@@ -735,7 +735,6 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
-    // Persist the whole options object so false values such as multi_layer survive reloads.
     const horizonKey = "survivalcraft-horizon";
     window.loadGameHorizon = () => {
         try {
