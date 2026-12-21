@@ -51,7 +51,7 @@ pub struct Rules {
     pub name: String,
     pub mode: Mode,
     pub balance: crate::balance::Balance,
-    pub live_terrain: crate::horizon::LiveSettings,
+    pub live_terrain: crate::horizon::LiveDistance,
     pub adventure_respawn: bool,
     pub survival_mechanics: bool,
     pub supernatural: bool,

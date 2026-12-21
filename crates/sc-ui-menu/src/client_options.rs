@@ -151,6 +151,8 @@ impl Category {
 
 #[derive(Component)]
 struct Section(Category);
+#[derive(Component)]
+struct ServerRow;
 
 #[derive(Component)]
 struct SettingsScroll;
@@ -200,6 +202,7 @@ impl SaveFailures {
 pub enum Toggle {
     Section(Category),
     SeedFill,
+    ServerHorizon,
     MultiLayer,
     HorizonList(HorizonField),
     ChooseHorizon(HorizonOptions),
@@ -259,6 +262,7 @@ impl Label {
             Self::Button(Toggle::Controls) => "ui-setting-controls",
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
+            Self::Button(Toggle::ServerHorizon) => "ui-setting-server-horizon",
             Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
             Self::Button(Toggle::MultiLayer) => "ui-setting-multi-layer",
             Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
@@ -407,6 +411,14 @@ fn setup(
                                     );
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
+                                    p.spawn((
+                                        ServerRow,
+                                        Node {
+                                            width: Val::Percent(100.),
+                                            ..default()
+                                        },
+                                    ))
+                                    .with_children(|p| setting_button(p, Toggle::ServerHorizon));
                                     setting_button(p, Toggle::SeedFill);
                                     setting_button(p, Toggle::MultiLayer);
                                     slider(
@@ -466,9 +478,13 @@ fn toggle(
     failures: &mut SaveFailures,
 ) {
     match option {
-        Toggle::SeedFill | Toggle::MultiLayer | Toggle::ChooseHorizon(_) => {
+        Toggle::ServerHorizon
+        | Toggle::SeedFill
+        | Toggle::MultiLayer
+        | Toggle::ChooseHorizon(_) => {
             match option {
                 Toggle::ChooseHorizon(settings) => options.horizon = settings,
+                Toggle::ServerHorizon => options.horizon.use_server ^= true,
                 Toggle::MultiLayer => options.horizon.multi_layer ^= true,
                 _ => options.horizon.seed_fill ^= true,
             }
@@ -780,6 +796,7 @@ fn draw(
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section)>,
+    mut server_row: Single<&mut Node, (With<ServerRow>, Without<Section>)>,
     mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
@@ -819,6 +836,14 @@ fn draw(
     if !visible {
         return;
     }
+    server_row
+        .reborrow()
+        .map_unchanged(|n| &mut n.display)
+        .set_if_neq(if options.horizon.distance == HorizonDistance::Off {
+            Display::None
+        } else {
+            Display::Flex
+        });
     for (node, section) in &mut sections {
         node.map_unchanged(|node| &mut node.display)
             .set_if_neq(if section.0 == *category {
@@ -875,6 +900,7 @@ fn draw(
                 },
                 Toggle::Language => "ui-language-name",
                 Toggle::Performance => state_key(options.performance),
+                Toggle::ServerHorizon => state_key(options.horizon.use_server),
                 Toggle::SeedFill => state_key(options.horizon.seed_fill),
                 Toggle::MultiLayer => state_key(options.horizon.multi_layer),
                 Toggle::HorizonList(HorizonField::Distance) => {

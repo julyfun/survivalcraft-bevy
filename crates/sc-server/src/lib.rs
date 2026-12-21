@@ -6,6 +6,7 @@ pub mod dedicated;
 pub mod directory_service;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lan;
+pub mod pyramid;
 pub mod server;
 pub mod server_connection;
 pub use sc_world::server_management;

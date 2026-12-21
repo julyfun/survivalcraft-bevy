@@ -137,7 +137,7 @@ pub struct Settings {
     #[serde(rename = "Balance", default)]
     pub balance: crate::balance::Balance,
     #[serde(rename = "LiveTerrain")]
-    pub live_terrain: crate::horizon::LiveSettings,
+    pub live_terrain: crate::horizon::LiveDistance,
     #[serde(rename = "EnvironmentBehaviorMode")]
     pub environment: u8,
     #[serde(rename = "TimeOfDayMode")]
@@ -490,27 +490,22 @@ pub struct ModifyStatus {
 
 #[test]
 fn live_terrain_round_trips_through_world_rules() {
-    use crate::horizon::{HorizonQuality, LiveDistance};
+    use crate::horizon::LiveDistance;
     let original = Settings {
         name: "Hills".into(),
         ..Settings::default()
     };
     let mut edited = original.clone();
-    assert!(edited.live_terrain.enabled);
-    edited.live_terrain.distance = LiveDistance::M4096;
+    assert_eq!(edited.live_terrain, LiveDistance::Off);
+    edited.live_terrain = LiveDistance::M4096;
     assert!(!edited.live_equal(&original));
-    edited.live_terrain.quality = HorizonQuality::Ultra;
-    edited.live_terrain.enabled = false;
     let rules = edited.validate_supported().unwrap();
     let mut json = serde_json::to_value(&rules).unwrap();
-    assert_eq!(
-        json["live_terrain"],
-        serde_json::json!({"enabled": false, "distance": "M4096", "quality": "Ultra"})
-    );
+    assert_eq!(json["live_terrain"], "M4096");
     let loaded = serde_json::from_value(json.clone()).unwrap();
     edited.validate_saved(&loaded).unwrap();
     assert!(original.validate_saved(&loaded).is_err());
-    json["live_terrain"]["distance"] = "M19456".into();
+    json["live_terrain"] = "M19456".into();
     assert!(serde_json::from_value::<world_rules::Rules>(json).is_err());
 }
 

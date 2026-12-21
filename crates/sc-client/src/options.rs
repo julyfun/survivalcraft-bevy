@@ -85,6 +85,7 @@ pub struct HorizonOptions {
     #[serde(alias = "enabled")]
     pub seed_fill: bool,
     pub multi_layer: bool,
+    pub use_server: bool,
 }
 
 impl Default for HorizonOptions {
@@ -99,11 +100,20 @@ impl Default for HorizonOptions {
             quality,
             seed_fill: true,
             multi_layer: true,
+            use_server: true,
         }
     }
 }
 
 impl HorizonOptions {
+    pub fn remote_limit(self, limit: sc_world::horizon::LiveDistance) -> u16 {
+        if self.use_server {
+            (self.distance as u16).min(limit as u16)
+        } else {
+            0
+        }
+    }
+
     pub fn detailed(self) -> bool {
         matches!(self.quality, HorizonQuality::High | HorizonQuality::Ultra)
     }
@@ -285,7 +295,27 @@ mod tests {
         let mut options = Options::load(&path).unwrap();
         let h = options.horizon;
         assert_eq!(serde_json::from_str::<Options>("{}").unwrap().horizon, h);
-        assert!(h.seed_fill && h.multi_layer && !h.detailed());
+        assert!(h.seed_fill && h.multi_layer && h.use_server && !h.detailed());
+        use sc_world::horizon::LiveDistance;
+        for use_server in [false, true] {
+            let mut settings = HorizonOptions {
+                use_server,
+                distance: HorizonDistance::M512,
+                ..h
+            };
+            for limit in [LiveDistance::Off, LiveDistance::M4096] {
+                assert_eq!(
+                    settings.remote_limit(limit),
+                    if use_server && limit != LiveDistance::Off {
+                        512
+                    } else {
+                        0
+                    }
+                );
+            }
+            settings.distance = HorizonDistance::Off;
+            assert_eq!(settings.remote_limit(LiveDistance::M4096), 0);
+        }
         assert_eq!(h.distance as i32, if MOBILE_OR_WEB { 4864 } else { 19456 });
         assert_eq!(
             h.quality,
@@ -306,6 +336,7 @@ mod tests {
                     quality,
                     seed_fill: false,
                     multi_layer: false,
+                    use_server: false,
                 };
                 options.save().unwrap();
                 assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);

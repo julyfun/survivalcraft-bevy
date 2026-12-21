@@ -1,5 +1,5 @@
 //! Shared presentation for the world library.
-use crate::{option_rows::HorizonField, server_directory::ServerTarget};
+use crate::server_directory::ServerTarget;
 use sc_client::{
     Page,
     Session,
@@ -10,7 +10,7 @@ use sc_ui_hud::ui::{frontend, label as text};
 use sc_world::{
     balance::{Balance, Preset},
     extensions::{self, Capabilities, WorldOption},
-    horizon::{LiveDistance, LiveSettings},
+    horizon::LiveDistance,
     server_management::{
         JoinAccess, DEFAULT_MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
         valid_max_players,
@@ -774,7 +774,7 @@ pub enum Action {
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
     ChooseBalance(Preset),
-    ChooseLiveTerrain(LiveSettings),
+    ChooseLiveTerrain(LiveDistance),
     OpenBalanceWeapons,
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
@@ -2703,7 +2703,7 @@ fn activate(
                 | (Selector::Surface, Action::Surface(_))
                 | (Selector::Mode, Action::Choose(_))
                 | (Selector::Balance, Action::ChooseBalance(_))
-                | (Selector::LiveTerrain(_), Action::ChooseLiveTerrain(_))
+                | (Selector::LiveTerrain, Action::ChooseLiveTerrain(_))
                 | (Selector::JoinAccess, Action::ChooseJoinAccess(_))
         ))
         || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
@@ -3183,7 +3183,7 @@ fn activate(
             browser.dirty = true;
         }
         Action::ChooseLiveTerrain(settings)
-            if matches!(browser.selector, Some(Selector::LiveTerrain(_))) =>
+            if matches!(browser.selector, Some(Selector::LiveTerrain)) =>
         {
             browser.selector = None;
             browser.form.live_terrain = settings;

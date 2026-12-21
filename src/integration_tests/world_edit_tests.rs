@@ -420,9 +420,7 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
     let mut rules = draft.rules.clone();
     rules.name = "Later".into();
     rules.adventure_respawn = false;
-    rules.live_terrain.enabled = !rules.live_terrain.enabled;
-    rules.live_terrain.distance = sc_world::horizon::LiveDistance::M4096;
-    rules.live_terrain.quality = sc_world::horizon::HorizonQuality::Ultra;
+    rules.live_terrain = sc_world::horizon::LiveDistance::M4096;
     let live_terrain = rules.live_terrain;
     library.apply_properties(&draft, rules, None, &catalog()).unwrap();
     assert_eq!(fs::read(&snapshot).unwrap(), baseline);

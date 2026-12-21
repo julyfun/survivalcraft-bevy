@@ -1,196 +1,11 @@
 //! Session-local observations. Only accepted terrain replicas enter the pyramid.
-use bevy::prelude::*;
-use sc_world::{
-    horizon::{Samples, Tile, TileKey},
-    terrain::Chunk,
-};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
-
+use bevy::prelude::{IVec2, default};
 #[cfg(not(target_arch = "wasm32"))]
-mod disk;
-#[cfg(not(target_arch = "wasm32"))]
-pub use disk::delete_local;
-
-type Namespace = [u8; 49];
-pub type Tiles = HashMap<TileKey, Arc<Tile>>;
-type Snapshots = HashMap<IVec2, (u64, Chunk)>;
-pub type Window = Vec<(u16, IVec2, IVec2)>;
-
-pub(crate) fn namespace(
-    id: [u8; 16],
-    server: Option<std::net::SocketAddr>,
-    seed: u32,
-    flat: bool,
-    continent: sc_core::noise::Continent,
-) -> Option<Namespace> {
-    if id == [0; 16] {
-        return None;
-    }
-    let mut ns = [0; 49];
-    ns[0] = u8::from(server.is_some());
-    ns[1..17].copy_from_slice(&id);
-    let server = server.map(|addr| (addr.ip().to_canonical(), addr.port()));
-    let data = serde_json::to_vec(&(1, server, seed, flat, continent)).ok()?;
-    ns[17..].copy_from_slice(blake3::hash(&data).as_bytes());
-    Some(ns)
-}
-
-#[derive(Default)]
-struct Store {
-    tiles: Tiles,
-    window: HashSet<TileKey>,
-    revision: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    disk: Option<disk::Disk>,
-}
-
-#[derive(Default)]
-struct Batch {
-    snapshots: Snapshots,
-    window: Window,
-    generation: u64,
-}
-struct Output {
-    generation: u64,
-    visible: Tiles,
-    leaves: Vec<(u64, Arc<Tile>)>,
-}
-
-impl Store {
-    fn put(&mut self, key: TileKey, samples: Samples) {
-        self.revision += 1;
-        self.tiles.insert(
-            key,
-            Arc::new(Tile {
-                key,
-                revision: self.revision,
-                samples,
-            }),
-        );
-    }
-
-    fn load(&mut self, key: TileKey) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !self.tiles.contains_key(&key)
-            && let Some(db) = &mut self.disk
-        {
-            match db.read(key) {
-                Ok(Some(samples)) => self.put(key, samples),
-                Ok(None) => (),
-                Err(_) => self.disk = None,
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = key;
-    }
-
-    fn change(&mut self, key: TileKey, samples: Samples) {
-        self.put(key, samples);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(db) = &mut self.disk {
-            db.mark(key)
-        }
-    }
-
-    fn process(&mut self, batch: Batch) -> Output {
-        let mut leaves = Vec::new();
-        let mut changed = Vec::new();
-        for (k, (seq, chunk)) in batch.snapshots {
-            let key = TileKey::at(k * 16, 1);
-            let samples = Samples::from_chunk(&chunk);
-            if !samples.complete() {
-                continue;
-            }
-            self.load(key);
-            if self
-                .tiles
-                .get(&key)
-                .is_none_or(|old| old.samples != samples)
-            {
-                self.change(key, samples);
-                changed.push(key);
-            }
-            leaves.push((seq, self.tiles[&key].clone()));
-        }
-        let empty = Samples::default();
-        while !changed.is_empty() && changed[0].step < 2048 {
-            let mut parents = HashMap::<_, Vec<_>>::new();
-            for key in changed.drain(..) {
-                parents.entry(key.parent()).or_default().push(key);
-            }
-            for (key, children) in parents {
-                self.load(key);
-                let old = self.tiles.get(&key).map_or(&empty, |t| &t.samples);
-                if let Some(samples) =
-                    old.updated(key, children.iter().map(|k| self.tiles[k].as_ref()))
-                {
-                    self.change(key, samples);
-                    changed.push(key);
-                }
-            }
-        }
-        if !batch.window.is_empty() {
-            let mut next = HashSet::new();
-            for (step, lo, hi) in batch.window {
-                for z in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        let key = TileKey {
-                            step,
-                            tile_xz: IVec2::new(x, z),
-                        };
-                        if !self.window.contains(&key) {
-                            self.load(key)
-                        }
-                        next.insert(key);
-                    }
-                }
-            }
-            self.window = next;
-        }
-        let mut visible = Tiles::new();
-        for &key in &self.window {
-            if let Some(tile) = self.tiles.get(&key) {
-                visible.insert(key, tile.clone());
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(db) = &mut self.disk {
-                    db.touch(key)
-                }
-            }
-        }
-        if self.tiles.len() > 4096 {
-            #[cfg(not(target_arch = "wasm32"))]
-            self.flush();
-            let mut cold: Vec<_> = self
-                .tiles
-                .values()
-                .filter(|t| !self.window.contains(&t.key))
-                .map(|t| (t.revision, t.key))
-                .collect();
-            cold.sort_unstable_by_key(|t| t.0);
-            for (_, key) in cold.into_iter().take(self.tiles.len() - 3072) {
-                self.tiles.remove(&key);
-            }
-        }
-        Output {
-            generation: batch.generation,
-            visible,
-            leaves,
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn flush(&mut self) {
-        if let Some(db) = &mut self.disk
-            && db.flush(&self.tiles).is_err()
-        {
-            self.disk = None
-        }
-    }
-}
-
+pub use sc_server::pyramid::delete_local;
+use sc_server::pyramid::{Batch, Namespace, Output, Snapshots, Store, Window};
+pub use sc_server::pyramid::{Tiles, namespace};
+use sc_world::{horizon::TileKey, terrain::Chunk};
+use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 mod worker {
     use super::*;
@@ -199,38 +14,46 @@ mod worker {
         time::{Duration, Instant},
     };
     pub(super) enum Job {
-        Run(Batch),
+        Run(Batch, bool),
+        Save(std::sync::Arc<sc_world::horizon::Tile>),
         Reset,
         Finish(Snapshots, mpsc::Sender<()>),
     }
     pub(super) struct Worker {
         pub tx: mpsc::Sender<Job>,
-        pub rx: Mutex<mpsc::Receiver<Output>>,
+        pub rx: Mutex<mpsc::Receiver<(Output, Tiles)>>,
     }
     impl Worker {
         pub fn start(ns: Option<Namespace>) -> Self {
             let (tx, jobs) = mpsc::channel();
             let (send, rx) = mpsc::channel();
             std::thread::spawn(move || {
-                let mut store = Store {
-                    disk: ns.and_then(disk::Disk::connect),
-                    ..default()
-                };
+                let mut store = Store::open(ns);
+                let mut remote = Store::open(ns.map(|mut n| {
+                    n[0] += 2;
+                    n
+                }));
                 let mut last = Instant::now();
                 let interval = Duration::from_secs(1);
                 loop {
                     match jobs.recv_timeout(interval.saturating_sub(last.elapsed())) {
-                        Ok(Job::Run(batch)) => {
-                            let _ = send.send(store.process(batch));
+                        Ok(Job::Run(batch, enabled)) => {
+                            let warm = if enabled && !batch.window.is_empty() {
+                                remote
+                                    .process(Batch {
+                                        window: batch.window.clone(),
+                                        ..default()
+                                    })
+                                    .visible
+                            } else {
+                                Tiles::new()
+                            };
+                            let _ = send.send((store.process(batch), warm));
                         }
+                        Ok(Job::Save(tile)) => remote.remember(tile),
                         Ok(Job::Reset) => {
-                            store.tiles.clear();
-                            store.window.clear();
-                            if let Some(db) = &mut store.disk
-                                && db.reset().is_err()
-                            {
-                                store.disk = None
-                            }
+                            store.reset();
+                            remote.reset();
                         }
                         Ok(Job::Finish(snapshots, done)) => {
                             if !snapshots.is_empty() {
@@ -240,16 +63,16 @@ mod worker {
                                 });
                             }
                             store.flush();
+                            remote.flush();
                             let _ = done.send(());
                             break;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => (),
                     }
-                    if last.elapsed() >= interval
-                        || store.disk.as_ref().is_some_and(disk::Disk::due)
-                    {
+                    if last.elapsed() >= interval || store.due() || remote.due() {
                         store.flush();
+                        remote.flush();
                         last = Instant::now();
                     }
                 }
@@ -267,6 +90,8 @@ use worker::{Job, Worker};
 #[derive(Default)]
 pub struct Visits {
     pub current: Tiles,
+    pub(crate) warm: Tiles,
+    remote: bool,
     pub visible: Tiles,
     pub(crate) namespace: Option<Namespace>,
     pending: Snapshots,
@@ -354,6 +179,7 @@ impl Visits {
         self.catch_up = true;
         self.generation += 1;
         self.current.clear();
+        self.warm.clear();
         self.visible.clear();
         self.pending.clear();
         self.resident.clear();
@@ -378,37 +204,56 @@ impl Visits {
         }
     }
 
-    pub fn update(&mut self, window: Window) {
+    pub(crate) fn remember(&mut self, tile: std::sync::Arc<sc_world::horizon::Tile>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.worker().tx.send(Job::Save(tile.clone()));
+        if self.warm.len() >= 4096 {
+            self.warm.clear();
+        }
+        self.warm.insert(tile.key, tile);
+    }
+    pub fn update(&mut self, window: Window, remote: bool) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.busy {
-            let Ok(out) = self
+            let Ok((out, warm)) = self
                 .worker()
                 .rx
                 .get_mut()
                 .unwrap_or_else(|e| e.into_inner())
                 .try_recv()
             else {
-                return;
+                return false;
             };
             self.busy = false;
+            if out.generation == self.generation && remote {
+                for (k, t) in warm {
+                    self.warm.entry(k).or_insert(t);
+                }
+            }
             self.accept(out);
         }
-        let moved = self.window != window;
+        let moved = self.window != window || self.remote != remote;
+        self.remote = remote;
         if !moved && self.pending.is_empty() {
-            return;
+            return true;
         }
         let mut batch = Batch {
             generation: self.generation,
             ..default()
         };
         if moved {
+            self.warm.retain(|key, _| {
+                window.iter().any(|&(step, lo, hi)| {
+                    step == key.step && key.tile_xz.cmpge(lo).all() && key.tile_xz.cmple(hi).all()
+                })
+            });
             self.window = window;
             batch.window = self.window.clone();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             batch.snapshots = std::mem::take(&mut self.pending);
-            self.busy = self.worker().tx.send(Job::Run(batch)).is_ok();
+            self.busy = self.worker().tx.send(Job::Run(batch, remote)).is_ok();
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -420,6 +265,7 @@ impl Visits {
             let out = self.store.process(batch);
             self.accept(out);
         }
+        !moved || cfg!(target_arch = "wasm32")
     }
 }
 

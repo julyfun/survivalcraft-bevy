@@ -1,19 +1,23 @@
 use super::*;
+use crate::pyramid;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPoolBuilder, futures::check_ready};
 use sc_world::{
-    horizon::{LiveSettings as Settings, Samples, Tile, TileKey},
+    horizon::{FRAGMENT, IN_FLIGHT, LiveDistance, Reply, TileKey},
     regions::SourceWorld,
     terrain::Terrain,
 };
+use std::collections::HashSet;
 
 const SEND_TIME: Duration = Duration::from_millis(3);
-const TILES_PER_TICK: usize = 64;
-const MAX_TILES: usize = 16_384;
+const FRAGMENTS_PER_TICK: usize = 64;
+
 const MAX_JOBS: usize = 32;
-const INTERVAL: Duration = Duration::from_millis(500);
 
 // Only persisted edits justify reconstructing an unloaded procedural chunk.
-fn extract(world: &Terrain, k: IVec2) -> impl FnOnce() -> Result<Samples, String> + Send + 'static {
+fn extract(
+    world: &Terrain,
+    k: IVec2,
+) -> impl FnOnce() -> Result<Option<sc_world::terrain::Chunk>, String> + Send + 'static {
     let resident = world.chunks.get(&k).cloned();
     let store = world
         .storage()
@@ -22,7 +26,7 @@ fn extract(world: &Terrain, k: IVec2) -> impl FnOnce() -> Result<Samples, String
     let (seed, flat, continent) = (world.seed, world.flat, world.continent());
     move || {
         if let Some(chunk) = resident {
-            return Ok(Samples::from_chunk(&chunk));
+            return Ok(Some(chunk));
         }
         let mut chunk = match source {
             Some(path) => SourceWorld::read_chunk(&path, k).map_err(|e| e.to_string())?,
@@ -40,303 +44,243 @@ fn extract(world: &Terrain, k: IVec2) -> impl FnOnce() -> Result<Samples, String
                 })
                 .set_value(x, y, z, v);
         })?;
-        Ok(chunk.as_ref().map(Samples::from_chunk).unwrap_or_default())
+        Ok(chunk)
     }
 }
 
+struct Request {
+    id: u64,
+    key: TileKey,
+    cached: u64,
+    offset: usize,
+    busy: bool,
+    expires: Instant,
+}
 #[derive(Default)]
 pub(super) struct View {
-    center: IVec2,
-    wanted: Vec<(TileKey, u64)>,
-    scan: (usize, i32),
+    pending: VecDeque<Request>,
+    starts: VecDeque<Instant>,
 }
-
 impl View {
-    fn next_chunk(&mut self) -> Option<IVec2> {
-        let (tile, offset) = &mut self.scan;
-        let key = self.wanted.get(*tile)?.0;
-        let side = i32::from(key.step);
-        let k = key.tile_xz * side + IVec2::new(*offset % side, *offset / side);
-        *offset += 1;
-        if *offset == side * side {
-            *offset = 0;
-            *tile += 1;
-        }
-        Some(k)
-    }
-
-    // Keep the inputs and ancestors intersecting the subscribed window.
-    fn covers(&self, key: TileKey, settings: Settings, pressure: bool) -> bool {
-        let window = if pressure {
-            self.wanted.first()
-        } else {
-            self.wanted.last()
-        };
-        window.is_some_and(|(outer, _)| {
-            let side = i32::from(key.step);
-            let lo = key.tile_xz * side;
-            let nearest = self.center.clamp(lo, lo + IVec2::splat(side - 1));
-            settings.contains(self.center, TileKey::at(nearest * 16, outer.step))
-        })
-    }
-
-    pub(super) fn update(&mut self, center: IVec2, settings: Settings) {
-        let Some(last) = settings.steps().last() else {
-            self.wanted.clear();
-            self.scan = (0, 0);
+    pub(super) fn request(
+        &mut self,
+        center: IVec2,
+        limit: u16,
+        requests: Vec<(u64, TileKey, u64)>,
+        cancel: Vec<u64>,
+        now: Instant,
+    ) {
+        if requests.len() > IN_FLIGHT || cancel.len() > IN_FLIGHT {
             return;
-        };
-        if center == self.center
-            && let Some((key, _)) = self.wanted.last()
+        }
+        self.pending.retain(|r| !cancel.contains(&r.id));
+        while self
+            .starts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
         {
-            // tiles() groups complete windows by increasing step.
-            if key.step < last {
-                let skip = self.wanted.len();
-                self.wanted
-                    .extend(settings.tiles(center).skip(skip).map(|k| (k, 0)));
-            } else if key.step > last {
-                self.scan = (0, 0);
-                self.wanted
-                    .truncate(self.wanted.partition_point(|(k, _)| k.step <= last));
+            self.starts.pop_front();
+        }
+        for (id, key, cached) in requests {
+            if self.pending.len() >= IN_FLIGHT {
+                break;
             }
-            return;
+            if !key.allowed(center, limit)
+                || self.pending.iter().any(|r| r.id == id || r.key == key)
+            {
+                continue;
+            }
+            let busy = self.starts.len() >= 64;
+            if !busy {
+                self.starts.push_back(now);
+            }
+            self.pending.push_back(Request {
+                id,
+                key,
+                cached,
+                offset: 0,
+                busy,
+                expires: now + Duration::from_secs(10),
+            });
         }
-        self.scan = (0, 0);
-        self.center = center;
-        let sent: HashMap<_, _> = self.wanted.drain(..).collect();
-        self.wanted.extend(
-            settings
-                .tiles(center)
-                .map(|k| (k, sent.get(&k).copied().unwrap_or(0))),
-        );
     }
 }
 
-struct Dirty {
-    deadline: Instant,
-    next: Instant,
+struct Payload {
+    revision: u64,
+    data: Vec<u8>,
 }
-
-impl Dirty {
-    fn new(now: Instant) -> Self {
-        Self {
-            deadline: now + Duration::from_secs(2),
-            next: now + INTERVAL,
+impl Payload {
+    fn reply(&self, r: &Request) -> Reply {
+        if r.cached == self.revision {
+            return Reply::Unchanged;
+        }
+        let end = (r.offset + FRAGMENT).min(self.data.len());
+        Reply::Part {
+            revision: self.revision,
+            total: self.data.len() as u16,
+            offset: r.offset as u16,
+            bytes: self.data[r.offset..end].to_vec(),
         }
     }
+}
+enum Job {
+    Reading(Task<Option<Payload>>),
+    Ready(Option<Payload>),
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
-    pub(super) settings: Settings,
-    tiles: HashMap<TileKey, Arc<Tile>>,
-    jobs: HashMap<TileKey, Task<Result<Samples, String>>>,
-    dirty: HashMap<TileKey, Dirty>,
-    revision: u64,
+    pub(super) limit: u16,
+    store: Arc<Mutex<Option<pyramid::Store>>>,
+    writer: Option<Task<()>>,
+    dirty: HashSet<IVec2>,
+    jobs: HashMap<TileKey, Job>,
+    reset: bool,
 }
-
 impl Cache {
-    fn mark(&mut self, chunk: IVec2, now: Instant) {
-        let key = TileKey::at(chunk * 16, 1);
-        if self.jobs.contains_key(&key)
-            || self.tiles.contains_key(&key)
-            || self
-                .settings
-                .steps()
-                .any(|step| self.tiles.contains_key(&TileKey::at(chunk * 16, step)))
-        {
-            let dirty = self.dirty.entry(key).or_insert_with(|| Dirty::new(now));
-            dirty.next = dirty.deadline.min(now + INTERVAL);
-        }
+    pub(super) fn reset_world(&mut self) {
+        self.limit = 0;
+        self.reset = true;
+        self.jobs.clear();
+        self.dirty.clear();
     }
-
-    fn start(&mut self, world: &Terrain, key: TileKey) {
-        let build = extract(world, key.tile_xz);
+    fn schedule(&mut self, core: &Core, keys: &HashMap<TileKey, u64>) {
         let pool =
             AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(1).build());
-        self.jobs.insert(key, pool.spawn(async move { build() }));
-        self.dirty.remove(&key);
-    }
-
-    fn finish(&mut self, key: TileKey, samples: Samples) {
-        self.revision += 1;
-        self.tiles.insert(
-            key,
-            Arc::new(Tile {
-                key,
-                revision: self.revision,
-                samples,
-            }),
-        );
-    }
-
-    fn propagate(&mut self, mut changed: Vec<TileKey>) {
-        let Some(last) = self.settings.steps().last() else {
-            return;
-        };
-        if changed.is_empty() {
-            return;
-        }
-        let empty = Samples::default();
-        while !changed.is_empty() && changed[0].step < last {
-            let mut groups = HashMap::<TileKey, Vec<TileKey>>::new();
-            for key in changed.drain(..) {
-                groups.entry(key.parent()).or_default().push(key);
-            }
-            for (parent, children) in groups {
-                let previous = self.tiles.get(&parent).map_or(&empty, |t| &t.samples);
-                let inputs = children.iter().map(|k| self.tiles[k].as_ref());
-                if let Some(samples) = previous.updated(parent, inputs) {
-                    self.finish(parent, samples);
-                    changed.push(parent);
-                }
-            }
-        }
-    }
-
-    fn refresh(&mut self, world: &Terrain, now: Instant) {
-        let mut complete = Vec::new();
-        self.jobs.retain(|&key, task| {
-            let Some(result) = check_ready(task) else {
-                return true;
+        self.poll();
+        self.jobs.retain(|k, job| {
+            let Some(&cached) = keys.get(k) else {
+                return false;
             };
-            complete.push((key, result));
-            false
+            // A cold subscriber may have joined an unchanged-only lookup.
+            !matches!(job, Job::Ready(Some(p)) if p.data.is_empty() && p.revision != cached)
         });
-        let mut changed = Vec::new();
-        for (key, result) in complete {
-            match result {
-                Ok(samples) => {
-                    if samples.complete()
-                        && self.tiles.get(&key).is_none_or(|t| t.samples != samples)
-                    {
-                        self.finish(key, samples);
-                        changed.push(key);
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to sample terrain {key:?}: {e}");
-                    self.dirty.insert(key, Dirty::new(now));
-                }
-            }
-        }
-        self.propagate(changed);
-        while self.jobs.len() < MAX_JOBS {
-            let Some((&key, _)) = self
-                .dirty
-                .iter()
-                .filter(|(k, d)| d.next <= now && !self.jobs.contains_key(k))
-                .min_by_key(|(_, d)| d.deadline)
-            else {
-                break;
-            };
-            self.start(world, key);
-        }
-    }
-
-    fn available(&self) -> bool {
-        self.jobs.len() < MAX_JOBS && self.tiles.len() + self.jobs.len() < MAX_TILES
-    }
-
-    fn missing(&self, key: TileKey) -> bool {
-        !self.tiles.contains_key(&key)
-            && !self.jobs.contains_key(&key)
-            && !self.dirty.contains_key(&key)
-    }
-
-    fn prefetch(&mut self, world: &Terrain, view: &mut View) {
-        // Resident leaves take priority over background reads from saved regions.
-        for &k in world.chunks.keys() {
-            if !self.available() {
+        if let Some(writer) = &mut self.writer {
+            if check_ready(writer).is_none() {
                 return;
             }
-            let key = TileKey::at(k * 16, 1);
-            if self.missing(key) && view.covers(key, self.settings, false) {
-                self.start(world, key);
+            self.writer = None;
+        }
+        let world = core.simulation.terrain();
+        if self.reset || !self.dirty.is_empty() {
+            let inputs: Vec<_> = self
+                .dirty
+                .extract_if(|_| true)
+                .take(MAX_JOBS)
+                .map(|k| (k, extract(world, k)))
+                .collect();
+            let store = self.store.clone();
+            let reset = std::mem::take(&mut self.reset);
+            let path = core.storage.save.with_extension("horizon.sqlite");
+            let id = core.world_id;
+            self.writer = Some(pool.spawn(async move {
+                let snapshots = inputs
+                    .into_iter()
+                    .filter_map(|(k, f)| Some((k, (0, f().ok()??))))
+                    .collect();
+                let mut state = store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let db = state.get_or_insert_with(|| pyramid::Store::server(&path, id));
+                if reset {
+                    db.reset();
+                }
+                db.process(pyramid::Batch {
+                    snapshots,
+                    ..default()
+                });
+                db.flush();
+            }));
+            if reset {
+                return;
             }
         }
-        // Only probe persisted regions, with bounded work even for the coarsest window.
-        let store = world.storage();
-        if world.source.is_none() && store.pending.is_empty() && store.index.is_empty() {
-            return;
-        }
-        let mut pending = Vec::new();
-        for _ in 0..256 {
-            if self.jobs.len() + pending.len() >= MAX_JOBS {
+        for (&key, &cached) in keys {
+            if self.jobs.len() >= MAX_JOBS {
                 break;
             }
-            let Some(k) = view.next_chunk() else { break };
-            let key = TileKey::at(k * 16, 1);
-            if self.missing(key)
-                && (world.source.is_some()
-                    || store.pending.contains_key(&k)
-                    || store
-                        .index
-                        .location(&sc_world::region_store::region_name(k >> 4))
-                        .is_some())
-            {
-                pending.push(key);
+            if self.jobs.contains_key(&key) {
+                continue;
             }
+            let store = self.store.clone();
+            let path = core.storage.save.with_extension("horizon.sqlite");
+            let id = core.world_id;
+            let load = (key.step == 1).then(|| extract(world, key.tile_xz));
+            let task = pool.spawn(async move {
+                let tile = {
+                    let mut state = store.lock().ok()?;
+                    let db = state.get_or_insert_with(|| pyramid::Store::server(&path, id));
+                    db.load(key);
+                    if !db.tiles.contains_key(&key)
+                        && let Some(load) = load
+                        && let Ok(Some(chunk)) = load()
+                    {
+                        db.process(pyramid::Batch {
+                            snapshots: HashMap::from([(key.tile_xz, (0, chunk))]),
+                            ..default()
+                        });
+                        db.flush();
+                    }
+                    db.fetch(key)?
+                };
+                let (revision, data) = tile.samples.encode_if_changed(cached).ok()?;
+                Some(Payload { revision, data })
+            });
+            self.jobs.insert(key, Job::Reading(task));
         }
-        drop(store);
-        for key in pending {
-            if self.available() && self.missing(key) {
-                self.start(world, key);
+    }
+    fn poll(&mut self) {
+        for job in self.jobs.values_mut() {
+            if let Job::Reading(task) = job
+                && let Some(result) = check_ready(task)
+            {
+                *job = Job::Ready(result);
             }
         }
     }
-
-    fn send(
-        &self,
-        peers: &mut [Peer],
-        mut turns: Vec<(usize, usize)>,
-        egress: &mut EgressBudget,
-        dead: &mut Vec<usize>,
-        deadline: Instant,
-    ) {
-        // Each turn visits at most one unsent tile. The cache is fixed for the tick.
-        for _ in 0..TILES_PER_TICK {
-            if turns.is_empty() || Instant::now() >= deadline {
-                break;
-            }
-            turns.retain_mut(|(i, cursor)| {
-                let peer = &mut peers[*i];
-                if Instant::now() >= deadline || peer.io.terrain_backlogged() {
-                    return false;
-                }
-                let tcp = matches!(peer.io, ServerIo::Tcp(_));
-                let view = &mut peer.sync.horizon;
-                while let Some((key, sent)) = view.wanted.get_mut(*cursor) {
-                    *cursor += 1;
-                    let Some(tile) = self.tiles.get(key) else {
-                        continue;
-                    };
-                    if *sent == tile.revision || !tile.samples.complete() {
-                        continue;
-                    }
-                    if tcp && !peer.sync.bulk.admit(egress) {
-                        return false;
-                    }
-                    let frame = ServerMessage::HorizonTile(tile.clone());
-                    match peer.io.send_replaceable_counted(&frame) {
-                        Ok(Some(bytes)) => {
-                            *sent = tile.revision;
-                            if tcp {
-                                peer.sync.bulk.charge(egress, bytes);
-                            }
-                            return true;
-                        }
-                        Ok(None) => return false,
-                        Err(e) => {
-                            warn!("Terrain send failed: {e}");
-                            dead.push(*i);
-                            return false;
-                        }
-                    }
-                }
-                false
-            });
+    fn send_one(&self, peer: &mut Peer, egress: &mut EgressBudget) -> Result<bool, String> {
+        if peer.io.terrain_backlogged() || peer.io.backlogged() {
+            return Ok(false);
         }
+        let pending = &mut peer.horizon.pending;
+        let Some(index) = pending
+            .iter()
+            .position(|r| r.busy || matches!(self.jobs.get(&r.key), Some(Job::Ready(_))))
+        else {
+            return Ok(false);
+        };
+        let tcp = matches!(peer.io, ServerIo::Tcp(_));
+        if tcp && !peer.sync.bulk.admit(egress) {
+            return Ok(false);
+        }
+        let r = &mut pending[index];
+        let reply = match self.jobs.get(&r.key) {
+            Some(Job::Ready(Some(data))) if !r.busy => data.reply(r),
+            Some(Job::Ready(None)) if !r.busy => Reply::Missing,
+            _ => Reply::Busy,
+        };
+        let next = match &reply {
+            Reply::Part { bytes, total, .. } if r.offset + bytes.len() < usize::from(*total) => {
+                Some(r.offset + bytes.len())
+            }
+            _ => None,
+        };
+        let Some(bytes) = peer
+            .io
+            .send_replaceable_counted(&ServerMessage::Horizon(r.id, reply))?
+        else {
+            return Ok(false);
+        };
+        if tcp {
+            peer.sync.bulk.charge(egress, bytes)
+        }
+        if let Some(offset) = next {
+            r.offset = offset;
+        } else {
+            pending.remove(index);
+        }
+        Ok(!pending.is_empty())
     }
 }
 
@@ -355,76 +299,96 @@ impl Peer {
 }
 
 impl Runtime {
-    pub(super) fn configure_horizon(&mut self, settings: Settings) {
-        if self.horizon.settings != settings {
-            self.horizon = Cache {
-                settings,
-                revision: self.horizon.revision,
-                ..Default::default()
-            };
-            for peer in &mut self.peers {
-                peer.sync.horizon = View::default();
-                peer.force_state_sync = true;
+    pub(super) fn configure_horizon(&mut self, limit: LiveDistance) {
+        if self.horizon.limit != limit as u16 {
+            self.horizon.limit = limit as u16;
+            for p in &mut self.peers {
+                p.force_state_sync = true;
+                p.horizon.pending.retain(|r| {
+                    p.last_center
+                        .is_some_and(|c| r.key.allowed(c, limit as u16))
+                });
+            }
+            if limit == LiveDistance::Off {
+                self.horizon.jobs.clear();
+                self.horizon.dirty.clear();
+            } else {
+                self.horizon
+                    .dirty
+                    .extend(self.core.simulation.terrain().chunks.keys().copied());
             }
         }
     }
-
     pub(super) fn stream_horizon(
         &mut self,
         ready: &mut [(usize, PlayerId, IVec2)],
         dead: &mut Vec<usize>,
+        observed: Vec<IVec2>,
     ) {
         let cache = &mut self.horizon;
-        let now = self.egress.last;
-        for chunk in self.core.simulation.drain_surface_changes() {
-            cache.mark(chunk, now);
-        }
-        if !cache.settings.enabled || ready.is_empty() || self.core.simulation_error.is_some() {
+        let edits = self.core.simulation.drain_surface_changes();
+        if cache.limit == 0 {
+            drop(edits);
+            if cache.reset {
+                cache.schedule(&self.core, &HashMap::new());
+            }
             return;
         }
-        let tick = self.core.tick() as usize;
-        ready.rotate_left(tick % ready.len());
-        if tick.is_multiple_of(HZ as usize) {
-            // Under pressure keep the finest subscribed windows and their ancestors,
-            // so background reads cannot permanently lock out new resident chunks.
-            let pressure = cache.tiles.len() + cache.jobs.len() >= MAX_TILES;
-            let keep = |k: &TileKey| {
-                self.peers
-                    .iter()
-                    .any(|p| p.sync.horizon.covers(*k, cache.settings, pressure))
-            };
-            cache.tiles.retain(|k, _| keep(k));
-            cache.dirty.retain(|k, _| keep(k));
-            cache.jobs.retain(|k, _| keep(k));
-        }
-        let world = self.core.simulation.terrain();
-        cache.refresh(world, now);
-        let mut turns = Vec::new();
-        for &(i, _, center) in ready.iter() {
-            let peer = &mut self.peers[i];
-            if !peer.sync.horizon.wanted.is_empty()
-                && !dead.contains(&i)
-                && peer.horizon_ready(center)
-            {
-                cache.prefetch(world, &mut peer.sync.horizon);
-                turns.push((i, 0));
+        cache.dirty.extend(edits);
+        cache.dirty.extend(observed);
+        let mut keys = HashMap::new();
+        let now = Instant::now();
+        for peer in &mut self.peers {
+            peer.horizon.pending.retain(|r| {
+                r.expires > now
+                    && peer
+                        .last_center
+                        .is_some_and(|center| r.key.allowed(center, cache.limit))
+            });
+            for r in peer.horizon.pending.iter().filter(|r| !r.busy) {
+                let rev = keys.entry(r.key).or_insert(r.cached);
+                if *rev != r.cached {
+                    *rev = 0;
+                }
             }
         }
-        cache.send(
-            &mut self.peers,
-            turns,
-            &mut self.egress,
-            dead,
-            Instant::now() + SEND_TIME,
-        );
+        cache.schedule(&self.core, &keys);
+        if ready.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + SEND_TIME;
+        ready.rotate_left(self.core.tick() as usize % ready.len());
+        let mut turns: Vec<_> = ready
+            .iter()
+            .filter_map(|&(i, _, center)| {
+                let p = &self.peers[i];
+                (!dead.contains(&i) && !p.horizon.pending.is_empty() && p.horizon_ready(center))
+                    .then_some(i)
+            })
+            .collect();
+        for _ in 0..FRAGMENTS_PER_TICK {
+            if turns.is_empty() || Instant::now() >= deadline {
+                break;
+            }
+            turns.retain(|&i| {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                cache
+                    .send_one(&mut self.peers[i], &mut self.egress)
+                    .unwrap_or_else(|_| {
+                        dead.push(i);
+                        false
+                    })
+            });
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use sc_world::{
-        horizon::{Cover, HorizonQuality, LiveDistance, Sample},
+        horizon::{Cover, Sample, Samples},
         region_store::{self, Store},
         terrain::Chunk,
     };
@@ -459,7 +423,7 @@ mod tests {
             }
         }
         world.chunks.insert(IVec2::ZERO, chunk);
-        let samples = extract(&world, IVec2::ZERO)().unwrap();
+        let samples = Samples::from_chunk(&extract(&world, IVec2::ZERO)().unwrap().unwrap());
         let spans = |i| {
             samples
                 .layers(i)
@@ -482,8 +446,13 @@ mod tests {
         *world.storage_mut() = Store::open(&path, Default::default()).unwrap();
         let p = IVec3::new(-1, 150, -1);
         let k = key(p);
-        let height = |w: &Terrain| extract(w, k)().unwrap().top(255).unwrap().height;
-        assert!(!extract(&world, k)().unwrap().known(255));
+        let height = |w: &Terrain| {
+            Samples::from_chunk(&extract(w, k)().unwrap().unwrap())
+                .top(255)
+                .unwrap()
+                .height
+        };
+        assert!(extract(&world, k)().unwrap().is_none());
         world
             .storage_mut()
             .pending
@@ -507,14 +476,18 @@ mod tests {
         chunk.set(15, 160, 15, 61);
         chunk.set(15, 8000, 15, 19);
         world.chunks.insert(k, chunk);
-        let snow = extract(&world, k)().unwrap().top(255).unwrap();
+        let snow = Samples::from_chunk(&extract(&world, k)().unwrap().unwrap())
+            .top(255)
+            .unwrap();
         assert_eq!(
             (snow.height, snow.block_value, snow.cover),
             (159, ground, Cover::Snow)
         );
         assert_eq!(snow.top_value(), 61);
         world.chunks.get_mut(&k).unwrap().set(15, 160, 15, 20);
-        let bare = extract(&world, k)().unwrap().top(255).unwrap();
+        let bare = Samples::from_chunk(&extract(&world, k)().unwrap().unwrap())
+            .top(255)
+            .unwrap();
         assert_eq!(
             bare,
             Sample {
@@ -525,287 +498,103 @@ mod tests {
         assert_eq!(bare.top_value(), ground);
     }
 
-    fn drain_jobs(cache: &mut Cache, world: &Terrain, now: Instant) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !cache.jobs.is_empty() {
-            assert!(Instant::now() < deadline);
-            cache.refresh(world, now);
-            thread::yield_now();
-        }
-    }
-
     #[test]
-    fn horizon_resize_only_forgets_tiles_evicted_since_the_last_snapshot() {
-        let (_dir, mut runtime, mut client, id) = local_snapshot_peer();
-        let peer = &mut runtime.peers[0];
-        peer.id = Some(id);
-        let (_, center, _) = peer
-            .send_snapshot(&runtime.core.snapshot(id))
-            .unwrap()
-            .unwrap();
-        let world = runtime.horizon.settings;
-        let request = |live_m| ClientMessage::ViewRadius {
-            chunks: VIEW_RADIUS,
-            live_m,
-        };
-        for (requests, retained) in [
-            (&[4096][..], 0),
-            (&[512, 4096], 512),
-            (&[4096], 4096),
-            (&[0, 4096], 0),
-            (&[0], 0),
-        ] {
-            for &m in requests {
-                client.send(&request(m)).unwrap();
-            }
-            runtime.poll_io();
-            let peer = &mut runtime.peers[0];
-            assert_eq!(peer.live_m, *requests.last().unwrap());
-            let wanted = &mut peer.sync.horizon.wanted;
-            assert!(
-                wanted
-                    .iter()
-                    .map(|v| v.0)
-                    .eq(world.limited_to(peer.live_m).tiles(center))
-            );
-            for (key, revision) in wanted {
-                assert_eq!(
-                    *revision,
-                    u64::from(world.limited_to(retained).contains(center, *key))
-                );
-                *revision = 1;
-            }
-        }
-    }
-
-    #[test]
-    fn horizon_priority_and_shared_delivery() {
-        let (io, mut receiver) = local_pair();
-        let mut peer = Peer::new(io);
+    fn shared_job_serves_data_and_revision_only_then_releases() {
+        let (_dir, mut runtime, mut first, _) = local_snapshot_peer();
+        let mut second = runtime.attach_local();
         let center = IVec2::ZERO;
-        let mut budget = EgressBudget::new(64. * 1024.);
-        assert!(!peer.horizon_ready(center));
-        peer.known.extend(peer.view_offsets.iter().map(|&k| (k, 1)));
-        peer.sync.streaming = true;
-        assert!(!peer.horizon_ready(center));
-        peer.sync.streaming = false;
-        peer.sync.lag.pressure = 1;
-        assert!(!peer.horizon_ready(center));
-        peer.sync.lag.pressure = 0;
-        assert!(peer.horizon_ready(center));
-
-        let settings = Settings {
-            enabled: true,
-            quality: HorizonQuality::Low,
-            distance: LiveDistance::M4096,
-        };
-        assert_eq!(
-            settings.steps().collect::<Vec<_>>(),
-            [8, 16, 32, 64, 128, 256, 512]
-        );
-        let mut cache = Cache {
-            settings,
-            ..default()
-        };
-        peer.sync.horizon.update(center, settings);
-        assert!(settings.tiles(center).all(|k| settings.contains(center, k)));
-        let mut world = Terrain::new(42, true);
-        for z in 0..8 {
-            for x in 0..8 {
-                world.chunks.insert(IVec2::new(x, z), Chunk::empty());
-            }
+        let key = TileKey::at(center, 1);
+        runtime.core.simulation.terrain_mut().ensure(center);
+        let samples = Samples::from_chunk(&runtime.core.simulation.terrain().chunks[&center]);
+        let rev = samples.content_revision().unwrap();
+        assert!(samples.encode_if_changed(rev).unwrap().1.is_empty());
+        let cache = &mut runtime.horizon;
+        for (i, peer) in runtime.peers.iter_mut().enumerate() {
+            peer.horizon.request(
+                center,
+                512,
+                vec![(1, key, if i == 0 { 0 } else { rev })],
+                vec![],
+                Instant::now(),
+            );
         }
-        for _ in 0..2 {
-            cache.prefetch(&world, &mut peer.sync.horizon);
-            assert_eq!(cache.jobs.len(), MAX_JOBS);
-            drain_jobs(&mut cache, &world, Instant::now());
+        let keys = HashMap::from([(key, 0)]);
+        cache.schedule(&runtime.core, &keys);
+        cache.schedule(&runtime.core, &keys);
+        assert_eq!(cache.jobs.len(), 1);
+        let until = Instant::now() + Duration::from_secs(5);
+        while matches!(cache.jobs[&key], Job::Reading(_)) {
+            assert!(Instant::now() < until);
+            cache.poll();
+            std::thread::yield_now();
         }
-        cache.send(
-            std::slice::from_mut(&mut peer),
-            vec![(0, 0)],
-            &mut budget,
-            &mut vec![],
-            Instant::now() + Duration::from_secs(1),
-        );
-        let messages = receiver.receive().unwrap();
-        assert_eq!(messages.len(), 1);
-        let ServerMessage::HorizonTile(tile) = &messages[0] else {
-            panic!()
-        };
-        assert!(Arc::ptr_eq(tile, &cache.tiles[&tile.key]));
-        assert!(tile.samples.complete());
-        assert_eq!(tile.key.step, 8);
+        for peer in &mut runtime.peers {
+            cache.send_one(peer, &mut runtime.egress).unwrap();
+        }
+        assert!(matches!(
+            first.receive().unwrap().as_slice(),
+            [ServerMessage::Horizon(1, Reply::Part {revision, ..})] if *revision == rev
+        ));
+        assert!(matches!(
+            second.receive().unwrap().as_slice(),
+            [ServerMessage::Horizon(1, Reply::Unchanged)]
+        ));
+        cache.schedule(&runtime.core, &HashMap::new());
+        assert!(cache.jobs.is_empty());
     }
 
     #[test]
-    fn horizon_tcp_charges_only_compressed_frame() {
+    fn fragment_debits_both_budgets_only_on_enqueue() {
         let (io, _client) = transport_tests::tcp_pair().unwrap();
         let mut peer = Peer::new(io);
         peer.io.compress_output();
-        let center = IVec2::ZERO;
-        peer.known.extend(peer.view_offsets.iter().map(|&k| (k, 1)));
         let mut budget = EgressBudget::new(64. * 1024.);
         let mut cache = Cache::default();
+        let center = IVec2::ZERO;
         let key = TileKey::at(center, 4);
-        peer.sync.horizon.wanted.push((key, 0));
-        peer.sync.streaming = true;
+        peer.horizon
+            .request(center, 512, vec![(1, key, 0)], vec![], Instant::now());
+        cache.jobs.insert(
+            key,
+            Job::Ready(Some(Payload {
+                revision: 1,
+                data: vec![0; 5000],
+            })),
+        );
         let total = budget.tokens;
-        cache.finish(key, Samples::from_chunk(&Chunk::empty()));
-        let send = |peer: &mut Peer, budget: &mut EgressBudget| {
-            cache.send(
-                std::slice::from_mut(peer),
-                vec![(0, 0)],
-                budget,
-                &mut vec![],
-                Instant::now() + Duration::from_secs(1),
-            );
-        };
-        send(&mut peer, &mut budget);
-        assert_eq!(budget.tokens, total);
-        assert!(peer.sync.bulk.limited);
+        assert!(!cache.send_one(&mut peer, &mut budget).unwrap());
+        assert_eq!(total, budget.tokens);
         peer.sync.bulk.refill(1. / HZ);
         let credit = peer.sync.bulk.credit;
-        send(&mut peer, &mut budget);
-        let bytes = total - budget.tokens;
-        assert!(bytes > 0. && bytes < (Tile::SINGLE_BYTES + 4) as f64);
-        assert_eq!(credit - bytes, peer.sync.bulk.credit);
-        assert_eq!(budget.terrain_cursor, 0);
-        assert!(budget.streamed);
+        assert!(cache.send_one(&mut peer, &mut budget).unwrap());
+        assert_eq!(peer.horizon.pending[0].offset, FRAGMENT);
+        let bytes = (FRAGMENT + 26) as f64;
+        assert_eq!(total - budget.tokens, bytes);
+        assert_eq!(credit - peer.sync.bulk.credit, bytes);
     }
 
     #[test]
-    fn horizon_turns_share_tokens_and_stop_at_deadline_or_tile_limit() {
-        let mut peers = Vec::new();
-        let mut clients = Vec::new();
-        let mut cache = Cache::default();
-        let mut budget = EgressBudget::new(MAX_TCP_EGRESS_BPS);
-        for x in 0..TILES_PER_TICK + 2 {
-            cache.finish(
-                TileKey::at(IVec2::new(x as i32 * 16, 0), 1),
-                Samples::from_chunk(&Chunk::empty()),
-            );
-        }
-        for _ in 0..2 {
-            let (io, client) = transport_tests::tcp_pair().unwrap();
-            clients.push(client);
-            let mut peer = Peer::new(io);
-            peer.io.compress_output();
-            peer.sync.bulk.credit = budget.tokens;
-            peer.sync
-                .horizon
-                .wanted
-                .extend(cache.tiles.keys().map(|&k| (k, 0)));
-            peers.push(peer);
-        }
-        let sent = |p: &Peer| {
-            p.sync
-                .horizon
-                .wanted
-                .iter()
-                .filter(|(_, rev)| *rev != 0)
-                .count()
-        };
-        let mut send = |budget: &mut EgressBudget, time| {
-            let mut dead = vec![];
-            cache.send(
-                &mut peers,
-                vec![(0, 0), (1, 0)],
-                budget,
-                &mut dead,
-                Instant::now() + time,
-            );
-            assert!(dead.is_empty());
-            [sent(&peers[0]), sent(&peers[1])]
-        };
-        let tick = Duration::from_secs(1);
-        assert_eq!(send(&mut budget, Duration::ZERO), [0, 0]);
-        budget.tokens = 1.;
-        assert_eq!(send(&mut budget, tick), [1, 0]);
-        assert!(budget.limited && budget.streamed);
-        let frame = 1. - budget.tokens;
-        budget.tokens = 1.5 * frame;
-        assert_eq!(send(&mut budget, tick), [2, 1]);
-        budget.tokens = 1024. * 1024.;
-        assert_eq!(
-            send(&mut budget, tick),
-            [TILES_PER_TICK + 2, TILES_PER_TICK + 1]
-        );
-    }
-
-    #[test]
-    fn horizon_prefetch_skips_a_ready_prefix() {
-        let mut cache = Cache::default();
-        let mut view = View::default();
-        view.update(IVec2::ZERO, cache.settings);
-        let mut world = Terrain::new(1, true);
-        cache.prefetch(&world, &mut view);
-        assert!(cache.jobs.is_empty());
-        for x in 0..=MAX_JOBS {
-            world.chunks.insert(IVec2::new(x as i32, 0), Chunk::empty());
-        }
-        let ready = TileKey::at(IVec2::ZERO, 1);
-        cache.finish(ready, Samples::from_chunk(&Chunk::empty()));
-        cache.prefetch(&world, &mut view);
-        assert_eq!(cache.jobs.len(), MAX_JOBS);
-        assert!(!cache.jobs.contains_key(&ready));
-    }
-
-    #[test]
-    fn horizon_edits_propagate_off_grid_and_stop_at_unchanged_content() {
-        let mut sim = sc_sim::simulation::AuthorityWorld::new().unwrap();
-        let mut cache = Cache::default();
+    fn admission_bounds_rate_and_cancellation() {
+        let mut v = View::default();
         let now = Instant::now();
-        let p = IVec3::new(-3, 8001, -5);
-        let leaf = TileKey::at(p.xz(), 1);
-        let parent = TileKey::at(p.xz(), 4);
-        sim.terrain_mut().ensure(key(p));
-        cache.start(sim.terrain(), leaf);
-        drain_jobs(&mut cache, sim.terrain(), now);
-        let before = cache.tiles[&parent].revision;
-        assert!(sim.stage_terrain_edit(p, 3));
-        let mut fault = None;
-        sim.flush_terrain_changes(Default::default(), false, &mut fault);
-        assert_eq!(fault, None);
-        for chunk in sim.drain_surface_changes() {
-            cache.mark(chunk, now);
-        }
-        let due = now + INTERVAL;
-        cache.refresh(sim.terrain(), due);
-        drain_jobs(&mut cache, sim.terrain(), due);
-        assert!(cache.tiles[&parent].revision > before);
-        assert_eq!(
-            cache.tiles[&parent]
-                .samples
-                .top(14 * 16 + 15)
-                .unwrap()
-                .height,
-            8001
+        let center = IVec2::ZERO;
+        let k = TileKey::at(center, 1);
+        v.request(center, 0, vec![(1, k, 0)], vec![], now);
+        v.request(
+            center,
+            512,
+            vec![(2, TileKey::at(IVec2::splat(512), 1), 0)],
+            vec![],
+            now,
         );
-        let revision = cache.revision;
-        cache.start(sim.terrain(), leaf);
-        drain_jobs(&mut cache, sim.terrain(), due);
-        assert_eq!(cache.revision, revision);
-    }
-
-    #[test]
-    fn horizon_coalesces_continuous_edits() {
-        let mut cache = Cache::default();
-        let mut world = Terrain::new(42, true);
-        let now = Instant::now();
-        let key = TileKey::at(IVec2::ZERO, 1);
-        cache.start(&world, key);
-        world.edit(IVec3::new(0, 150, 0), 3);
-        for i in 0..5 {
-            let t = now + Duration::from_millis(i * 400);
-            cache.mark(IVec2::ZERO, t);
-            assert!(cache.dirty[&key].next > t);
-            assert!(cache.dirty[&key].next <= t + INTERVAL);
+        assert!(v.pending.is_empty());
+        for n in 1..=65 {
+            v.request(center, 512, vec![(n, k, 0)], vec![n - 1], now);
+            assert_eq!(v.pending[0].busy, n == 65);
         }
-        assert_eq!(cache.dirty.len(), 1);
-        let due = now + Duration::from_secs(2);
-        assert_eq!(cache.dirty[&key].next, due);
-        drain_jobs(&mut cache, &world, due);
-        assert!(cache.dirty.is_empty());
-        assert_eq!(cache.tiles[&key].samples.top(0).unwrap().height, 150);
+        v.request(center, 512, vec![], vec![65], now);
+        assert!(v.pending.is_empty());
+        v.request(center, 512, vec![(1, k, 0); 17], vec![], now);
+        assert!(v.pending.is_empty());
     }
 }

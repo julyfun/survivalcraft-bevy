@@ -186,7 +186,7 @@ impl BulkBudget {
 pub fn is_terrain_message(m: &ServerMessage) -> bool {
     matches!(
         m,
-        ServerMessage::HorizonTile(_)
+        ServerMessage::Horizon(..)
             | ServerMessage::Chunk(_)
             | ServerMessage::ChunkDelta { .. }
             | ServerMessage::LocalChunk { .. }
@@ -464,7 +464,6 @@ impl SnapshotLag {
 
 #[derive(Default)]
 struct StateSync {
-    horizon: horizon::View,
     lag: SnapshotLag,
     bulk: BulkBudget,
     streaming: bool,
@@ -598,7 +597,7 @@ struct Peer {
     last_center: Option<IVec2>,
     view_radius: i32,
     view_radius_limit: i32,
-    live_m: u16,
+    horizon: horizon::View,
     view_offsets: Arc<[IVec2]>,
     born: Instant,
     last: Instant,
@@ -620,6 +619,7 @@ fn ordered_command(message: &ClientMessage) -> bool {
         message,
         ClientMessage::Command { .. }
             | ClientMessage::ViewRadius { .. }
+            | ClientMessage::HorizonRequest { .. }
             | ClientMessage::ResyncChunk { .. }
             | ClientMessage::PauseStatistics { .. }
     )
@@ -653,7 +653,7 @@ impl Peer {
             last_center: None,
             view_radius,
             view_radius_limit,
-            live_m: 0,
+            horizon: Default::default(),
             view_offsets: Self::offsets(view_radius).into(),
             born: Instant::now(),
             last: Instant::now(),
@@ -826,6 +826,7 @@ enum TerrainPass {
 struct TerrainBatch {
     sky_ready: bool,
     prep_elapsed: Duration,
+    observed: Vec<IVec2>,
 }
 
 impl TerrainBatch {
@@ -1011,6 +1012,7 @@ impl TerrainBatch {
                     };
                     let bytes = peer.io.send_counted(&message)?;
                     peer.recheck_neighbors(core.simulation.terrain(), k);
+                    self.observed.push(k);
                     peer.known.insert(k, revision);
                     bytes
                 };
@@ -1334,8 +1336,6 @@ impl Runtime {
             } else {
                 peer.last = Instant::now();
             }
-            let previous = peer.live_m;
-            let mut minimum = previous;
             for m in messages {
                 let peer = &mut self.peers[i];
                 match m {
@@ -1436,12 +1436,23 @@ impl Runtime {
                             dead.push(i);
                         }
                     }
-                    ClientMessage::ViewRadius { chunks, live_m } => {
+                    ClientMessage::HorizonRequest { requests, cancel } => {
+                        if let Some(center) = peer.last_center
+                            && peer.id.is_some()
+                        {
+                            peer.horizon.request(
+                                center,
+                                self.horizon.limit,
+                                requests,
+                                cancel,
+                                Instant::now(),
+                            );
+                        }
+                    }
+                    ClientMessage::ViewRadius { chunks } => {
                         if let Some(player) = peer.id.and_then(|id| self.core.player(id)) {
                             let position = Vec3::from_array(player.view.position);
                             peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
-                            peer.live_m = live_m;
-                            minimum = minimum.min(live_m);
                         }
                     }
                     ClientMessage::ResyncChunk { key: chunk_key } => {
@@ -1481,18 +1492,6 @@ impl Runtime {
                         dead.push(i);
                         break;
                     }
-                }
-            }
-            let peer = &mut self.peers[i];
-            if let Some(center) = peer.last_center {
-                let view = &mut peer.sync.horizon;
-                let world = self.horizon.settings;
-                // A shorter intermediate view already evicted those tiles on the client.
-                if minimum < previous {
-                    view.update(center, world.limited_to(minimum));
-                }
-                if peer.live_m > minimum {
-                    view.update(center, world.limited_to(peer.live_m));
                 }
             }
         }
@@ -1577,7 +1576,7 @@ impl Runtime {
         if self.core.simulation.restart_requested() {
             match self.core.restart_adventure() {
                 Ok(()) => {
-                    self.horizon = horizon::Cache::default();
+                    self.horizon.reset_world();
                     let mut reset_dead = Vec::new();
                     for (i, peer) in self.peers.iter_mut().enumerate() {
                         if peer.id.is_none() {
@@ -1587,6 +1586,7 @@ impl Runtime {
                         peer.known.clear();
                         peer.known_lights.clear();
                         peer.last_center = None;
+                        peer.horizon = Default::default();
                         peer.known_moving = None;
                         peer.sync = StateSync::default();
                         peer.force_state_sync = true;
@@ -1753,9 +1753,6 @@ impl Runtime {
                     };
                     self.egress.charge(bytes);
                     peer.sync.snapshot_tick = tick;
-                    peer.sync
-                        .horizon
-                        .update(center, self.horizon.settings.limited_to(peer.live_m));
                 }
                 if asleep || peer.io.backlogged() {
                     return Ok(());
@@ -1876,7 +1873,7 @@ impl Runtime {
                 dead.push(i);
             }
         }
-        self.stream_horizon(&mut ready, &mut dead);
+        self.stream_horizon(&mut ready, &mut dead, batch.observed);
         dead.sort_unstable();
         for i in dead.into_iter().rev() {
             if let Some(id) = self.peers[i].id {
@@ -2041,6 +2038,7 @@ impl Runtime {
                     metadata.len(),
                     &std::fs::read(&path).map_err(|error| error.to_string())?,
                 );
+                self.horizon = horizon::Cache::default();
                 drop(self._world_lock.take().ok_or("World lease missing")?);
                 if let Err(error) = crate::world_delete::delete(parent, &entry) {
                     self._world_lock = WorldLock::acquire(&path).ok();
@@ -2844,7 +2842,6 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
     receiver
         .send(&ClientMessage::ViewRadius {
             chunks: 7,
-            live_m: 512,
         })
         .unwrap();
     receiver.send(&ClientMessage::Ping { nonce: 42 }).unwrap();

@@ -35,10 +35,16 @@ fn purge(db: &Connection, id: [u8; 16]) -> Result<usize> {
     lo[1..17].copy_from_slice(&id);
     let mut hi = lo;
     hi[17..].fill(255);
-    db.execute(
-        "DELETE FROM tiles WHERE ns BETWEEN ? AND ?",
-        params![&lo[..], &hi[..]],
-    )
+    let mut deleted = 0;
+    for role in [0, 2] {
+        lo[0] = role;
+        hi[0] = role;
+        deleted += db.execute(
+            "DELETE FROM tiles WHERE ns BETWEEN ? AND ?",
+            params![&lo[..], &hi[..]],
+        )?;
+    }
+    Ok(deleted)
 }
 
 pub(super) struct Disk {
@@ -60,7 +66,7 @@ impl Disk {
             "PRAGMA auto_vacuum=INCREMENTAL;
             CREATE TABLE IF NOT EXISTS tiles(ns BLOB, step INTEGER, x INTEGER, z INTEGER,
             used INTEGER, data BLOB, PRIMARY KEY(ns,step,x,z)) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS lru ON tiles(used,step);",
+            CREATE INDEX IF NOT EXISTS lru ON tiles(substr(ns,1,1) IN (x'02',x'03') DESC,used,step);",
         )?;
         Ok(Self {
             db,
@@ -88,7 +94,7 @@ impl Disk {
         self.touched.insert(key);
     }
     pub(super) fn due(&self) -> bool {
-        self.leaves >= 64
+        self.leaves >= 64 || self.touched.len() >= 64
     }
     pub(super) fn reset(&mut self) -> Result<()> {
         self.dirty.clear();
@@ -123,7 +129,7 @@ impl Disk {
         }
         tx.commit()?;
         self.leaves = 0;
-        self.trim(LIMIT)
+        self.trim(if self.ns[0] == 4 { 1 << 30 } else { LIMIT })
     }
     pub(super) fn trim(&self, limit: i64) -> Result<()> {
         let size = || {
@@ -138,7 +144,8 @@ impl Disk {
             while size()? > limit * 85 / 100 {
                 if self.db.execute(
                     "DELETE FROM tiles WHERE (ns,step,x,z) IN
-                  (SELECT ns,step,x,z FROM tiles ORDER BY used,step LIMIT 2048)",
+                  (SELECT ns,step,x,z FROM tiles
+                   ORDER BY substr(ns,1,1) IN (x'02',x'03') DESC,used,step LIMIT 2048)",
                     [],
                 )? == 0
                 {
@@ -208,6 +215,30 @@ mod tests {
             store.flush();
             assert!(store.disk.is_some());
         }
+        let mut remote = local;
+        remote[0] += 2;
+        let mut history = Store {
+            disk: Some(open(remote)),
+            ..default()
+        };
+        history.remember(Arc::new(Tile {
+            key: leaf,
+            revision: 1,
+            samples: Samples::from_chunk(&Chunk::empty()),
+        }));
+        history.flush();
+        assert!(open(remote).read(leaf).unwrap().unwrap().top(0).is_none());
+        assert!(open(remote).read(parent).unwrap().is_none());
+        assert_eq!(
+            open(local)
+                .read(leaf)
+                .unwrap()
+                .unwrap()
+                .top(0)
+                .unwrap()
+                .height,
+            70
+        );
         assert!(open(b).read(leaf).unwrap().is_none());
         let mut store = Store {
             disk: Some(open(a)),
@@ -223,6 +254,7 @@ mod tests {
         let mut db = open(a);
         assert!(purge(&db.db, id).unwrap() >= 2);
         assert!(open(local).read(leaf).unwrap().is_none());
+        assert!(open(remote).read(leaf).unwrap().is_none());
         assert!(db.read(leaf).unwrap().is_some());
         db.reset().unwrap();
         assert!(open(a).read(parent).unwrap().is_none());

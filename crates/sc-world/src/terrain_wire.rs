@@ -1,7 +1,7 @@
 //! Sparse section snapshots. Palette length selects dense, uniform, 4-bit or 8-bit storage.
 use super::*;
 use crate::{
-    horizon::{Cover, MAX_LAYERS, Sample, Samples, Tile, TileKey, solid},
+    horizon::{COMPRESSED_LIMIT, Cover, FRAGMENT, MAX_LAYERS, Reply, Sample, Samples, solid},
     lighting_wire::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::{Chunk, pack_climate, unpack_climate},
@@ -172,14 +172,6 @@ pub fn decode_light(mut src: &[u8]) -> Result<LightSections, String> {
     }
     Ok(l)
 }
-// Protocol 84 carries a complete grid and at most a 512 m interval.
-fn check_tile(key: TileKey) -> io::Result<()> {
-    if !key.valid() || key.step > 512 {
-        return Err(io::Error::other("Invalid horizon tile"));
-    }
-    Ok(())
-}
-
 fn check_layer(bottom: u16, s: Sample, ceiling: &mut u16) -> io::Result<()> {
     if bottom > s.height
         || s.height.saturating_add(s.cover as u16) >= *ceiling
@@ -193,7 +185,7 @@ fn check_layer(bottom: u16, s: Sample, ceiling: &mut u16) -> io::Result<()> {
 }
 
 fn write_columns(out: &mut Vec<u8>, samples: &Samples) -> io::Result<()> {
-    out.reserve(Tile::SINGLE_BYTES - 19);
+    out.reserve(256 * 8);
     for i in 0..256 {
         out.extend(samples.header(i));
         let mut ceiling = sc_core::WORLD_HEIGHT as u16;
@@ -267,10 +259,39 @@ impl Samples {
         Ok(raw)
     }
 
+    fn revision(raw: &[u8]) -> u64 {
+        let mut h = blake3::Hasher::new();
+        h.update(&[1]).update(raw);
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&h.finalize().as_bytes()[..8]);
+        u64::from_le_bytes(bytes).max(1)
+    }
+
+    pub fn content_revision(&self) -> io::Result<u64> {
+        Ok(Self::revision(&self.body()?))
+    }
+
+    pub fn encode_if_changed(&self, cached: u64) -> io::Result<(u64, Vec<u8>)> {
+        let raw = self.body()?;
+        let revision = Self::revision(&raw);
+        Ok((
+            revision,
+            if revision == cached {
+                Vec::new()
+            } else {
+                Self::deflate(&raw)?
+            },
+        ))
+    }
+
     pub fn compress(&self) -> io::Result<Vec<u8>> {
+        Self::deflate(&self.body()?)
+    }
+
+    fn deflate(raw: &[u8]) -> io::Result<Vec<u8>> {
         use std::io::Write;
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-        z.write_all(&self.body()?)?;
+        z.write_all(raw)?;
         z.finish()
     }
 
@@ -278,7 +299,7 @@ impl Samples {
         use flate2::{Decompress, FlushDecompress, Status};
         let mut z = Decompress::new(true);
         let mut raw = Vec::with_capacity(MAX_BODY + 1);
-        if bytes.len() > 9 * 1024
+        if bytes.len() > COMPRESSED_LIMIT
             || z.decompress_vec(bytes, &mut raw, FlushDecompress::Finish)? != Status::StreamEnd
             || z.total_in() != bytes.len() as u64
             || raw.len() > MAX_BODY
@@ -296,7 +317,29 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
         ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
         ServerMessage::ChunkLight(l) => (0xfe, l.key, l.revision),
         ServerMessage::ChunkDelta { key, revision, .. } => (0xfd, *key, *revision),
-        ServerMessage::HorizonTile(t) => (0xfc, t.key.tile_xz.to_array(), t.revision),
+        ServerMessage::Horizon(id, reply) => {
+            out.push(0xfb);
+            out.extend(id.to_le_bytes());
+            match reply {
+                Reply::Unchanged => out.push(0),
+                Reply::Missing => out.push(1),
+                Reply::Busy => out.push(2),
+                Reply::Part {
+                    revision,
+                    total,
+                    offset,
+                    bytes,
+                } => {
+                    check_part(*revision, *total, *offset, bytes.len())?;
+                    out.push(3);
+                    out.extend(revision.to_le_bytes());
+                    out.extend(total.to_le_bytes());
+                    out.extend(offset.to_le_bytes());
+                    out.extend(bytes);
+                }
+            }
+            return Ok(());
+        }
         _ => return Ok(serde_json::to_writer(out, m)?),
     };
     out.push(tag);
@@ -304,14 +347,6 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     out.extend(revision.to_le_bytes());
     match m {
         ServerMessage::Chunk(c) => out.extend_from_slice(&c.data),
-        ServerMessage::HorizonTile(t) => {
-            check_tile(t.key)?;
-            if !t.samples.complete() {
-                return Err(io::Error::other("Incomplete horizon tile"));
-            }
-            out.extend(t.key.step.to_le_bytes());
-            write_columns(out, &t.samples)?;
-        }
         ServerMessage::ChunkLight(l) => {
             out.extend(l.terrain_revision.to_le_bytes());
             out.extend_from_slice(&l.data);
@@ -331,8 +366,43 @@ pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     }
     Ok(())
 }
+fn check_part(rev: u64, total: u16, offset: u16, len: usize) -> io::Result<()> {
+    if rev == 0
+        || !(1..=FRAGMENT).contains(&len)
+        || usize::from(total) > COMPRESSED_LIMIT
+        || usize::from(offset) + len > usize::from(total)
+    {
+        return Err(io::Error::other("Invalid horizon fragment"));
+    }
+    Ok(())
+}
+
 pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
-    let Some((&tag @ 0xfc..=0xff, rest)) = src.split_first() else {
+    if src.first() == Some(&0xfb) {
+        src = &src[1..];
+        let id = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
+        let reply = match src {
+            [0] => Reply::Unchanged,
+            [1] => Reply::Missing,
+            [2] => Reply::Busy,
+            [3, rest @ ..] => {
+                let mut data = rest;
+                let revision = u64::from_le_bytes(take(&mut data).map_err(io::Error::other)?);
+                let total = word(&mut data).map_err(io::Error::other)?;
+                let offset = word(&mut data).map_err(io::Error::other)?;
+                check_part(revision, total, offset, data.len())?;
+                Reply::Part {
+                    revision,
+                    total,
+                    offset,
+                    bytes: data.to_vec(),
+                }
+            }
+            _ => return Err(io::Error::other("Invalid horizon reply")),
+        };
+        return Ok(ServerMessage::Horizon(id, reply));
+    }
+    let Some((&tag @ 0xfd..=0xff, rest)) = src.split_first() else {
         return Ok(serde_json::from_slice(src)?);
     };
     src = rest;
@@ -342,22 +412,6 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
         i32::from_le_bytes(read(&mut src)?),
     ];
     let revision = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
-    if tag == 0xfc {
-        let key = TileKey {
-            tile_xz: bevy::math::IVec2::from_array(key),
-            step: word(&mut src).map_err(io::Error::other)?,
-        };
-        check_tile(key)?;
-        let samples = read_columns(src, &[255; 32])?;
-        return Ok(ServerMessage::HorizonTile(
-            Tile {
-                key,
-                revision,
-                samples,
-            }
-            .into(),
-        ));
-    }
     if tag == 0xff {
         return Ok(ServerMessage::Chunk(ChunkData {
             key,
@@ -436,124 +490,28 @@ mod tests {
         assert!(Samples::decompress(&z.finish().unwrap()).is_err());
     }
     #[test]
-    fn horizon_tile_frame() {
-        use bevy::math::IVec2;
-        let mut tile = Arc::new(Tile {
-            key: TileKey::at(IVec2::new(-1, 8192), 512),
-            revision: u64::MAX,
-            samples: Samples::default(),
-        });
-        assert_eq!(tile.key.tile_xz, IVec2::new(-1, 1));
-        assert!(write_message(&mut Vec::new(), &ServerMessage::HorizonTile(tile.clone())).is_err());
-        let snow = Sample {
-            height: (sc_core::WORLD_HEIGHT - 2) as u16,
-            block_value: 0xfedc_8123,
-            climate: pack_climate((13, 6)),
-            cover: Cover::Snow,
-        };
-        let samples = &mut Arc::get_mut(&mut tile).unwrap().samples;
-        for i in 0..256 {
-            samples.insert(i, snow.climate, &[(0, snow)]);
-        }
-        let mut frame = Vec::new();
-        write_message(&mut frame, &ServerMessage::HorizonTile(tile)).unwrap();
-        assert_eq!(frame.len(), 19 + 256 * 8);
-        assert_eq!(frame.len(), Tile::SINGLE_BYTES);
-        assert_eq!(
-            &frame[frame.len() - 8..],
-            &[0xd6, 9, 0xfe, 0x3f, 0x23, 0x81, 0xdc, 0xfe]
-        );
-        assert_eq!(frame[0], 0xfc);
-        for step in 0..=1024u16 {
-            frame[17..19].copy_from_slice(&step.to_le_bytes());
-            let result = read_message(&frame);
-            if [1, 2, 4, 8, 16, 32, 64, 128, 256, 512].contains(&step) {
-                let ServerMessage::HorizonTile(t) = result.unwrap() else {
-                    panic!()
-                };
-                assert_eq!(t.key.step, step);
-                assert_eq!(t.key.tile_xz, IVec2::new(-1, 1));
-                assert_eq!(t.revision, u64::MAX);
-                assert_eq!(t.samples.top(255), Some(snow));
-            } else {
-                assert!(result.is_err());
-            }
-        }
-        frame[17..19].copy_from_slice(&1u16.to_le_bytes());
-        assert!(read_message(&frame[..frame.len() - 1]).is_err());
-        assert!(read_message(&frame[..19 + 256 * 7]).is_err());
-        frame.push(0);
-        assert!(read_message(&frame).is_err());
-        frame.pop();
-        frame[21..23].copy_from_slice(&(sc_core::WORLD_HEIGHT as u16 - 1).to_le_bytes());
-        assert!(read_message(&frame).is_err());
-    }
-
-    #[test]
-    fn horizon_intervals_are_bounded_and_ordered() {
-        let mut samples = Samples::default();
-        let layers = [90, 60, 30, 0].map(|bottom| {
-            (
-                bottom,
-                Sample {
-                    height: bottom + 4,
-                    block_value: 3,
-                    cover: Cover::Snow,
-                    climate: 0xca,
+    fn horizon_reply_bounds() {
+        let mut bytes = Vec::new();
+        write_message(
+            &mut bytes,
+            &ServerMessage::Horizon(
+                1,
+                Reply::Part {
+                    revision: 9,
+                    total: 4096,
+                    offset: 0,
+                    bytes: vec![1; 4096],
                 },
-            )
-        });
-        for n in 0..=4 {
-            samples.insert(n, 0xca, &layers[4 - n..]);
+            ),
+        )
+        .unwrap();
+        assert!(read_message(&bytes).is_ok());
+        for i in 0..23 {
+            assert!(read_message(&bytes[..i]).is_err());
         }
-        samples.insert(5, 0xca, &layers[..1]);
-        for i in 6..256 {
-            samples.insert(i, 0, &[]);
-        }
-        let mut frame = Vec::new();
-        let tile = Arc::new(Tile {
-            key: TileKey::at(bevy::math::IVec2::ZERO, 1),
-            revision: 1,
-            samples,
-        });
-        write_message(&mut frame, &ServerMessage::HorizonTile(tile.clone())).unwrap();
-        assert_eq!(frame.len(), 19 + 2 + 8 + 16 + 24 + 32 + 10 + 250 * 2);
-        let ServerMessage::HorizonTile(copy) = read_message(&frame).unwrap() else {
-            panic!()
-        };
-        assert_eq!(tile.samples, copy.samples);
-        let pair = 19 + 2 + 8;
-        let mut changed = frame.clone();
-        changed[pair + 12] = 4;
-        let ServerMessage::HorizonTile(lower) = read_message(&changed).unwrap() else {
-            panic!()
-        };
-        assert_eq!(lower.samples.top(2), tile.samples.top(2));
-        assert_ne!(lower.samples, tile.samples);
-        for (offset, value) in [
-            (1, 5),
-            (1, 0x22),
-            (3, 64),
-            (4, 0),
-            (4, 61),
-            (4, 19),
-            (5, 4),
-            (8, 35),
-            (8, 0),
-            (10, 30),
-            (10, 29),
-            (10, 60),
-        ] {
-            let mut bad = frame.clone();
-            bad[pair + offset] = value;
-            assert!(read_message(&bad).is_err(), "{offset} {value}");
-        }
-        for flags in [8, 128] {
-            frame[20] = flags;
-            assert!(read_message(&frame).is_err());
-        }
+        bytes.push(1);
+        assert!(read_message(&bytes).is_err());
     }
-
     #[test]
     fn sparse_binary_roundtrip() {
         let mut c = Chunk::empty();

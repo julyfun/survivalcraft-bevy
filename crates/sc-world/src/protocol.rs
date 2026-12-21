@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 84;
+pub const VERSION: u32 = 85;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -227,7 +227,10 @@ pub enum ClientMessage {
     },
     ViewRadius {
         chunks: i32,
-        live_m: u16,
+    },
+    HorizonRequest {
+        requests: Vec<(u64, crate::horizon::TileKey, u64)>,
+        cancel: Vec<u64>,
     },
     ResyncChunk {
         key: [i32; 2],
@@ -589,7 +592,7 @@ pub enum ServerMessage {
     #[serde(skip)]
     Chunk(ChunkData),
     #[serde(skip)]
-    HorizonTile(std::sync::Arc<crate::horizon::Tile>),
+    Horizon(u64, crate::horizon::Reply),
     #[serde(skip)]
     ChunkDelta {
         key: [i32; 2],

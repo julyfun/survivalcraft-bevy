@@ -5,9 +5,9 @@ use crate::{
     Session,
     player::sound,
 };
+mod remote;
 use sc_sim::authority::Core;
 use sc_world::{
-    horizon::{LiveDistance, LiveSettings, Tile, TileKey},
     locomotion,
     moving_blocks::{self, Set},
     protocol::*,
@@ -20,7 +20,7 @@ use std::{
     fs,
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Mutex, mpsc},
     time::Duration,
 };
 #[cfg(test)]
@@ -67,7 +67,7 @@ pub struct Client {
     pub rtt: crate::network_timing::RoundTrip,
     pub prediction: sc_world::movement_prediction::Prediction,
     view_radius_limit: i32,
-    sent_view: Option<(i32, u16)>,
+    sent_view: Option<i32>,
     io: Option<ClientIo>,
     _host: Option<LocalHost>,
     remote: Option<RemoteConnection>,
@@ -85,7 +85,7 @@ pub struct Client {
     pub view_directed_flight: bool,
     pub seed_terrain_available: bool,
     pub visits: crate::visits::Visits,
-    pub horizon_tiles: HashMap<TileKey, Arc<Tile>>,
+    horizon: remote::Remote,
     pub dig_pressed: bool,
     pub can_mount: bool,
     pub riding: Option<sc_world::riding::RidingView>,
@@ -253,7 +253,7 @@ impl Client {
             view_directed_flight: false,
             seed_terrain_available: false,
             visits: Default::default(),
-            horizon_tiles: HashMap::new(),
+            horizon: Default::default(),
             dig_pressed: false,
             can_mount: false,
             riding: None,
@@ -779,7 +779,7 @@ impl Client {
         self.incoming.clear();
         self.extensions.clear();
         self.deferred_terrain.clear();
-        self.horizon_tiles.clear();
+        self.horizon.reset();
         self.pending.clear();
         self.tracked.clear();
         self.move_sounds.clear();
@@ -817,11 +817,7 @@ impl Client {
 
     pub fn stream_radius(&self) -> i32 {
         self.sent_view
-            .map_or(VIEW_RADIUS.min(self.view_radius_limit), |v| v.0)
-    }
-
-    pub fn live_settings(&self, world: LiveSettings) -> LiveSettings {
-        world.limited_to(self.sent_view.map_or(0, |(_, live_m)| live_m))
+            .unwrap_or(VIEW_RADIUS.min(self.view_radius_limit))
     }
 
     fn received_chunk(&mut self, world: &Terrain, k: IVec2, revision: u64, observe: bool) {
@@ -832,40 +828,13 @@ impl Client {
         }
     }
 
-    fn receive_horizon(&mut self, world: LiveSettings, tile: Arc<Tile>) {
-        let live = self.live_settings(world);
-        if self
-            .terrain_center()
-            .is_some_and(|c| live.contains(c, tile.key))
-            && self
-                .horizon_tiles
-                .get(&tile.key)
-                .is_none_or(|old| old.revision < tile.revision)
-        {
-            self.horizon_tiles.insert(tile.key, tile);
-        }
-    }
-
-    fn retain_horizon(&mut self, world: LiveSettings) {
-        let live = self.live_settings(world);
-        let center = self.terrain_center();
-        self.horizon_tiles
-            .retain(|&key, _| center.is_some_and(|c| live.contains(c, key)));
-    }
-
-    fn request_view_radius(
-        &mut self,
-        options: &crate::options::Options,
-        world: LiveSettings,
-    ) -> Result<(), String> {
+    fn request_view_radius(&mut self, options: &crate::options::Options) -> Result<(), String> {
         let chunks = (options.view_distance.mesh_radius() + 1).min(self.view_radius_limit);
-        let live_m = (options.horizon.distance as u16).min(LiveDistance::M4096 as u16);
-        if self.sent_view != Some((chunks, live_m))
+        if self.sent_view != Some(chunks)
             && let Some(io) = &mut self.io
         {
-            io.send(&ClientMessage::ViewRadius { chunks, live_m })?;
-            self.sent_view = Some((chunks, live_m));
-            self.retain_horizon(world);
+            io.send(&ClientMessage::ViewRadius { chunks })?;
+            self.sent_view = Some(chunks);
         }
         Ok(())
     }
@@ -1400,12 +1369,14 @@ pub fn receive(
                 }
             }
             ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
-            ServerMessage::HorizonTile(tile) => {
-                client.receive_horizon(game.rules.live_terrain, tile);
+            ServerMessage::Horizon(id, reply) => {
+                client
+                    .horizon
+                    .receive(id, reply, &mut client.visits, Instant::now());
             }
             ServerMessage::WorldReset { tick } => {
                 client.visits.reset();
-                client.horizon_tiles.clear();
+                client.horizon.reset();
                 client.extensions.clear();
                 client.clear_pause_statistics();
                 client.moving.clear();
@@ -1504,9 +1475,6 @@ pub fn receive(
                 if let Err(reason) = sc_world::extensions::require_installed(&rules.extensions) {
                     client.connection_lost(&mut game, &locale, reason.into());
                     return;
-                }
-                if game.rules.live_terrain != rules.live_terrain {
-                    client.horizon_tiles.clear();
                 }
                 game.rules = rules;
                 game.lightning = lightning;
@@ -1624,11 +1592,7 @@ pub fn receive(
                 }
                 game.elapsed = elapsed;
                 game.game_time = game_time;
-                let previous = client.terrain_center();
                 client.avatar = Some(AvatarTarget::from(&you));
-                if client.terrain_center() != previous {
-                    client.retain_horizon(game.rules.live_terrain);
-                }
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
                 }
@@ -1953,7 +1917,7 @@ pub fn send_input(
     if !client.connected {
         return;
     }
-    if let Err(error) = client.request_view_radius(&options, game.rules.live_terrain) {
+    if let Err(error) = client.request_view_radius(&options) {
         client.send_error = Some(error);
         return;
     }
@@ -2550,64 +2514,6 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
 
 #[cfg(test)]
 #[test]
-fn live_subscription_tracks_sent_distance_and_rejects_late_tiles() {
-    use crate::options::{HorizonDistance, Options};
-    let (tx, rx) = mpsc::sync_channel(1);
-    let mut client = Client::dormant();
-    client.io = Some(ClientIo::Local {
-        tx,
-        rx: Mutex::new(mpsc::channel().1),
-        echo: default(),
-        overflow: default(),
-        terrain_inflight: default(),
-    });
-    client.avatar = Some(AvatarTarget::from(&Welcome::menu().you));
-    let center = client.terrain_center().unwrap();
-    let world = LiveSettings {
-        distance: LiveDistance::M4096,
-        ..default()
-    };
-    let mut options = Options::default();
-    let tile = |key| {
-        Arc::new(Tile {
-            key,
-            revision: 1,
-            samples: default(),
-        })
-    };
-    let inner = tile(world.tiles(center).next().unwrap());
-    let outer = tile(world.tiles(center).last().unwrap());
-    client.request_view_radius(&options, world).unwrap();
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientMessage::ViewRadius {
-            chunks: VIEW_RADIUS,
-            live_m: 4096
-        })
-    ));
-    client.receive_horizon(world, inner.clone());
-    client.receive_horizon(world, outer.clone());
-    assert_eq!(client.horizon_tiles.len(), 2);
-    assert!(client.visits.current.is_empty() && client.visits.visible.is_empty());
-    options.horizon.multi_layer = false;
-    options.horizon.seed_fill = false;
-    client.request_view_radius(&options, world).unwrap();
-    assert!(rx.try_recv().is_err());
-    options.horizon.distance = HorizonDistance::M512;
-    client.request_view_radius(&options, world).unwrap();
-    client.receive_horizon(world, outer);
-    assert_eq!(client.horizon_tiles.len(), 1);
-    options.horizon.distance = HorizonDistance::Off;
-    assert!(client.request_view_radius(&options, world).is_err());
-    assert_eq!(client.live_settings(world).distance, LiveDistance::M512);
-    rx.try_recv().unwrap();
-    client.request_view_radius(&options, world).unwrap();
-    client.receive_horizon(world, inner);
-    assert!(client.horizon_tiles.is_empty());
-}
-
-#[cfg(test)]
-#[test]
 fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_reset() {
     let chunk = |x| {
         ServerMessage::Chunk(ChunkData {
@@ -2620,11 +2526,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     let immediate = partition_tcp_messages(
         vec![
             chunk(3),
-            ServerMessage::HorizonTile(Arc::new(Tile {
-                key: TileKey::at(IVec2::ZERO, 4),
-                revision: 7,
-                samples: Default::default(),
-            })),
+            ServerMessage::Horizon(7, sc_world::horizon::Reply::Missing),
             ServerMessage::Pong { nonce: 7 },
             ServerMessage::WorldReset { tick: 10 },
             chunk(4),

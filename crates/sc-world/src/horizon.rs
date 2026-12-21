@@ -6,7 +6,7 @@ use bevy::math::IVec2;
 use sc_core::noise::Geography;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct TileKey {
     pub tile_xz: IVec2,
     pub step: u16,
@@ -31,6 +31,22 @@ impl TileKey {
                 .all(|v| v.checked_mul(16 * i32::from(self.step)).is_some())
     }
 
+    // The snapshot center is a chunk coordinate. Both edges must fit the square.
+    pub fn allowed(self, center: IVec2, meters: u16) -> bool {
+        let radius = i64::from(meters) / 16;
+        let width = i64::from(self.step);
+        self.valid()
+            && self
+                .tile_xz
+                .to_array()
+                .into_iter()
+                .zip(center.to_array())
+                .all(|(x, c)| {
+                    let start = i64::from(x) * width - i64::from(c);
+                    start >= -radius && start + width <= radius
+                })
+    }
+
     pub fn parent(self) -> Self {
         Self::at(self.origin(), self.step * 2)
     }
@@ -47,10 +63,6 @@ pub struct Tile {
     pub key: TileKey,
     pub revision: u64,
     pub samples: Samples,
-}
-
-impl Tile {
-    pub const SINGLE_BYTES: usize = 19 + 256 * 8;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -405,36 +417,36 @@ pub enum HorizonQuality {
 
 impl HorizonQuality {
     pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
-
-    /// Subscription half-width and finest sampling interval in meters.
-    pub fn live_grid(self) -> (i32, i32) {
-        match self {
-            Self::Low => (12, 8),
-            Self::Medium => (20, 4),
-            Self::High => (40, 2),
-            Self::Ultra => (80, 1),
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiveDistance {
+    #[default]
+    Off = 0,
     M512 = 512,
     M1024 = 1024,
     M2048 = 2048,
     M4096 = 4096,
 }
-
 impl LiveDistance {
-    pub const ALL: [Self; 4] = [Self::M512, Self::M1024, Self::M2048, Self::M4096];
+    pub const ALL: [Self; 5] = [Self::Off, Self::M512, Self::M1024, Self::M2048, Self::M4096];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LiveSettings {
-    pub enabled: bool,
-    pub distance: LiveDistance,
-    pub quality: HorizonQuality,
+pub const IN_FLIGHT: usize = 16;
+pub const FRAGMENT: usize = 4096;
+pub const COMPRESSED_LIMIT: usize = 9 * 1024;
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Unchanged,
+    Missing,
+    Busy,
+    Part {
+        revision: u64,
+        total: u16,
+        offset: u16,
+        bytes: Vec<u8>,
+    },
 }
 
 pub const MOBILE_OR_WEB: bool = cfg!(any(
@@ -442,79 +454,6 @@ pub const MOBILE_OR_WEB: bool = cfg!(any(
     target_os = "ios",
     target_arch = "wasm32"
 ));
-
-impl Default for LiveSettings {
-    fn default() -> Self {
-        let (distance, quality) = if MOBILE_OR_WEB {
-            (LiveDistance::M1024, HorizonQuality::Low)
-        } else {
-            (LiveDistance::M2048, HorizonQuality::Medium)
-        };
-        Self {
-            enabled: true,
-            distance,
-            quality,
-        }
-    }
-}
-
-impl LiveSettings {
-    pub fn limited_to(mut self, live_m: u16) -> Self {
-        let limit = live_m.min(self.distance as u16);
-        if let Some(distance) = LiveDistance::ALL.into_iter().rfind(|&d| d as u16 <= limit) {
-            self.distance = distance;
-        } else {
-            self.enabled = false;
-        }
-        self
-    }
-
-    pub fn steps(self) -> impl Iterator<Item = u16> {
-        let (half, first) = self.quality.live_grid();
-        std::iter::successors(self.enabled.then_some(first as u16), move |&step| {
-            ((half - 1) * i32::from(step) < self.distance as i32).then_some(step * 2)
-        })
-    }
-
-    // Include the snapped ring for every eye position in this player chunk.
-    fn bounds(self, center: IVec2, step: u16) -> (IVec2, IVec2) {
-        let margin = IVec2::splat((self.quality.live_grid().0 + 1) * i32::from(step));
-        let start = center * 16;
-        (
-            TileKey::at(start - margin, step).tile_xz,
-            TileKey::at(start + IVec2::splat(15) + margin, step).tile_xz,
-        )
-    }
-
-    /// Finest subscribed layer covering the inclusive range of column origins.
-    pub fn covering_step(self, center: IVec2, min: IVec2, max: IVec2) -> Option<u16> {
-        self.steps().find(|&step| {
-            let (lo, hi) = self.bounds(center, step);
-            TileKey::at(min, step).tile_xz.cmpge(lo).all()
-                && TileKey::at(max, step).tile_xz.cmple(hi).all()
-        })
-    }
-
-    pub fn contains(self, center: IVec2, key: TileKey) -> bool {
-        if !self.steps().any(|s| s == key.step) {
-            return false;
-        }
-        let (lo, hi) = self.bounds(center, key.step);
-        key.tile_xz.cmpge(lo).all() && key.tile_xz.cmple(hi).all()
-    }
-
-    pub fn tiles(self, center: IVec2) -> impl Iterator<Item = TileKey> {
-        self.steps().flat_map(move |step| {
-            let (lo, hi) = self.bounds(center, step);
-            (lo.y..=hi.y).flat_map(move |z| {
-                (lo.x..=hi.x).map(move |x| TileKey {
-                    tile_xz: IVec2::new(x, z),
-                    step,
-                })
-            })
-        })
-    }
-}
 
 pub fn sample(geo: &Geography, flat: bool, p: IVec2) -> Sample {
     sample_with_footprint(geo, flat, p, None)
@@ -687,18 +626,20 @@ mod tests {
     }
 
     #[test]
-    fn live_distance_rounds_down_within_world_limits() {
-        let mut world = LiveSettings {
-            enabled: true,
-            quality: HorizonQuality::Ultra,
-            distance: LiveDistance::M2048,
-        };
-        assert!(!world.limited_to(511).enabled);
-        assert_eq!(world.limited_to(512).distance, LiveDistance::M512);
-        assert_eq!(world.limited_to(2047).distance, LiveDistance::M1024);
-        assert_eq!(world.limited_to(u16::MAX), world);
-        world.enabled = false;
-        assert!(!world.limited_to(1024).enabled);
+    fn full_footprint_is_required() {
+        let k = TileKey::at(IVec2::splat(-1), 32);
+        assert!(k.allowed(IVec2::ZERO, 512));
+        assert!(!k.allowed(IVec2::X, 512));
+        assert!(!k.allowed(IVec2::ZERO, 0));
+        for step in [0, 3, 512, 65535] {
+            assert!(
+                !TileKey {
+                    step,
+                    tile_xz: IVec2::splat(i32::MAX)
+                }
+                .allowed(IVec2::ZERO, 4096)
+            );
+        }
     }
 
     #[test]

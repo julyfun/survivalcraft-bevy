@@ -97,20 +97,23 @@ impl Wire {
     pub fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
         let mut frame = vec![0; 4];
         serde_json::to_writer(&mut frame, value)?;
-        self.queue_frame(frame)
+        self.queue_frame(frame, true)
     }
     pub fn send_server(&mut self, m: &sc_world::protocol::ServerMessage) -> io::Result<usize> {
         let mut frame = vec![0; 4];
         sc_world::terrain_wire::write_message(&mut frame, m)?;
-        self.queue_frame(frame)
+        self.queue_frame(
+            frame,
+            !matches!(m, sc_world::protocol::ServerMessage::Horizon(..)),
+        )
     }
-    fn queue_frame(&mut self, mut frame: Vec<u8>) -> io::Result<usize> {
+    fn queue_frame(&mut self, mut frame: Vec<u8>, compress: bool) -> io::Result<usize> {
         let body_len = frame.len() - 4;
         if body_len > MAX_FRAME {
             return Err(io::Error::other("Network send budget exceeded"));
         }
         frame[..4].copy_from_slice(&(body_len as u32).to_le_bytes());
-        if self.compress_output && body_len >= MIN_COMPRESS_SIZE {
+        if compress && self.compress_output && body_len >= MIN_COMPRESS_SIZE {
             let mut prefix = vec![0; 4];
             prefix.extend((body_len as u32).to_le_bytes());
             let mut encoder = ZlibEncoder::new(prefix, Compression::fast());
@@ -312,7 +315,7 @@ mod tests {
     #[test]
     fn binary_terrain_and_json_share_compressed_stream() {
         use sc_world::{
-            horizon::{Cover, Sample, Samples, Tile, TileKey},
+            horizon::Reply,
             protocol::{ChunkData, ServerMessage::*},
             terrain::Chunk as TerrainChunk,
             terrain_wire::*,
@@ -324,23 +327,6 @@ mod tests {
         let mut chunk = TerrainChunk::empty();
         chunk.set_value(2, 8000, 3, 7 | (42 << 14));
         let key = [-2, 7];
-        let snow = Sample {
-            height: 72,
-            block_value: 8,
-            climate: 0x9c,
-            cover: Cover::Snow,
-        };
-        let mut samples = Samples::default();
-        samples.insert(
-            3,
-            snow.climate,
-            &[(70, snow), (0, Sample { height: 23, ..snow })],
-        );
-        for i in 0..256 {
-            if i != 3 {
-                samples.insert(i, 0, &[]);
-            }
-        }
         for m in [
             Chunk(ChunkData {
                 key,
@@ -354,16 +340,20 @@ mod tests {
                 revision: 10,
                 edits: vec![(1, 2)],
             },
-            HorizonTile(
-                Tile {
-                    key: TileKey::at(bevy::math::IVec2::ZERO, 8),
+            Horizon(
+                42,
+                Reply::Part {
                     revision: 11,
-                    samples: samples.clone(),
-                }
-                .into(),
+                    total: 4096,
+                    offset: 0,
+                    bytes: vec![0; 4096],
+                },
             ),
         ] {
-            tx.send_server(&m).unwrap();
+            let n = tx.send_server(&m).unwrap();
+            if matches!(m, Horizon(..)) {
+                assert_eq!(n, 4096 + 26);
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut messages = Vec::new();
@@ -376,7 +366,7 @@ mod tests {
             Chunk(c),
             Saved { tick: 13 },
             ChunkDelta { edits, .. },
-            HorizonTile(tile),
+            Horizon(42, Reply::Part { bytes, .. }),
         ] = messages.as_slice()
         else {
             panic!()
@@ -386,7 +376,7 @@ mod tests {
             7 | (42 << 14)
         );
         assert_eq!(edits, &[(1, 2)]);
-        assert_eq!(tile.samples, samples);
+        assert_eq!(bytes.len(), 4096);
     }
 
     #[test]

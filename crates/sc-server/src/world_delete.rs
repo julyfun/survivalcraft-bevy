@@ -139,8 +139,10 @@ fn barrier(save: &Path, stage: &Path) -> Result<(), String> {
     }
     sc_core::save::write_bytes_atomic(&save.join(MARKER), token.as_bytes())
 }
-fn sidecars(save: &Path) -> [PathBuf; 4] {
+fn sidecars(save: &Path) -> [PathBuf; 6] {
     [
+        save.with_extension("horizon.sqlite"),
+        save.with_extension("horizon.sqlite-journal"),
         save.with_extension("world-edit.json"),
         save.with_extension("adventure-restart.json"),
         save.with_extension("adventure-restart-source"),
