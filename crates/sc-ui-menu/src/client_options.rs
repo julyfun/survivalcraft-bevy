@@ -155,6 +155,9 @@ struct Section(Category);
 struct ServerRow;
 
 #[derive(Component)]
+struct HorizonDebugRows;
+
+#[derive(Component)]
 struct SettingsScroll;
 
 #[derive(Component)]
@@ -217,6 +220,9 @@ pub enum Toggle {
 #[derive(Component, Clone, Copy)]
 enum Setting {
     Distance,
+    HorizonHalf,
+    HorizonBaseStep,
+    HorizonMaxStep,
     DarkAreaBrightness,
     MoveSensitivity,
     LookSensitivity,
@@ -227,6 +233,9 @@ impl Setting {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1.),
+            Self::HorizonHalf => (12., 256., 2.),
+            Self::HorizonBaseStep => (0., (HorizonOptions::BASE_STEPS.len() - 1) as f32, 1.),
+            Self::HorizonMaxStep => (0., (HorizonOptions::MAX_STEPS.len() - 1) as f32, 1.),
             Self::DarkAreaBrightness => (0., 10., 1.),
             Self::MoveSensitivity | Self::LookSensitivity => (0., 1., 0.05),
             Self::UiScale => (50., 100., 5.),
@@ -236,6 +245,16 @@ impl Setting {
     fn value(self, options: &Options, ui_scale_percent: f32) -> f32 {
         match self {
             Self::Distance => options.view_distance.index() as f32,
+            Self::HorizonHalf => f32::from(options.horizon.sanitized_half()),
+            Self::HorizonBaseStep => HorizonOptions::BASE_STEPS
+                .iter()
+                .position(|&s| s == options.horizon.sanitized_base_step())
+                .unwrap_or(0) as f32,
+            Self::HorizonMaxStep => HorizonOptions::MAX_STEPS
+                .iter()
+                .position(|&s| s == options.horizon.sanitized_max_step())
+                .unwrap_or(HorizonOptions::MAX_STEPS.len() - 1)
+                as f32,
             Self::DarkAreaBrightness => (options.dark_area_brightness() * 10.).round(),
             Self::MoveSensitivity => options.move_sensitivity,
             Self::LookSensitivity => options.look_sensitivity,
@@ -254,6 +273,9 @@ impl Label {
     fn name(&self) -> &'static str {
         match self {
             Self::Slider(Setting::Distance) => "ui-setting-view-distance",
+            Self::Slider(Setting::HorizonHalf) => "ui-setting-horizon-half",
+            Self::Slider(Setting::HorizonBaseStep) => "ui-setting-horizon-base-step",
+            Self::Slider(Setting::HorizonMaxStep) => "ui-setting-horizon-max-step",
             Self::Slider(Setting::DarkAreaBrightness) => "ui-setting-dark-area-brightness",
             Self::Slider(Setting::MoveSensitivity) => "ui-setting-move-sensitivity",
             Self::Slider(Setting::LookSensitivity) => "ui-setting-look-sensitivity",
@@ -418,6 +440,28 @@ fn setup(
                                     ))
                                     .with_children(|p| setting_button(p, Toggle::ServerHorizon));
                                     setting_button(p, Toggle::SeedFill);
+                                    p.spawn((
+                                        HorizonDebugRows,
+                                        Node {
+                                            width: Val::Percent(100.),
+                                            flex_direction: FlexDirection::Column,
+                                            row_gap: Val::Px(14.),
+                                            ..default()
+                                        },
+                                    ))
+                                    .with_children(|p| {
+                                        for setting in [
+                                            Setting::HorizonHalf,
+                                            Setting::HorizonBaseStep,
+                                            Setting::HorizonMaxStep,
+                                        ] {
+                                            slider(
+                                                p,
+                                                setting,
+                                                setting.value(&options, layout.scale * 100.),
+                                            );
+                                        }
+                                    });
                                     slider(
                                         p,
                                         Setting::DarkAreaBrightness,
@@ -467,6 +511,15 @@ fn active(game: &Session) -> bool {
     !game.playing && game.page == Page::Settings && !frontend::transitioning(game)
 }
 
+fn save_horizon_options(options: &Options, failures: &mut SaveFailures) {
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    failures.record(
+        SaveTarget::Horizon,
+        serde_json::to_string(&options.horizon).is_ok_and(|json| save_horizon(&json)),
+    );
+    failures.record(SaveTarget::Options, options.save().is_ok());
+}
+
 fn toggle(
     option: Toggle,
     options: &mut Options,
@@ -481,11 +534,8 @@ fn toggle(
                 Toggle::ServerHorizon => options.horizon.use_server ^= true,
                 _ => options.horizon.seed_fill ^= true,
             }
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            failures.record(
-                SaveTarget::Horizon,
-                serde_json::to_string(&options.horizon).is_ok_and(|json| save_horizon(&json)),
-            );
+            save_horizon_options(options, failures);
+            return;
         }
         Toggle::Performance => {
             options.performance = !options.performance;
@@ -573,7 +623,7 @@ fn activate(
                     }
                     HorizonField::Quality => {
                         for quality in HorizonQuality::ALL {
-                            selected.quality = quality;
+                            selected.apply_quality(quality);
                             row(locale.text(option_rows::quality_key(quality)), selected);
                         }
                     }
@@ -715,6 +765,20 @@ fn slide(
         Setting::MoveSensitivity | Setting::LookSensitivity => {
             save_sensitivity(setting, &mut options, &mut failures, event.value);
         }
+        Setting::HorizonHalf => {
+            options.horizon.half = (event.value.round() as u16).clamp(12, 256);
+            save_horizon_options(&options, &mut failures);
+        }
+        Setting::HorizonBaseStep => {
+            let idx = (event.value.round() as usize).min(HorizonOptions::BASE_STEPS.len() - 1);
+            options.horizon.base_step = HorizonOptions::BASE_STEPS[idx];
+            save_horizon_options(&options, &mut failures);
+        }
+        Setting::HorizonMaxStep => {
+            let idx = (event.value.round() as usize).min(HorizonOptions::MAX_STEPS.len() - 1);
+            options.horizon.max_step = HorizonOptions::MAX_STEPS[idx];
+            save_horizon_options(&options, &mut failures);
+        }
         Setting::UiScale => {}
     }
 }
@@ -773,6 +837,8 @@ fn draw_save_failure(
     );
 }
 
+type HorizonRowFilter = (Or<(With<ServerRow>, With<HorizonDebugRows>)>, Without<Section>);
+
 #[expect(
     clippy::too_many_arguments,
     reason = "settings screen components and current client preferences"
@@ -789,7 +855,7 @@ fn draw(
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section)>,
-    mut server_row: Single<&mut Node, (With<ServerRow>, Without<Section>)>,
+    mut server_rows: Query<&mut Node, HorizonRowFilter>,
     mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
@@ -829,14 +895,15 @@ fn draw(
     if !visible {
         return;
     }
-    server_row
-        .reborrow()
-        .map_unchanged(|n| &mut n.display)
-        .set_if_neq(if options.horizon.distance == HorizonDistance::Off {
-            Display::None
-        } else {
-            Display::Flex
-        });
+    let horizon_display = if options.horizon.distance == HorizonDistance::Off {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    for node in &mut server_rows {
+        node.map_unchanged(|n| &mut n.display)
+            .set_if_neq(horizon_display);
+    }
     for (node, section) in &mut sections {
         node.map_unchanged(|node| &mut node.display)
             .set_if_neq(if section.0 == *category {
@@ -867,6 +934,18 @@ fn draw(
                 } else {
                     "ui-setting-distance-value"
                 }
+            }
+            Label::Slider(Setting::HorizonHalf) => {
+                args.set("value", i32::from(options.horizon.sanitized_half()));
+                "ui-setting-number"
+            }
+            Label::Slider(Setting::HorizonBaseStep) => {
+                args.set("meters", i32::from(options.horizon.sanitized_base_step()));
+                "ui-setting-distance-value"
+            }
+            Label::Slider(Setting::HorizonMaxStep) => {
+                args.set("meters", i32::from(options.horizon.sanitized_max_step()));
+                "ui-setting-distance-value"
             }
             Label::Slider(Setting::DarkAreaBrightness) => {
                 args.set(

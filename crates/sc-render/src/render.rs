@@ -1314,14 +1314,14 @@ fn fixed_material(
     }
 }
 
-fn face_material(
+fn face_material<T>(
     tiles: &[u8; 1024],
     value: u32,
     face: usize,
     plant: bool,
     fluid: Option<i32>,
-    tint: impl FnOnce(u16, bool) -> [f32; 4],
-) -> (u32, [f32; 4]) {
+    tint: impl FnOnce(u16, bool) -> T,
+) -> (u32, T) {
     let slot = match value & 1023 {
         232 if plant => 104,
         233 if plant => 105,

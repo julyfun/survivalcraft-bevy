@@ -38,7 +38,18 @@ enum Source {
     Visited,
 }
 type Inputs<'a> = [&'a Tiles; 3];
-type Revisions = HashMap<(Source, TileKey), Option<u64>>;
+type Revisions = HashMap<(Source, TileKey), u64>;
+
+impl Source {
+    fn step(self, grid: Grid) -> Option<i32> {
+        match self {
+            Self::Resident => (grid.step <= 16).then_some(1),
+            Self::Live => grid.live.then_some(grid.step),
+            Self::Visited => Some(grid.step),
+        }
+    }
+}
+const SOURCES: [Source; 3] = [Source::Resident, Source::Live, Source::Visited];
 
 #[derive(Clone, Copy)]
 struct Sources {
@@ -56,11 +67,13 @@ impl Sources {
         if target == 0 {
             return Vec::new();
         }
-        let (half, mut step, dense_rings) = match self.options.quality {
-            HorizonQuality::Low => (12, 8, 0),
-            HorizonQuality::Medium => (22, 4, 0),
-            HorizonQuality::High => (22, 4, 2),
-            HorizonQuality::Ultra => (40, 2, 5),
+        let half = i32::from(self.options.sanitized_half());
+        let mut step = i32::from(self.options.sanitized_base_step());
+        let max_step = i32::from(self.options.sanitized_max_step());
+        let dense_rings = match self.options.quality {
+            HorizonQuality::Low | HorizonQuality::Medium => 0,
+            HorizonQuality::High => 2,
+            HorizonQuality::Ultra => 5,
         };
         while half * step < near {
             step *= 2;
@@ -69,13 +82,11 @@ impl Sources {
         let mut plan = Vec::new();
         loop {
             let center = (eye / (2 * step) as f32).round().as_ivec2() * (2 * step);
-            let factor = if plan.len() < dense_rings {
-                2
-            } else if self.options.quality == HorizonQuality::Ultra {
-                (step / 256).max(1)
-            } else {
-                1
-            };
+            let base_factor = if plan.len() < dense_rings { 2 } else { 1 };
+            let desired = (step / base_factor).min(max_step).max(1);
+            // Bound each ring's cell grid with a power-of-two factor so ilog2 indexing stays exact.
+            let max_factor = 1 << (512 / half).max(1).ilog2();
+            let factor = (step / desired).clamp(1, max_factor);
             let grid = Grid {
                 center,
                 step: step / factor,
@@ -122,6 +133,24 @@ struct SeedPlane {
     origin: IVec2,
     side: i32,
     cells: Arc<[Option<Sample>]>,
+}
+
+impl SeedPlane {
+    // Split cold sampling by row. Shifted windows fill only their missing edges lazily.
+    fn fill(&mut self, pool: &AsyncComputeTaskPool, ring: Ring, surface: &Surface) {
+        use bevy::tasks::ParallelSliceMut;
+        let side = self.side as usize;
+        let mut cells = vec![None; side * side];
+        cells.par_chunk_map_mut(pool, side, |z, row| {
+            for (x, slot) in row.iter_mut().enumerate() {
+                let p = (self.origin + IVec2::new(x as i32, z as i32)) * ring.grid.step;
+                if !ring.carved(p) && surface.known(ring.grid, p).is_none() {
+                    *slot = Some(surface.predict(ring.grid, p));
+                }
+            }
+        });
+        self.cells = cells.into();
+    }
 }
 
 #[derive(Clone, Default)]
@@ -207,6 +236,9 @@ enum Column<'a> {
     Live(&'a Samples, usize),
 }
 
+fn column_top(s: Sample) -> f32 {
+    f32::from(s.height) + if s.cover == Cover::Snow { 1.125 } else { 1. }
+}
 impl Column<'_> {
     // Highest first, with exclusive top edges including any thin snow.
     fn layers(self) -> impl Iterator<Item = (f32, f32, Sample)> {
@@ -217,10 +249,7 @@ impl Column<'_> {
         single
             .into_iter()
             .chain(live.into_iter().flatten())
-            .map(|(low, s)| {
-                let high = f32::from(s.height) + if s.cover == Cover::Snow { 1.125 } else { 1. };
-                (f32::from(low), high, s)
-            })
+            .map(|(low, s)| (f32::from(low), column_top(s), s))
     }
 }
 
@@ -236,38 +265,39 @@ struct Face {
 }
 
 impl<'a> Surface<'a> {
-    fn at(
-        &self,
-        grid: Grid,
-        p: IVec2,
-        revisions: &mut Revisions,
-        seeds: &mut Seeds,
-    ) -> Option<Column<'a>> {
-        // A single resident chunk cannot stand in for a larger footprint.
-        for (source, step) in [
-            (Source::Resident, (grid.step <= 16).then_some(1)),
-            (Source::Live, grid.live.then_some(grid.step)),
-            (Source::Visited, Some(grid.step)),
-        ] {
-            let Some(step) = step else { continue };
+    fn predict(&self, grid: Grid, p: IVec2) -> Sample {
+        sample_with_footprint(
+            self.geo,
+            self.flat,
+            p,
+            self.settings.detailed().then_some(grid.step),
+        )
+    }
+
+    fn known(&self, grid: Grid, p: IVec2) -> Option<Column<'a>> {
+        for source in SOURCES {
+            let map = self.tiles[source as usize];
+            if map.is_empty() {
+                continue;
+            }
+            let Some(step) = source.step(grid) else {
+                continue;
+            };
             let key = TileKey::at(p, step as u16);
-            let tile = self.tiles[source as usize].get(&key);
-            revisions.insert((source, key), tile.map(|t| t.revision));
+            let Some(tile) = map.get(&key) else { continue };
             let local = (p - key.origin()) / step;
             let i = (local.x + 16 * local.y) as usize;
-            if let Some(tile) = tile.filter(|t| t.samples.known(i)) {
+            if tile.samples.known(i) {
                 return Some(Column::Live(&tile.samples, i));
             }
         }
-        grid.seed.then(|| {
-            Column::Single(seeds.get(grid.step, p, || {
-                sample_with_footprint(
-                    self.geo,
-                    self.flat,
-                    p,
-                    self.settings.detailed().then_some(grid.step),
-                )
-            }))
+        None
+    }
+
+    fn at(&self, grid: Grid, p: IVec2, seeds: &mut Seeds) -> Option<Column<'a>> {
+        self.known(grid, p).or_else(|| {
+            grid.seed
+                .then(|| Column::Single(seeds.get(grid.step, p, || self.predict(grid, p))))
         })
     }
 
@@ -281,14 +311,16 @@ impl<'a> Surface<'a> {
         let cell = IVec3::new(p.x, sample.height as i32, p.y);
         let climate = sc_world::terrain::unpack_climate(sample.climate);
         let (t, h) = sc_world::terrain::seasonal_climate(climate, self.palette.season);
-        let (slot, [r, g, b, _]) = super::fixed_material(value, cell, || Some((t, h)))
+        let (slot, tint) = super::fixed_material(value, cell, || Some((t, h)))
+            .map(|(slot, [r, g, b, _])| (slot, Color::linear_rgb(r, g, b).to_srgba().to_vec3()))
             .unwrap_or_else(|| {
                 let fluid = sc_world::fluids::max_level(id).map(|_| 0);
                 super::face_material(&self.palette.slots, value, dir, false, fluid, |id, top| {
-                    sc_world::terrain::tint_color(id, t, h, cell.y, top)
+                    Vec3::from_array(
+                        sc_world::terrain::tint_srgb(id, t, h, cell.y, top).map(f32::from),
+                    ) / 255.
                 })
             });
-        let tint = Color::linear_rgb(r, g, b).to_srgba().to_vec3();
         Face {
             low,
             high,
@@ -324,6 +356,16 @@ impl<'a> Surface<'a> {
     ) {
         // A missing tile is unknown. A received column with no layers is air.
         let (Some(a), Some(b)) = (a, b) else { return };
+        // Two solid columns have at most one exposed wall.
+        if !boundary && let (Column::Single(x), Column::Single(y)) = (a.1, b.1) {
+            let (h, k) = (column_top(x), column_top(y));
+            if h > k {
+                faces.push(self.face(a.0, x, dir, k, h));
+            } else if k > h {
+                faces.push(self.face(b.0, y, dir + 2, h, k));
+            }
+            return;
+        }
         for ((p, column), neighbor, dir) in [(a, b.1, dir), (b, a.1, dir + 2)] {
             for (low, mut high, s) in column.layers() {
                 for (bottom, top, _) in neighbor.layers() {
@@ -494,12 +536,7 @@ impl Ring {
                         tile_xz: IVec2::new(x, z),
                         step,
                     };
-                    if !key.allowed(center, limit) {
-                        continue;
-                    }
-                    let p = key.origin();
-                    // The finer ring includes the last row sampled by the seam.
-                    if !(ring.carved(p) && ring.carved(p + IVec2::splat(i32::from(step) * 15))) {
+                    if key.allowed(center, limit) && ring.uses(Source::Live, key) {
                         keys.push(key);
                     }
                 }
@@ -528,11 +565,53 @@ impl Ring {
         local.cmpge(IVec2::splat(-radius)).all() && local.cmplt(IVec2::splat(radius)).all()
     }
 
+    // The coarse ring reads only the perimeter of the finer grid inside its hole.
+    fn uses(self, source: Source, key: TileKey) -> bool {
+        let step = i32::from(key.step);
+        let lo = key.origin();
+        let hi = lo + IVec2::splat(16 * step - 1);
+        let overlaps = |center: IVec2, radius: i32| {
+            lo.cmplt(center + radius).all() && hi.cmpge(center - radius).all()
+        };
+        let radius = self.half * self.grid.step;
+        if source.step(self.grid) == Some(step)
+            && overlaps(self.grid.center, radius)
+            && !(self.carved(lo) && self.carved(hi))
+        {
+            return true;
+        }
+        self.finer.is_some_and(|fine| {
+            let inner = radius / 2 - fine.step;
+            source.step(fine) == Some(step)
+                && overlaps(fine.center, radius / 2)
+                && !(lo.cmpge(fine.center - inner).all() && hi.cmplt(fine.center + inner).all())
+        })
+    }
+
+    fn dependencies(self, tiles: Inputs<'_>) -> impl Iterator<Item = ((Source, TileKey), u64)> {
+        SOURCES
+            .into_iter()
+            .zip(tiles)
+            .flat_map(move |(source, map)| {
+                map.iter().filter_map(move |(&key, t)| {
+                    self.uses(source, key)
+                        .then_some(((source, key), t.revision))
+                })
+            })
+    }
+
     fn mesh(self, surface: &Surface, seeds: &mut Seeds) -> (Coverage, Option<Mesh>) {
-        let mut revisions = Revisions::new();
-        let (cells, quads) = self.build(surface, |grid, p| {
-            surface.at(grid, p, &mut revisions, seeds)
-        });
+        let revisions = self.dependencies(surface.tiles).collect();
+        if self.grid.seed
+            && !surface.flat
+            && let Some(pool) = AsyncComputeTaskPool::try_get()
+        {
+            let plane = &mut seeds.0[self.grid.step.ilog2() as usize];
+            if plane.cells.is_empty() && pool.thread_num() > 1 {
+                plane.fill(pool, self, surface);
+            }
+        }
+        let (cells, quads) = self.build(surface, |grid, p| surface.at(grid, p, seeds));
         (
             Coverage {
                 ring: self,
@@ -665,12 +744,12 @@ impl Coverage {
         if let (Some(a), Some(b)) = (&mut shifted.finer, next.ring.finer) {
             a.center = b.center;
         }
-        shifted == next.ring
-            && self.revisions.iter().all(|(key, old)| {
-                next.revisions
-                    .get(key)
-                    .is_none_or(|new| old.is_some() == new.is_some())
-            })
+        let retained = |a: &Self, b: &Self| {
+            a.revisions
+                .keys()
+                .all(|&(src, key)| !b.ring.uses(src, key) || b.revisions.contains_key(&(src, key)))
+        };
+        shifted == next.ring && retained(self, next) && retained(next, self)
     }
 
     // Power-of-two grids align with chunks. Each hit covers a whole cell or a whole chunk.
@@ -694,9 +773,14 @@ impl Coverage {
     }
 
     fn current(&self, tiles: Inputs<'_>) -> bool {
-        self.revisions.iter().all(|(&(source, k), revision)| {
-            tiles[source as usize].get(&k).map(|t| t.revision) == *revision
-        })
+        let mut count = 0;
+        for (key, rev) in self.ring.dependencies(tiles) {
+            if self.revisions.get(&key) != Some(&rev) {
+                return false;
+            }
+            count += 1;
+        }
+        count == self.revisions.len()
     }
 
     // Ring equality includes the finer grid at the seam. Its samples also
@@ -978,6 +1062,15 @@ impl Horizon {
         atlas: &WorldAtlas,
         plan: Vec<Ring>,
     ) {
+        let mut batch = if let Some(task) = &mut self.task {
+            let Some((batch, seeds)) = check_ready(task) else {
+                return;
+            };
+            self.seeds = seeds;
+            batch
+        } else {
+            Vec::new()
+        };
         let mut missing = plan.clone();
         let mut keep = Vec::new();
         for (coverage, _) in &self.visible {
@@ -985,17 +1078,28 @@ impl Horizon {
                 keep.push(coverage.ring);
             }
         }
-        let mut batch = match &mut self.task {
-            Some(task) if !missing.is_empty() => {
-                let Some((mut batch, seeds)) = check_ready(task) else {
-                    return;
-                };
-                self.seeds = seeds;
-                batch.retain(|(c, _)| c.claim(&mut missing, tiles));
-                batch
+        batch.retain(|(c, _)| c.claim(&mut missing, tiles));
+        let additive = !self.rebuild && self.fade.is_none() && keep.len() == self.visible.len();
+        if additive && !batch.is_empty() {
+            for (coverage, mesh) in batch.drain(..) {
+                let center = coverage.ring.grid.center;
+                let entity = mesh.map(|mesh| {
+                    commands
+                        .spawn((
+                            Mesh3d(meshes.add(mesh)),
+                            MeshTag::default(),
+                            MeshMaterial3d(self.material.clone()),
+                            Transform::from_xyz(center.x as f32, 0., center.y as f32),
+                        ))
+                        .id()
+                });
+                self.visible.push((coverage, entity));
             }
-            _ => Vec::new(),
-        };
+            if missing.is_empty() {
+                self.task = None;
+                return;
+            }
+        }
         if missing.is_empty() {
             self.task = None;
             if keep.len() == self.visible.len() && batch.is_empty() {
@@ -1033,17 +1137,16 @@ impl Horizon {
             return;
         }
         let previous = self.seeds.clone();
-        let tiles = tiles.map(|map| {
-            map.iter()
-                .filter(|(key, _)| {
-                    let side = i32::from(key.step) * 16;
-                    let lo = key.origin();
-                    missing.iter().any(|r| {
-                        let size = IVec2::splat(r.half * r.grid.step);
-                        lo.cmplt(r.grid.center + size).all()
-                            && (lo + IVec2::splat(side)).cmpgt(r.grid.center - size).all()
-                    })
-                })
+        let build = if additive {
+            missing.truncate(1);
+            missing
+        } else {
+            missing
+        };
+        let tiles = SOURCES.map(|source| {
+            tiles[source as usize]
+                .iter()
+                .filter(|(key, _)| build.iter().any(|r| r.uses(source, **key)))
                 .map(|(&k, t)| (k, t.clone()))
                 .collect::<Tiles>()
         });
@@ -1064,7 +1167,7 @@ impl Horizon {
                 settings,
             };
             let mut seeds = previous.aligned(&plan);
-            for ring in missing {
+            for ring in build {
                 // Let a cancelled task release its source snapshot between rings.
                 bevy::tasks::futures_lite::future::yield_now().await;
                 batch.push(ring.mesh(&surface, &mut seeds));
@@ -1111,11 +1214,7 @@ pub fn update(
         // No retiring server geometry after consent or range is withdrawn.
         horizon.task = None;
         horizon.visible.retain(|(coverage, entity)| {
-            if !coverage
-                .revisions
-                .iter()
-                .any(|((s, _), rev)| *s == Source::Live && rev.is_some())
-            {
+            if !coverage.revisions.keys().any(|(s, _)| *s == Source::Live) {
                 return true;
             }
             if let Some(e) = entity {
@@ -1155,20 +1254,28 @@ pub fn update(
         }
         client.pull_horizon(&horizon.keys, warm);
         if horizon.fade.is_none() {
-            horizon.refresh(
-                &mut commands,
-                &mut meshes,
-                &world,
-                [
-                    &client.visits.current,
-                    client.server_tiles(),
-                    &client.visits.visible,
-                ],
-                &atlas,
-                plan,
-            );
-            if horizon.task.is_none() {
-                horizon.distance = horizon.ready_distance(eye, sources.distance());
+            if client.take_horizon_changes()
+                || horizon.task.is_some()
+                || horizon.rebuild
+                || horizon.visible.len() != plan.len()
+                || horizon.visible.iter().any(|(c, _)| !plan.contains(&c.ring))
+            {
+                horizon.refresh(
+                    &mut commands,
+                    &mut meshes,
+                    &world,
+                    [
+                        &client.visits.current,
+                        client.server_tiles(),
+                        &client.visits.visible,
+                    ],
+                    &atlas,
+                    plan,
+                );
+            }
+            let ready = horizon.ready_distance(eye, sources.distance());
+            if horizon.task.is_none() || ready > horizon.distance {
+                horizon.distance = ready;
             }
         }
     } else {
@@ -1305,7 +1412,7 @@ mod tests {
         for quality in HorizonQuality::ALL {
             for distance in HorizonDistance::ALL {
                 let mut s = sources(true, false);
-                s.options.quality = quality;
+                s.options.apply_quality(quality);
                 s.options.distance = distance;
                 let plan = s.rings(eye, 64);
                 if distance == HorizonDistance::Off {
@@ -1349,6 +1456,7 @@ mod tests {
                 use_server: live,
                 quality: Medium,
                 distance: HorizonDistance::M9728,
+                ..default()
             },
         }
     }
@@ -1507,11 +1615,10 @@ mod tests {
         let mut sampler = surface(&geo, &tiles);
         sampler.settings.quality = Ultra;
         let mut s = sources(false, true);
-        s.options.quality = Ultra;
+        s.options.apply_quality(Ultra);
         let ring = s.rings(Vec2::ZERO, 64)[0];
-        let mut deps = Revisions::new();
         let (cells, q) = ring.build(&sampler, |grid, p| {
-            sampler.at(grid, p, &mut deps, &mut Seeds::default())
+            sampler.at(grid, p, &mut Seeds::default())
         });
         assert_eq!(cells.iter().map(|v| v.count_ones()).sum::<u32>(), 256);
         assert_eq!(q.positions.len(), 16);
@@ -1538,10 +1645,10 @@ mod tests {
         let tiles = Tiles::new();
         let sampler = surface(&geo, &tiles);
         let mut s = sources(true, false);
-        s.options.quality = High;
+        s.options.apply_quality(High);
         let eye = Vec2::new(-740.5, 31.8);
         let rings = s.rings(eye, 64);
-        s.options.quality = Ultra;
+        s.options.apply_quality(Ultra);
         s.options.distance = HorizonDistance::M19456;
         let ultra = s.rings(eye, 64);
         for ring in [&rings[1], &rings[2], ultra.last().unwrap()] {
@@ -1556,6 +1663,10 @@ mod tests {
                 );
             }
             let (_, mesh) = ring.build(&sampler, |g, p| {
+                assert!(ring.uses(Source::Visited, TileKey::at(p, g.step as u16)));
+                if g.step <= 16 {
+                    assert!(ring.uses(Source::Resident, TileKey::at(p, 1)));
+                }
                 Some(if g == fine {
                     let q = (p - fine.center) / fine.step;
                     Column::Live(&data, ((q.x + q.y) & 1) as usize)
@@ -1639,7 +1750,7 @@ mod tests {
         let tiles = Tiles::new();
         let sampler = surface(&geo, &tiles);
         let mut s = sources(true, false);
-        s.options.quality = Ultra;
+        s.options.apply_quality(Ultra);
         let ring = s.rings(Vec2::ZERO, 0)[0];
         let (_, mesh) = ring.build(&sampler, |_, p| {
             Some(Column::Single(layer(80 + ((p.x + p.y) & 1) as u16, 7)))
@@ -1664,7 +1775,7 @@ mod tests {
             .1
             .unwrap();
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-        s.options.quality = High;
+        s.options.apply_quality(High);
         sampler.settings.quality = High;
         sampler.flat = false;
         let high = s.rings(eye, 64);
@@ -1689,7 +1800,7 @@ mod tests {
     fn ultra_windows_reuse_only_overlapping_world_samples() {
         let geo = Geography::new(1, default());
         let mut s = sources(true, false);
-        s.options.quality = Ultra;
+        s.options.apply_quality(Ultra);
         s.options.distance = HorizonDistance::M19456;
         let mut seeds = Seeds::default();
         for (eye, expected) in [(Vec2::ZERO, 136000), (Vec2::new(-4., 0.), 1600)] {
@@ -1735,7 +1846,7 @@ mod tests {
         let mut read = |seed, live, tiles: &Tiles| {
             let plan = sources(seed, live).rings(Vec2::ZERO, 0);
             let grid = plan.first()?.grid;
-            let column = surface(&geo, tiles).at(grid, p, &mut Revisions::new(), &mut seeds)?;
+            let column = surface(&geo, tiles).at(grid, p, &mut seeds)?;
             column.layers().next().map(|l| l.2)
         };
         assert!(read(false, false, &tiles).is_none());
@@ -1771,7 +1882,7 @@ mod tests {
             let mut sampler = surface(&geo, b);
             sampler.tiles = [a, b, c];
             sampler
-                .at(grid, p, &mut Revisions::new(), &mut seeds)?
+                .at(grid, p, &mut seeds)?
                 .layers()
                 .next()
                 .map(|x| x.2.height)
@@ -1814,7 +1925,7 @@ mod tests {
     fn requests_match_grids_and_full_footprints() {
         for quality in HorizonQuality::ALL {
             let mut src = sources(true, true);
-            src.options.quality = quality;
+            src.options.apply_quality(quality);
             let center = IVec2::new(-32, 17);
             let plan = src.rings((center * 16).as_vec2(), 64);
             let keys = Ring::requests(&plan, center, 1024);
@@ -1861,17 +1972,11 @@ mod tests {
         assert!(remaining(&old, &tiles).is_empty());
         tiles.insert(right, tile(right, 2, 200));
         assert!(remaining(&old, &tiles) == plan[..1]);
-        let mut deps = Revisions::new();
         let v = surface(&geo, &tiles)
-            .at(
-                plan[0].grid,
-                p,
-                &mut deps,
-                &mut Seeds::default().aligned(plan),
-            )
+            .at(plan[0].grid, p, &mut Seeds::default().aligned(plan))
             .unwrap();
         assert_eq!(v.layers().next().unwrap().2.height, 100);
-        assert_eq!(deps.len(), 2);
+        assert_eq!(old[0].0.revisions.len(), 1);
         let old = build(&tiles);
         let outside = TileKey::at(IVec2::splat(4096), 8);
         tiles.insert(outside, tile(outside, 3, 250));
@@ -1896,12 +2001,8 @@ mod tests {
             let (coverage, _) = ring.mesh(&sampler, &mut Seeds::default().aligned(&plan));
             if i == 0 {
                 assert!(coverage.shifted_to(&shifted));
-                let key = coverage
-                    .revisions
-                    .keys()
-                    .find(|k| shifted.revisions.contains_key(k))
-                    .unwrap();
-                shifted.revisions.insert(*key, Some(1));
+                let key = TileKey::at(IVec2::ZERO, ring.grid.step as u16);
+                shifted.revisions.insert((Source::Live, key), 1);
                 assert!(!coverage.shifted_to(&shifted));
                 assert!(!shifted.shifted_to(&coverage));
             }
@@ -1916,7 +2017,7 @@ mod tests {
         let mut commands = app.commands();
         let mut h = Horizon::default();
         let mut s = sources(true, false);
-        s.options.quality = Ultra;
+        s.options.apply_quality(Ultra);
         let plan = s.rings(Vec2::ZERO, 64);
         h.update_inputs((0, 0), false, s.options);
         for (id, seed, flat, temperature) in [
@@ -1942,7 +2043,7 @@ mod tests {
             h.update_inputs((id as i32, 0), true, s.options);
             assert_eq!(h.seeds.get(1, IVec2::ZERO, || panic!()).height, 42);
         }
-        s.options.quality = High;
+        s.options.apply_quality(High);
         h.update_inputs((2, 0), false, s.options);
         assert!(h.seeds.0.is_empty());
         h.seeds = h.seeds.aligned(&plan);
@@ -2054,7 +2155,7 @@ mod tests {
         assert_eq!(h.ready_distance(Vec2::splat(12000.), 9728), 0.);
 
         let mut ultra = sources(true, false);
-        ultra.options.quality = Ultra;
+        ultra.options.apply_quality(Ultra);
         ultra.options.distance = HorizonDistance::M19456;
         h.visible = build(ultra, &tiles, 64);
         h.visible.reverse();
@@ -2074,7 +2175,7 @@ mod tests {
         );
 
         let mut low = sources(true, false);
-        low.options.quality = Low;
+        low.options.apply_quality(Low);
         h.visible = build(low, &tiles, 32);
         assert_eq!(ready(&h, 9728), 9728.);
     }

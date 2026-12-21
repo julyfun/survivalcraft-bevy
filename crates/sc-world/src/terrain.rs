@@ -146,6 +146,11 @@ pub fn seasonal_climate((t, h): (u8, u8), season: (i32, i32)) -> (u8, u8) {
     )
 }
 pub fn tint_color(id: u16, t: u8, h: u8, y: i32, top: bool) -> [f32; 4] {
+    let [r, g, b] = tint_srgb(id, t, h, y, top);
+    Color::srgb_u8(r, g, b).to_linear().to_f32_array()
+}
+
+pub fn tint_srgb(id: u16, t: u8, h: u8, y: i32, top: bool) -> [u8; 3] {
     let colors = match (id, top) {
         (8, true) | (19, _) => [
             [151, 184, 195],
@@ -173,7 +178,7 @@ pub fn tint_color(id: u16, t: u8, h: u8, y: i32, top: bool) -> [f32; 4] {
         (18, _) => [[0, 0, 120], [0, 80, 100], [0, 40, 85], [0, 113, 97]],
         (232, _) => [[80, 110, 90], [110, 110, 50], [80, 110, 90], [110, 110, 50]],
         (233, _) => [[50, 120, 110], [80, 120, 70], [50, 120, 110], [80, 120, 70]],
-        _ => return [1.; 4],
+        _ => return [255; 3],
     };
     let adjustment = (if y > 64 {
         -0.0008 * ((y - 64) * (y - 64)) as f32
@@ -183,14 +188,12 @@ pub fn tint_color(id: u16, t: u8, h: u8, y: i32, top: bool) -> [f32; 4] {
     .round_ties_even() as i32;
     let t = ((t as i32 + adjustment) as f32 / 8.).clamp(0., 1.);
     let h = ((h as f32 - 4.) / 10.).clamp(0., 1.);
-    let rgb = std::array::from_fn::<_, 3, _>(|i| {
+    std::array::from_fn(|i| {
         // Color lerp truncates to byte after each of the three channel interpolations.
         let a = (colors[0][i] as f32 + (colors[1][i] - colors[0][i]) as f32 * t) as u8;
         let b = (colors[2][i] as f32 + (colors[3][i] - colors[2][i]) as f32 * t) as u8;
-        let channel = (a as f32 + (b as f32 - a as f32) * h) as u8;
-        Color::srgb(channel as f32 / 255., 0., 0.).to_linear().red
-    });
-    [rgb[0], rgb[1], rgb[2], 1.]
+        (a as f32 + (b as f32 - a as f32) * h) as u8
+    })
 }
 pub fn key(p: IVec3) -> IVec2 {
     IVec2::new(p.x >> 4, p.z >> 4)

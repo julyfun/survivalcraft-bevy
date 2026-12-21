@@ -18,6 +18,8 @@ pub(super) struct Remote {
     window: Vec<TileKey>,
     pending: HashMap<u64, Pending>,
     verified: Tiles,
+    changed: bool,
+    wake: Option<Instant>,
     retry: HashMap<TileKey, Instant>,
     starts: VecDeque<Instant>,
 }
@@ -26,7 +28,9 @@ impl Remote {
     pub(super) fn reset(&mut self) {
         self.window.clear();
         self.pending.clear();
+        self.changed |= !self.verified.is_empty();
         self.verified.clear();
+        self.wake = None;
         self.retry.clear();
     }
     fn request(
@@ -38,10 +42,13 @@ impl Remote {
     ) -> Option<ClientMessage> {
         let mut cancel = Vec::new();
         if self.window != keys {
+            self.wake = None;
             self.window.clear();
             self.window.extend_from_slice(keys);
             let wanted: HashSet<_> = keys.iter().copied().collect();
+            let before = self.verified.len();
             self.verified.retain(|key, _| wanted.contains(key));
+            self.changed |= self.verified.len() != before;
             self.retry.retain(|key, _| wanted.contains(key));
             self.pending.retain(|&id, p| {
                 if wanted.contains(&p.key) {
@@ -51,7 +58,9 @@ impl Remote {
                 false
             });
         }
-        self.retry.retain(|_, until| *until > now);
+        if self.wake.is_some_and(|deadline| now < deadline) {
+            return None;
+        }
         self.pending.retain(|&id, p| {
             if now.duration_since(p.start) < Duration::from_secs(10) {
                 return true;
@@ -67,7 +76,8 @@ impl Remote {
         {
             self.starts.pop_front();
         }
-        if ready {
+        if ready && self.starts.len() < 64 && self.pending.len() < IN_FLIGHT {
+            self.retry.retain(|_, until| *until > now);
             for &key in keys {
                 if self.pending.len() >= IN_FLIGHT || self.starts.len() >= 64 {
                     break;
@@ -95,6 +105,10 @@ impl Remote {
                 self.starts.push_back(now);
                 requests.push((self.next, key, revision));
             }
+            // No replies can arrive while the entire window is on cooldown.
+            if self.pending.is_empty() && self.retry.len() == keys.len() {
+                self.wake = self.retry.values().min().copied();
+            }
         }
         (!requests.is_empty() || !cancel.is_empty())
             .then_some(ClientMessage::HorizonRequest { requests, cancel })
@@ -108,7 +122,7 @@ impl Remote {
         let tile = match reply {
             Reply::Busy => return,
             Reply::Missing => {
-                self.verified.remove(&key);
+                self.changed |= self.verified.remove(&key).is_some();
                 self.retry.insert(key, now + Duration::from_secs(10));
                 return;
             }
@@ -153,7 +167,11 @@ impl Remote {
             }
         };
         if let Some(tile) = tile {
-            self.verified.insert(key, tile);
+            let rev = tile.revision;
+            self.changed |= self
+                .verified
+                .insert(key, tile)
+                .is_none_or(|old| old.revision != rev);
             self.retry.insert(key, now + Duration::from_secs(30));
         }
     }
@@ -170,6 +188,10 @@ impl Client {
             self.send_error = Some(e);
         }
     }
+    pub fn take_horizon_changes(&mut self) -> bool {
+        std::mem::take(&mut self.visits.changed) | std::mem::take(&mut self.horizon.changed)
+    }
+
     pub fn server_tiles(&self) -> &Tiles {
         &self.horizon.verified
     }
@@ -215,6 +237,8 @@ mod tests {
         assert!(remote.verified.is_empty());
         remote.receive(2, Reply::Unchanged, &mut visits, now);
         assert!(remote.verified.contains_key(&key));
+        assert!(remote.request(&[key], &visits.warm, true, now).is_none());
+        assert!(remote.wake.is_some());
         remote.request(&[key], &visits.warm, true, now + Duration::from_secs(31));
         let Some(ClientMessage::HorizonRequest { cancel, .. }) =
             remote.request(&[], &visits.warm, false, now + Duration::from_secs(31))

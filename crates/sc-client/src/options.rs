@@ -82,6 +82,9 @@ impl HorizonDistance {
 pub struct HorizonOptions {
     pub distance: HorizonDistance,
     pub quality: HorizonQuality,
+    pub half: u16,
+    pub base_step: u16,
+    pub max_step: u16,
     #[serde(alias = "enabled")]
     pub seed_fill: bool,
     pub use_server: bool,
@@ -94,9 +97,13 @@ impl Default for HorizonOptions {
         } else {
             (HorizonDistance::M19456, HorizonQuality::Medium)
         };
+        let (half, base_step, max_step) = Self::preset(quality);
         Self {
             distance,
             quality,
+            half,
+            base_step,
+            max_step,
             seed_fill: true,
             use_server: true,
         }
@@ -104,6 +111,44 @@ impl Default for HorizonOptions {
 }
 
 impl HorizonOptions {
+    pub const BASE_STEPS: [u16; 4] = [1, 2, 4, 8];
+    pub const MAX_STEPS: [u16; 12] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+
+    pub fn preset(quality: HorizonQuality) -> (u16, u16, u16) {
+        match quality {
+            HorizonQuality::Low => (12, 8, 2048),
+            HorizonQuality::Medium => (22, 4, 2048),
+            HorizonQuality::High => (22, 4, 2048),
+            HorizonQuality::Ultra => (40, 2, 256),
+        }
+    }
+
+    pub fn apply_quality(&mut self, quality: HorizonQuality) {
+        self.quality = quality;
+        let (half, base_step, max_step) = Self::preset(quality);
+        self.half = half;
+        self.base_step = base_step;
+        self.max_step = max_step;
+    }
+
+    pub fn sanitized_half(self) -> u16 {
+        self.half.clamp(12, 256)
+    }
+
+    pub fn sanitized_base_step(self) -> u16 {
+        Self::BASE_STEPS
+            .into_iter()
+            .rfind(|&s| s <= self.base_step.max(1))
+            .unwrap_or(1)
+    }
+
+    pub fn sanitized_max_step(self) -> u16 {
+        Self::MAX_STEPS
+            .into_iter()
+            .rfind(|&s| s <= self.max_step.max(1))
+            .unwrap_or(1)
+    }
+
     pub fn remote_limit(self, limit: sc_world::horizon::LiveDistance) -> u16 {
         if self.use_server {
             (self.distance as u16).min(limit as u16)
@@ -331,10 +376,11 @@ mod tests {
             for quality in HorizonQuality::ALL {
                 options.horizon = HorizonOptions {
                     distance,
-                    quality,
                     seed_fill: false,
                     use_server: false,
+                    ..Default::default()
                 };
+                options.horizon.apply_quality(quality);
                 options.save().unwrap();
                 assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);
             }
