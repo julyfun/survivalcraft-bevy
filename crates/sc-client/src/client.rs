@@ -7,7 +7,7 @@ use crate::{
 };
 use sc_sim::authority::Core;
 use sc_world::{
-    horizon::{Tile, TileKey},
+    horizon::{LiveDistance, LiveSettings, Tile, TileKey},
     locomotion,
     moving_blocks::{self, Set},
     protocol::*,
@@ -66,8 +66,8 @@ pub struct Client {
     pub moving_tick: u64,
     pub rtt: crate::network_timing::RoundTrip,
     pub prediction: sc_world::movement_prediction::Prediction,
-    view_radius_limit: Option<i32>,
-    stream_radius: i32,
+    view_radius_limit: i32,
+    sent_view: Option<(i32, u16)>,
     io: Option<ClientIo>,
     _host: Option<LocalHost>,
     remote: Option<RemoteConnection>,
@@ -233,8 +233,8 @@ impl Client {
             settled: Vec::new(),
             moving_tick: 0,
             prediction: Default::default(),
-            view_radius_limit: None,
-            stream_radius: VIEW_RADIUS,
+            view_radius_limit: VIEW_RADIUS,
+            sent_view: None,
             io: None,
             _host: None,
             remote: None,
@@ -708,8 +708,9 @@ impl Client {
         let mut client = Self::dormant();
         client.view_directed_flight = view_directed_flight;
         client.seed_terrain_available = seed_terrain_available;
-        client.view_radius_limit = view_radius_limit.map(|radius| radius.clamp(3, MAX_VIEW_RADIUS));
-        client.stream_radius = VIEW_RADIUS.min(client.view_radius_limit.unwrap_or(VIEW_RADIUS));
+        client.view_radius_limit = view_radius_limit
+            .unwrap_or(VIEW_RADIUS)
+            .clamp(3, MAX_VIEW_RADIUS);
         client.remote = io.remote_address().map(|address| RemoteConnection {
             address,
             name: you.name.clone(),
@@ -789,7 +790,7 @@ impl Client {
     }
 
     pub fn mesh_radius_limit(&self) -> i32 {
-        self.view_radius_limit.unwrap_or(VIEW_RADIUS) - 1
+        self.view_radius_limit - 1
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -804,19 +805,48 @@ impl Client {
     }
 
     pub fn stream_radius(&self) -> i32 {
-        self.stream_radius
+        self.sent_view
+            .map_or(VIEW_RADIUS.min(self.view_radius_limit), |v| v.0)
     }
 
-    fn request_view_radius(&mut self, mesh_radius: i32) -> Result<(), String> {
-        let Some(limit) = self.view_radius_limit else {
-            return Ok(());
-        };
-        let chunks = (mesh_radius + 1).min(limit);
-        if chunks != self.stream_radius
+    pub fn live_settings(&self, world: LiveSettings) -> LiveSettings {
+        world.limited_to(self.sent_view.map_or(0, |(_, live_m)| live_m))
+    }
+
+    fn receive_horizon(&mut self, world: LiveSettings, tile: Arc<Tile>) {
+        let live = self.live_settings(world);
+        if self
+            .terrain_center()
+            .is_some_and(|c| live.contains(c, tile.key))
+            && self
+                .horizon_tiles
+                .get(&tile.key)
+                .is_none_or(|old| old.revision < tile.revision)
+        {
+            self.horizon_tiles.insert(tile.key, tile);
+        }
+    }
+
+    fn retain_horizon(&mut self, world: LiveSettings) {
+        let live = self.live_settings(world);
+        let center = self.terrain_center();
+        self.horizon_tiles
+            .retain(|&key, _| center.is_some_and(|c| live.contains(c, key)));
+    }
+
+    fn request_view_radius(
+        &mut self,
+        options: &crate::options::Options,
+        world: LiveSettings,
+    ) -> Result<(), String> {
+        let chunks = (options.view_distance.mesh_radius() + 1).min(self.view_radius_limit);
+        let live_m = (options.horizon.distance as u16).min(LiveDistance::M4096 as u16);
+        if self.sent_view != Some((chunks, live_m))
             && let Some(io) = &mut self.io
         {
-            io.send(&ClientMessage::ViewRadius { chunks })?;
-            self.stream_radius = chunks;
+            io.send(&ClientMessage::ViewRadius { chunks, live_m })?;
+            self.sent_view = Some((chunks, live_m));
+            self.retain_horizon(world);
         }
         Ok(())
     }
@@ -1339,16 +1369,7 @@ pub fn receive(
             }
             ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
             ServerMessage::HorizonTile(tile) => {
-                if client
-                    .terrain_center()
-                    .is_some_and(|center| game.rules.live_terrain.contains(center, tile.key))
-                    && client
-                        .horizon_tiles
-                        .get(&tile.key)
-                        .is_none_or(|old| old.revision < tile.revision)
-                {
-                    client.horizon_tiles.insert(tile.key, tile);
-                }
+                client.receive_horizon(game.rules.live_terrain, tile);
             }
             ServerMessage::WorldReset { tick } => {
                 client.horizon_tiles.clear();
@@ -1572,12 +1593,8 @@ pub fn receive(
                 game.game_time = game_time;
                 let previous = client.terrain_center();
                 client.avatar = Some(AvatarTarget::from(&you));
-                if let Some(center) = client.terrain_center()
-                    && Some(center) != previous
-                {
-                    client
-                        .horizon_tiles
-                        .retain(|&k, _| game.rules.live_terrain.contains(center, k));
+                if client.terrain_center() != previous {
+                    client.retain_horizon(game.rules.live_terrain);
                 }
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
@@ -1901,6 +1918,10 @@ pub fn send_input(
     if !client.connected {
         return;
     }
+    if let Err(error) = client.request_view_radius(&options, game.rules.live_terrain) {
+        client.send_error = Some(error);
+        return;
+    }
     let now = client.rtt.now();
     if let Some(nonce) = client.rtt.probe(now)
         && let Some(io) = &mut client.io
@@ -1957,7 +1978,6 @@ pub fn send_input(
         };
     }
     let result = (|| -> Result<(), String> {
-        client.request_view_radius(options.view_distance.mesh_radius())?;
         client.send(Intent::Input(input))?;
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         if client.entry_input == Some(0) {
@@ -2491,6 +2511,63 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     app.world_mut().resource_mut::<Client>().avatar = Some(AvatarTarget::from(&owner));
     app.update();
     assert_eq!(query.single(app.world()).unwrap().0.0, 2);
+}
+
+#[cfg(test)]
+#[test]
+fn live_subscription_tracks_sent_distance_and_rejects_late_tiles() {
+    use crate::options::{HorizonDistance, Options};
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut client = Client::dormant();
+    client.io = Some(ClientIo::Local {
+        tx,
+        rx: Mutex::new(mpsc::channel().1),
+        echo: default(),
+        overflow: default(),
+        terrain_inflight: default(),
+    });
+    client.avatar = Some(AvatarTarget::from(&Welcome::menu().you));
+    let center = client.terrain_center().unwrap();
+    let world = LiveSettings {
+        distance: LiveDistance::M4096,
+        ..default()
+    };
+    let mut options = Options::default();
+    let tile = |key| {
+        Arc::new(Tile {
+            key,
+            revision: 1,
+            samples: default(),
+        })
+    };
+    let inner = tile(world.tiles(center).next().unwrap());
+    let outer = tile(world.tiles(center).last().unwrap());
+    client.request_view_radius(&options, world).unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientMessage::ViewRadius {
+            chunks: VIEW_RADIUS,
+            live_m: 4096
+        })
+    ));
+    client.receive_horizon(world, inner.clone());
+    client.receive_horizon(world, outer.clone());
+    assert_eq!(client.horizon_tiles.len(), 2);
+    options.horizon.multi_layer = false;
+    options.horizon.seed_fill = false;
+    client.request_view_radius(&options, world).unwrap();
+    assert!(rx.try_recv().is_err());
+    options.horizon.distance = HorizonDistance::M512;
+    client.request_view_radius(&options, world).unwrap();
+    client.receive_horizon(world, outer);
+    assert_eq!(client.horizon_tiles.len(), 1);
+    options.horizon.distance = HorizonDistance::Off;
+    assert!(client.request_view_radius(&options, world).is_err());
+    assert_eq!(client.live_settings(world).distance, LiveDistance::M512);
+    rx.try_recv().unwrap();
+    client.request_view_radius(&options, world).unwrap();
+    client.receive_horizon(world, inner);
+    assert!(client.horizon_tiles.is_empty());
 }
 
 #[cfg(test)]

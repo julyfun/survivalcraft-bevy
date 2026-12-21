@@ -309,6 +309,16 @@ impl Default for LiveSettings {
 }
 
 impl LiveSettings {
+    pub fn limited_to(mut self, live_m: u16) -> Self {
+        let limit = live_m.min(self.distance as u16);
+        if let Some(distance) = LiveDistance::ALL.into_iter().rfind(|&d| d as u16 <= limit) {
+            self.distance = distance;
+        } else {
+            self.enabled = false;
+        }
+        self
+    }
+
     pub fn steps(self) -> impl Iterator<Item = u16> {
         let (half, first) = self.quality.live_grid();
         std::iter::successors(self.enabled.then_some(first as u16), move |&step| {
@@ -445,6 +455,21 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_distance_rounds_down_within_world_limits() {
+        let mut world = LiveSettings {
+            enabled: true,
+            quality: HorizonQuality::Ultra,
+            distance: LiveDistance::M2048,
+        };
+        assert!(!world.limited_to(511).enabled);
+        assert_eq!(world.limited_to(512).distance, LiveDistance::M512);
+        assert_eq!(world.limited_to(2047).distance, LiveDistance::M1024);
+        assert_eq!(world.limited_to(u16::MAX), world);
+        world.enabled = false;
+        assert!(!world.limited_to(1024).enabled);
+    }
 
     #[test]
     fn predicted_snow_keeps_its_ground() {

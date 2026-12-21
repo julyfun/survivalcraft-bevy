@@ -939,14 +939,15 @@ pub fn update(
     let horizon = &mut scene.horizon;
     let mut settings = options.horizon;
     settings.seed_fill &= client.seed_terrain_available;
+    let live = client.live_settings(game.rules.live_terrain);
     air.horizon_distance = if let Some(subscription) = client.terrain_center()
         && !atlas.averages.is_empty()
         && settings.distance as i32 != 0
-        && (settings.seed_fill || game.rules.live_terrain.enabled)
+        && (settings.seed_fill || live.enabled)
     {
         let sources = Sources {
             options: settings,
-            live: game.rules.live_terrain,
+            live,
             subscription,
         };
         horizon.bind_world(&mut commands, client.world_id, &world);

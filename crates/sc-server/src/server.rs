@@ -598,6 +598,7 @@ struct Peer {
     last_center: Option<IVec2>,
     view_radius: i32,
     view_radius_limit: i32,
+    live_m: u16,
     view_offsets: Arc<[IVec2]>,
     born: Instant,
     last: Instant,
@@ -652,6 +653,7 @@ impl Peer {
             last_center: None,
             view_radius,
             view_radius_limit,
+            live_m: 0,
             view_offsets: Self::offsets(view_radius).into(),
             born: Instant::now(),
             last: Instant::now(),
@@ -1326,6 +1328,8 @@ impl Runtime {
             } else {
                 peer.last = Instant::now();
             }
+            let previous = peer.live_m;
+            let mut minimum = previous;
             for m in messages {
                 let peer = &mut self.peers[i];
                 match m {
@@ -1426,10 +1430,12 @@ impl Runtime {
                             dead.push(i);
                         }
                     }
-                    ClientMessage::ViewRadius { chunks } => {
+                    ClientMessage::ViewRadius { chunks, live_m } => {
                         if let Some(player) = peer.id.and_then(|id| self.core.player(id)) {
                             let position = Vec3::from_array(player.view.position);
                             peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
+                            peer.live_m = live_m;
+                            minimum = minimum.min(live_m);
                         }
                     }
                     ClientMessage::ResyncChunk { key: chunk_key } => {
@@ -1469,6 +1475,18 @@ impl Runtime {
                         dead.push(i);
                         break;
                     }
+                }
+            }
+            let peer = &mut self.peers[i];
+            if let Some(center) = peer.last_center {
+                let view = &mut peer.sync.horizon;
+                let world = self.horizon.settings;
+                // A shorter intermediate view already evicted those tiles on the client.
+                if minimum < previous {
+                    view.update(center, world.limited_to(minimum));
+                }
+                if peer.live_m > minimum {
+                    view.update(center, world.limited_to(peer.live_m));
                 }
             }
         }
@@ -1729,7 +1747,9 @@ impl Runtime {
                     };
                     self.egress.charge(bytes);
                     peer.sync.snapshot_tick = tick;
-                    peer.sync.horizon.update(center, self.horizon.settings);
+                    peer.sync
+                        .horizon
+                        .update(center, self.horizon.settings.limited_to(peer.live_m));
                 }
                 if asleep || peer.io.backlogged() {
                     return Ok(());
@@ -2759,8 +2779,7 @@ mod transport_tests {
 }
 
 #[cfg(test)]
-#[test]
-fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
+fn local_snapshot_peer() -> (tempfile::TempDir, Runtime, ClientIo, PlayerId) {
     let directory = tempfile::tempdir().unwrap();
     let mut core = Core::open(
         sc_sim::authority::Config {
@@ -2776,7 +2795,14 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
     .unwrap();
     let (id, _) = core.join("Traveller".into(), None).unwrap();
     let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
-    let mut receiver = runtime.attach_local();
+    let receiver = runtime.attach_local();
+    (directory, runtime, receiver, id)
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
+    let (_directory, mut runtime, mut receiver, id) = local_snapshot_peer();
     let peer = &mut runtime.peers[0];
     let home = runtime.core.snapshot(id);
     let (_, center, _) = peer.send_snapshot(&home).unwrap().unwrap();
@@ -2810,7 +2836,10 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
 
     peer.id = Some(id);
     receiver
-        .send(&ClientMessage::ViewRadius { chunks: 7 })
+        .send(&ClientMessage::ViewRadius {
+            chunks: 7,
+            live_m: 512,
+        })
         .unwrap();
     receiver.send(&ClientMessage::Ping { nonce: 42 }).unwrap();
     runtime.poll_transport();

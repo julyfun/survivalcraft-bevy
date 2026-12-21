@@ -84,15 +84,31 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn update(&mut self, center: IVec2, settings: Settings) {
-        if settings.enabled && (center != self.center || self.wanted.is_empty()) {
-            self.center = center;
-            let sent: HashMap<_, _> = self.wanted.drain(..).collect();
-            self.wanted.extend(
-                settings
-                    .tiles(center)
-                    .map(|k| (k, sent.get(&k).copied().unwrap_or(0))),
-            );
+        let Some(last) = settings.steps().last() else {
+            self.wanted.clear();
+            return;
+        };
+        if center == self.center
+            && let Some((key, _)) = self.wanted.last()
+        {
+            // tiles() groups complete windows by increasing step.
+            if key.step < last {
+                let skip = self.wanted.len();
+                self.wanted
+                    .extend(settings.tiles(center).skip(skip).map(|k| (k, 0)));
+            } else if key.step > last {
+                self.wanted
+                    .truncate(self.wanted.partition_point(|(k, _)| k.step <= last));
+            }
+            return;
         }
+        self.center = center;
+        let sent: HashMap<_, _> = self.wanted.drain(..).collect();
+        self.wanted.extend(
+            settings
+                .tiles(center)
+                .map(|k| (k, sent.get(&k).copied().unwrap_or(0))),
+        );
     }
 }
 
@@ -312,7 +328,10 @@ impl Runtime {
         let mut turns = Vec::new();
         for &(i, _, center) in ready.iter() {
             let peer = &self.peers[i];
-            if !dead.contains(&i) && peer.horizon_ready(center) {
+            if !peer.sync.horizon.wanted.is_empty()
+                && !dead.contains(&i)
+                && peer.horizon_ready(center)
+            {
                 cache.prefetch(world, &peer.sync.horizon);
                 turns.push((i, 0));
             }
@@ -439,6 +458,50 @@ mod tests {
             assert!(Instant::now() < deadline);
             cache.refresh(world, now);
             thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn horizon_resize_only_forgets_tiles_evicted_since_the_last_snapshot() {
+        let (_dir, mut runtime, mut client, id) = local_snapshot_peer();
+        let peer = &mut runtime.peers[0];
+        peer.id = Some(id);
+        let (_, center, _) = peer
+            .send_snapshot(&runtime.core.snapshot(id))
+            .unwrap()
+            .unwrap();
+        let world = runtime.horizon.settings;
+        let request = |live_m| ClientMessage::ViewRadius {
+            chunks: VIEW_RADIUS,
+            live_m,
+        };
+        for (requests, retained) in [
+            (&[4096][..], 0),
+            (&[512, 4096], 512),
+            (&[4096], 4096),
+            (&[0, 4096], 0),
+            (&[0], 0),
+        ] {
+            for &m in requests {
+                client.send(&request(m)).unwrap();
+            }
+            runtime.poll_io();
+            let peer = &mut runtime.peers[0];
+            assert_eq!(peer.live_m, *requests.last().unwrap());
+            let wanted = &mut peer.sync.horizon.wanted;
+            assert!(
+                wanted
+                    .iter()
+                    .map(|v| v.0)
+                    .eq(world.limited_to(peer.live_m).tiles(center))
+            );
+            for (key, revision) in wanted {
+                assert_eq!(
+                    *revision,
+                    u64::from(world.limited_to(retained).contains(center, *key))
+                );
+                *revision = 1;
+            }
         }
     }
 
