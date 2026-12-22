@@ -93,10 +93,6 @@ impl Material for TerrainMaterial {
         false
     }
 
-    fn enable_shadows() -> bool {
-        true
-    }
-
     fn prepass_vertex_shader() -> ShaderRef {
         "shaders/terrain_shadow.wesl".into()
     }
@@ -113,6 +109,10 @@ impl Material for TerrainMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         let TerrainKey { shaders, cull } = key.bind_group_data;
         descriptor.primitive.cull_mode = cull;
+        // Bevy also uses this pipeline for masked shadows with a fragment stage.
+        if descriptor.label.as_deref() == Some("prepass_pipeline") {
+            return Ok(());
+        }
         if let TerrainShaders::Vertex(vertex) | TerrainShaders::Both { vertex, .. } = &shaders {
             descriptor.vertex.shader = vertex.clone();
         }
@@ -1907,12 +1907,12 @@ pub fn stream(
             lamps.retain(|(p, _, _)| !replace(&(p.y >> 4)));
             lamps_updated = true;
         }
-        for (sy, ChunkMesh { layers, lamps }) in batch.parts {
+        for (sy, ChunkMesh { layers: parts, lamps }) in batch.parts {
             if !lamps.is_empty() {
                 scene.lamp_sources.entry(k).or_default().extend(lamps);
                 scene.has_lamps = true;
             }
-            for (layer, mut mesh) in layers {
+            for (layer, mut mesh) in parts {
                 let entity = chunk.layers.entry((layer, sy)).or_insert_with(|| {
                     commands
                         .spawn((
@@ -1921,6 +1921,13 @@ pub fn stream(
                             NoAutoAabb,
                             fade.clone(),
                         ))
+                        .insert_if(bevy::light::NotShadowCaster, || match layer {
+                            LayerId::Fire => true,
+                            LayerId::Plugin(id) => layers.iter().any(|(i, surface)| {
+                                i == id && surface.alpha == AlphaMode::Blend
+                            }),
+                            _ => false,
+                        })
                         .id()
                 });
                 let mut cmd = commands.entity(*entity);

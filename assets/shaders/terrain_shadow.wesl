@@ -12,7 +12,7 @@ import constants::MATERIAL_BIND_GROUP;
 struct ShadowVertex {
     @builtin(instance_index) instance: u32,
     @location(0) position: vec3<f32>,
-    @location(2) uv: vec2<f32>,
+    @location(1) uv: vec2<f32>,
 }
 
 struct ShadowOutput {

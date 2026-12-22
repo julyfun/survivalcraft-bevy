@@ -199,69 +199,102 @@ pub fn update(
         }
         return;
     }
-    // Settings can change while the frame geometry remains cached.
-    let dome_fog = materials.get(&display.materials[0]).map(|m| (m.extension.fog_color, m.extension.parameters)).unwrap_or_default();
-    for (entity, layer, _, _, has_override) in &layers {
-        let i = layer.0 as usize;
-        if let Some(entry) = overrides.selected(layer.0, &options.graphics) {
-            let base = materials.get(&display.materials[i]);
-            let data = SkyUniform {
-                fog_color: dome_fog.0,
-                parameters: dome_fog.1,
-                sun_dir: base.map_or(Vec4::ZERO, |m| m.extension.sun_dir.truncate().extend(entry.strength)),
-            };
-            let handle = display.override_materials[i].get_or_insert_with(|| {
-                override_assets.add(SkyOverrideMaterial {
-                    texture: base.and_then(|m| m.base.base_color_texture.clone()),
-                    data,
-                    alpha: base.map_or(AlphaMode::Opaque, |m| m.base.alpha_mode),
-                    key: sky_material::SkyKey { fragment: entry.fragment.clone() },
-                })
-            }).clone();
-            let dirty = override_assets.get(&handle).is_some_and(|m| {
-                m.key.fragment != entry.fragment
-                    || m.data.fog_color != data.fog_color
-                    || m.data.parameters != data.parameters
-                    || m.data.sun_dir != data.sun_dir
-            });
-            if dirty && let Some(mut mat) = override_assets.get_mut(&handle) {
-                mat.key.fragment = entry.fragment.clone();
-                mat.data = data;
-            }
-            if !has_override {
-                commands.entity(entity).remove::<MeshMaterial3d<SkyMaterial>>().insert(MeshMaterial3d(handle));
-            }
-        } else if has_override {
-            commands.entity(entity).remove::<MeshMaterial3d<SkyOverrideMaterial>>().insert(MeshMaterial3d(display.materials[i].clone()));
+    let backdrop = crate::render::horizon::backdrop(air.horizon.distance());
+    let cached = qa.0.is_none()
+        && !qa.is_changed()
+        && display.cache.is_some_and(|old| old.backdrop == backdrop)
+        && layers.iter().any(|(_, _, _, v, _)| *v != Visibility::Hidden)
+        && display.frame.as_ref().is_some_and(|previous| {
+            Some(previous.input) == air.input
+                && previous.game_time == game.game_time
+                && previous.moon == game.environment.moon
+        });
+    if !cached {
+        let frame = if let Some(frame) = &qa.0 {
+            frame.clone()
+        } else if let Some(input) = air.input {
+            sky_parity::frame(input, game.game_time, game.environment.moon)
+        } else {
+            return;
+        };
+        update_frame(
+            frame,
+            backdrop,
+            qa.0.is_some(),
+            &mut display,
+            &mut layers,
+            &mut meshes,
+            &mut materials,
+        );
+        if display.frame.is_none() {
+            return;
         }
     }
-    // The horizon can fade even when the sky frame is cached.
+
+    // Horizon fading and shader selection also apply to cached frames.
     if let Some(fog) = &air.fog
         && let Some(mut dome) = materials.get_mut(&display.materials[0])
         && dome.extension.parameters.y != fog.extension
     {
         dome.extension.parameters.y = fog.extension;
     }
-    let backdrop = crate::render::horizon::backdrop(air.horizon.distance());
-    let mut frame = if let Some(f) = &qa.0 {
-        f.clone()
-    } else {
-        let Some(input) = air.input else {
-            return;
-        };
-        if !qa.is_changed()
-            && display.cache.is_some_and(|old| old.backdrop == backdrop)
-            && layers.iter().any(|(_, _, _, v, _)| *v != Visibility::Hidden)
-            && display.frame.as_ref().is_some_and(|previous| {
-                previous.input == input
-                    && previous.game_time == game.game_time
-                    && previous.moon == game.environment.moon
-            })
-        {
-            return;
-        }
-        sky_parity::frame(input, game.game_time, game.environment.moon)
+    let Some(dome) = materials.get(&display.materials[0]) else {
+        return;
     };
+    for (entity, layer, _, _, has_override) in &layers {
+        let i = layer.0 as usize;
+        if let Some(entry) = overrides.selected(layer.0, &options.graphics) {
+            let Some(material) = materials.get(&display.materials[i]) else {
+                continue;
+            };
+            let data = SkyUniform {
+                fog_color: dome.extension.fog_color,
+                parameters: dome.extension.parameters,
+                sun_dir: dome.extension.sun_dir.truncate().extend(entry.strength),
+            };
+            let handle = display.override_materials[i].get_or_insert_with(|| {
+                override_assets.add(SkyOverrideMaterial {
+                    texture: material.base.base_color_texture.clone(),
+                    data,
+                    alpha: material.base.alpha_mode,
+                    key: sky_material::SkyKey {
+                        fragment: entry.fragment.clone(),
+                    },
+                })
+            });
+            if let Some(mut mat) = override_assets.get_mut(handle.id())
+                && (mat.key.fragment != entry.fragment
+                    || mat.data.fog_color != data.fog_color
+                    || mat.data.parameters != data.parameters
+                    || mat.data.sun_dir != data.sun_dir)
+            {
+                mat.key.fragment = entry.fragment.clone();
+                mat.data = data;
+            }
+            if !has_override {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<SkyMaterial>>()
+                    .insert(MeshMaterial3d(handle.clone()));
+            }
+        } else if has_override {
+            commands
+                .entity(entity)
+                .remove::<MeshMaterial3d<SkyOverrideMaterial>>()
+                .insert(MeshMaterial3d(display.materials[i].clone()));
+        }
+    }
+}
+
+fn update_frame(
+    mut frame: Frame,
+    backdrop: f32,
+    force_refresh: bool,
+    display: &mut Presentation,
+    layers: &mut Query<SkyLayerQuery>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<SkyMaterial>,
+) {
     let eye = Vec3::from_array(frame.input.eye);
     let phase = frame.input.time * std::f32::consts::TAU;
     let fallback = Vec3::new(phase.cos(), -phase.cos(), 0.4).normalize();
@@ -272,14 +305,6 @@ pub fn update(
                 (sum / batch.vertices.len() as f32 - eye).normalize_or_zero()
             })
         }).filter(|direction| *direction != Vec3::ZERO).unwrap_or(fallback);
-    for handle in &display.materials {
-        let dirty = materials.get(handle).is_some_and(|material| {
-            material.extension.sun_dir != sun_dir.extend(material.extension.sun_dir.w)
-        });
-        if dirty && let Some(mut material) = materials.get_mut(handle) {
-            material.extension.sun_dir = sun_dir.extend(material.extension.sun_dir.w);
-        }
-    }
     let density = crate::air_fog::parameters(&frame.input).fog_density;
     let key = Cache {
         backdrop,
@@ -289,7 +314,7 @@ pub fn update(
         temperature: frame.input.temperature,
         density,
     };
-    let refresh = qa.0.is_some() || display.cache.is_none_or(|old| old.refresh(key));
+    let refresh = force_refresh || display.cache.is_none_or(|old| old.refresh(key));
     let Some(moon_texture) = display.moons.get(frame.moon as usize).cloned() else {
         return;
     };
@@ -306,6 +331,9 @@ pub fn update(
         let Some(mut dome) = materials.get_mut(&display.materials[0]) else {
             return;
         };
+        if dome.extension.sun_dir.truncate() != sun_dir {
+            dome.extension.sun_dir = sun_dir.extend(0.);
+        }
         let color = Vec4::new(c.red, c.green, c.blue, 1.);
         if dome.extension.fog_color != color || dome.extension.parameters.x != frame.sky_fog {
             dome.extension.fog_color = color;
@@ -360,8 +388,7 @@ pub fn update(
         cache.backdrop = backdrop;
     }
     // Keep sky geometry behind distant terrain while preserving angular size.
-    let eye = Vec3::from_array(frame.input.eye);
-    for (_, layer, mut transform, mut visibility, _) in &mut layers {
+    for (_, layer, mut transform, mut visibility, _) in layers {
         if layer.0 == 1 {
             visibility.set_if_neq(if frame.sky_fog >= 1. {
                 Visibility::Hidden
