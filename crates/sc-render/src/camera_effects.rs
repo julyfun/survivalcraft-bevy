@@ -1,8 +1,7 @@
 use bevy::{
     camera::Hdr,
     core_pipeline::tonemapping::Tonemapping,
-    light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
-    post_process::bloom::{Bloom, BloomPrefilter},
+    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
 };
 use sc_client::options::{GraphicsOptions, Options};
@@ -51,7 +50,7 @@ pub fn apply_camera_effects(
     effects: Res<CameraEffects>,
     options: Res<Options>,
     cameras: Query<WorldCamera, WorldCameraFilter>,
-    mut suns: Query<(Entity, &mut DirectionalLight, Option<&CascadeShadowConfig>), With<sc_client::Sun>>,
+    mut suns: Query<&mut DirectionalLight, With<sc_client::Sun>>,
 ) {
     let effect = effects.selected(&options.graphics);
     for (entity, hdr, tonemapping, bloom) in &cameras {
@@ -62,27 +61,25 @@ pub fn apply_camera_effects(
         if effect.is_none() && hdr { camera.remove::<Hdr>(); }
         let intensity = effect.map_or(0., |entry| entry.bloom_intensity);
         if intensity > 0. {
-            if bloom.is_none_or(|value| value.intensity != intensity || value.prefilter.threshold != 1. || value.prefilter.threshold_softness != 0.25) {
-                camera.insert(Bloom { intensity, prefilter: BloomPrefilter { threshold: 1., threshold_softness: 0.25 }, ..Bloom::NATURAL });
+            if bloom.is_none_or(|value| {
+                value.intensity != intensity
+                    || value.composite_mode != BloomCompositeMode::Additive
+                    || value.prefilter.threshold != 1.
+                    || value.prefilter.threshold_softness != 0.25
+            }) {
+                camera.insert(Bloom {
+                    intensity,
+                    composite_mode: BloomCompositeMode::Additive,
+                    prefilter: BloomPrefilter { threshold: 1., threshold_softness: 0.25 },
+                    ..Bloom::NATURAL
+                });
             }
         } else if bloom.is_some() { camera.remove::<Bloom>(); }
     }
     let shadows = effects.shadows_enabled(&options.graphics);
-    for (entity, mut sun, cascades) in &mut suns {
+    for mut sun in &mut suns {
         if sun.shadow_maps_enabled != shadows {
             sun.shadow_maps_enabled = shadows;
-            sun.shadow_depth_bias = 0.04;
-            sun.shadow_normal_bias = 1.5;
-        }
-        if shadows && cascades.is_none() {
-            commands.entity(entity).insert(
-                CascadeShadowConfigBuilder {
-                    num_cascades: 1,
-                    maximum_distance: 48.,
-                    ..default()
-                }
-                .build(),
-            );
         }
     }
 }
