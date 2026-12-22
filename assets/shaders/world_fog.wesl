@@ -1,4 +1,8 @@
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::{
+    mesh_functions,
+    mesh_view_bindings::view,
+    view_transformations::position_world_to_clip,
+};
 import constants::MATERIAL_BIND_GROUP;
 struct AirFog {color:vec4<f32>,haze:vec4<f32>,layer:vec4<f32>}
 @group(MATERIAL_BIND_GROUP) @binding(101) var<uniform> local_fog:AirFog;
@@ -9,12 +13,37 @@ fn near_pixel(pixel: vec2<f32>, weight: f32) -> bool {
     let u = fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
     return u < weight / 255.0;
 }
+
+struct TerrainVertex {
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @if(TERRAIN_LIGHT) @location(5) target_color: vec4<f32>,
+    @if(TERRAIN_LIGHT) @location(6) previous_color: vec4<f32>,
+}
+
 struct TerrainSurface {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) fade: f32,
+}
+
+fn terrain_world(v: TerrainVertex) -> vec3<f32> {
+    let transform = mesh_functions::get_world_from_local(v.instance);
+    return mesh_functions::mesh_position_local_to_world(transform, vec4<f32>(v.position, 1.0)).xyz;
+}
+
+fn terrain_surface(v: TerrainVertex, world: vec3<f32>) -> TerrainSurface {
+    let tag = mesh_functions::get_tag(v.instance);
+    var color = vec4<f32>(1.0);
+    @if(TERRAIN_LIGHT) {
+        let weight = f32(tag & 255u) / 255.0;
+        let rgb = mix(v.target_color.rgb, v.previous_color.rgb, weight);
+        color = vec4<f32>(srgb_to_linear(rgb), v.target_color.a);
+    }
+    return TerrainSurface(position_world_to_clip(world), world, v.uv, color, bitcast<f32>(tag & ~255u));
 }
 
 fn terrain_fog(in: TerrainSurface) -> AirFog {

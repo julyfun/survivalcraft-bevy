@@ -658,11 +658,13 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     for id in [LayerId::Cutout, LayerId::Plugin(1), LayerId::Plugin(2)] {
         assert_eq!(chunk.mesh(id).unwrap().count_vertices(), 24);
     }
-    graphics.cycle(STYLE);
-    assert!(layers.update(&graphics));
-    assert_eq!(layers.routes.fluid[18], 0);
+    for (option, water, leaves) in [(STYLE, 0, 2), (LEAVES, 0, 0), (STYLE, 1, 0), (LEAVES, 1, 2)] {
+        graphics.cycle(option);
+        assert!(layers.update(&graphics));
+        assert_eq!(layers.routes.fluid[18], water);
+        assert_eq!(layers.routes.cube[12], leaves);
+    }
     assert_eq!(before.fluid[18], 1);
-    assert_eq!(layers.routes.cube[12], 2);
     let ids = [
         LayerId::Opaque,
         LayerId::Cutout,
@@ -766,7 +768,8 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
 
     let key = IVec2::ZERO;
     let mut terrain = empty();
-    terrain.edit(IVec3::new(8, 70, 8), 18);
+    let cell = IVec3::new(8, 70, 8);
+    terrain.edit(cell, 18);
     terrain.chunks.get_mut(&key).unwrap().light =
         Some(sc_world::sections::LightSections::uniform(15));
     let mut app = stream_app(terrain);
@@ -774,7 +777,7 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
         .resource_mut::<Options>()
         .graphics
         .register(STYLE);
-    let check_layer = |app: &mut App, enabled: bool| {
+    let check_layers = |app: &mut App, expected: &[(LayerId, i32)]| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             app.update();
@@ -785,30 +788,29 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let chunk = &app.world().resource::<Landscape>().meshes[&key];
-        let expected = if enabled {
-            LayerId::Plugin(1)
-        } else {
-            LayerId::Cutout
-        };
-        assert!(chunk.layers.contains_key(&(expected, 4)));
-        assert_eq!(chunk.ground().count(), 1);
+        assert!(chunk.layers.keys().eq(expected));
+        assert_eq!(chunk.ground().count(), expected.len());
         assert_eq!(
             app.world_mut().query::<&Mesh3d>().iter(app.world()).count(),
-            1
+            expected.len()
         );
     };
-    check_layer(&mut app, false);
+    let vanilla = [(LayerId::Cutout, 4)];
+    let enhanced = [(LayerId::Plugin(1), 4)];
+    check_layers(&mut app, &vanilla);
     app.world_mut()
         .resource_mut::<SurfaceLayers>()
         .register(fluid_layer());
-    check_layer(&mut app, true);
-    for enabled in [false, true] {
+    check_layers(&mut app, &enhanced);
+    for expected in [&vanilla, &enhanced] {
         app.world_mut()
             .resource_mut::<Options>()
             .graphics
             .cycle(STYLE);
-        check_layer(&mut app, enabled);
+        check_layers(&mut app, expected);
     }
+    app.world_mut().resource_mut::<Terrain>().edit(cell, 0);
+    check_layers(&mut app, &[]);
 }
 
 #[test]
