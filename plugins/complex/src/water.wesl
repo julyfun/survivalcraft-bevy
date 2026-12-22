@@ -44,12 +44,12 @@ fn fragment(surface: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
             normalize(vec2<f32>(sun_dir.x, sun_dir.z) + vec2<f32>(1e-4, 0.0))
         )), 2.5);
         let horizon_glow = sun_color * (1.0 - sky_height) * low_sun * (0.25 + 1.25 * toward_sun);
-        let vis = horizontal * (1.0 - horizon) * day * sun_light;
+        let vis = horizontal * day * sun_light;
         glint = sun_color * (broad + crisp) * vis;
         sky = mix(clear_sky * light, (clear_sky * 0.45 + horizon_glow) * sun_light, low_sun * day * 0.72);
     }
     let water = mix(tint * vec3<f32>(0.85, 1.22, 1.28), tint, wave_fade);
-    let reflection_weight = fresnel * horizontal * (1.0 - horizon * 0.85);
+    let reflection_weight = fresnel * horizontal;
     let alpha = mix(0.32, 1.0, max(wave_fade, reflection_weight));
     let base = mix(water * alpha, sky, reflection_weight) / alpha;
     let fogged = world_fog::apply(air, vec4<f32>(base, alpha), surface.world, surface.color.a);

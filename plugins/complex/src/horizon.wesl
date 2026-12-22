@@ -24,7 +24,14 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
     let fog = world_fog::factor(world_fog::shared_fog, view.world_position.xyz, in.world_position);
     let strength = day * facing * (1.0 - saturate(fog * 0.55));
     let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(view_dir.y), 5.0);
-    let sky = world_fog::shared_fog.color.rgb * vec3<f32>(0.42, 0.68, 1.0);
-    let reflected_sky = mix(base.rgb, sky, fresnel * facing * (1.0 - saturate(fog)) * 0.3);
+    let sky_height = saturate(reflected.y * 0.5 + 0.5);
+    let clear_sky = world_fog::shared_fog.color.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.68, 1.0), sky_height);
+    let toward_sun = pow(saturate(dot(
+        normalize(vec2<f32>(reflected.x, reflected.z) + vec2<f32>(1e-4, 0.0)),
+        normalize(vec2<f32>(sun.x, sun.z) + vec2<f32>(1e-4, 0.0))
+    )), 2.5);
+    let horizon_glow = sun_color * (1.0 - sky_height) * low_sun * (0.25 + 1.25 * toward_sun);
+    let sky = mix(clear_sky, clear_sky * 0.45 + horizon_glow, low_sun * day * 0.72);
+    let reflected_sky = mix(base.rgb, sky, fresnel * facing * (1.0 - saturate(fog)));
     return vec4<f32>(reflected_sky + sun_color * (broad + core) * strength, base.a);
 }
