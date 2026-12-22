@@ -226,13 +226,11 @@ fn sync_materials(reflection: &PlanarReflection, materials: &mut Assets<TerrainM
         .flatten()
         .unwrap_or_else(|| reflection.fallback.clone());
     for (_, mat) in materials.iter_mut() {
-        if mat.alpha == AlphaMode::Blend {
-            if mat.reflection_texture != tex {
-                mat.reflection_texture = tex.clone();
-            }
-            if mat.reflection_uniform != reflection.uniform {
-                mat.reflection_uniform = reflection.uniform;
-            }
+        if mat.reflection_uniform != reflection.uniform {
+            mat.reflection_uniform = reflection.uniform;
+        }
+        if mat.alpha == AlphaMode::Blend && mat.reflection_texture != tex {
+            mat.reflection_texture = tex.clone();
         }
     }
 }
