@@ -789,7 +789,6 @@ fn cursor(
 #[cfg(feature = "client")]
 fn sun(
     game: Res<Session>,
-    mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut fog: Single<&mut DistanceFog, With<Player>>,
@@ -798,13 +797,7 @@ fn sun(
         clear.0 = client_presentation::MENU_CLEAR;
         return;
     }
-    let phase = game.environment.time_of_day * std::f32::consts::TAU;
-    let elevation = -phase.cos();
     let day = game.environment.sky;
-    sun.0.illuminance = 3900. * elevation.max(0.) * (1. - game.weather.precipitation);
-    sun.1.rotation = Transform::from_xyz(phase.cos(), elevation, 0.4)
-        .looking_at(Vec3::ZERO, Vec3::Y)
-        .rotation;
     ambient.brightness = 45. + 235. * day;
     let clear_sky = Vec3::new(0.035 + 0.425 * day, 0.05 + 0.63 * day, 0.105 + 0.805 * day);
     // Original overcast sky endpoint; the existing enhanced clear-sky palette

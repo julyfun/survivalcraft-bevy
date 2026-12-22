@@ -162,11 +162,11 @@ pub fn translation(p: [f32; 3]) -> Matrix {
         [p[0], p[1], p[2], 1.],
     ]
 }
-fn celestial(b: &mut Batch, input: &Input, fog: &Fog, color: [u8; 4], radius: f32, angle: f32) {
-    let color = scale(color, 1. - fog.sky_factor(input.eye));
-    if color[3] == 0 {
-        return;
-    }
+fn sun_angle(input: &Input) -> f32 {
+    let mid = input.starts[1] + ((input.starts[2] - input.starts[1]).rem_euclid(1.)) * 0.5;
+    std::f32::consts::PI * 2. * (input.time - mid.rem_euclid(1.))
+}
+fn celestial_axes(input: &Input, angle: f32) -> ([[f32; 4]; 4], [[f32; 4]; 4]) {
     let c = cos(-angle);
     let s = sin(-angle);
     let z = [
@@ -184,6 +184,21 @@ fn celestial(b: &mut Batch, input: &Input, fog: &Fog, color: [u8; 4], radius: f3
         [0., -s, c, 0.],
         [0., 0., 0., 1.],
     ];
+    (z, x)
+}
+pub fn sun_direction(input: &Input) -> [f32; 3] {
+    let (z, x) = celestial_axes(input, sun_angle(input));
+    let m = multiply(multiply(translation([0., 1., 0.]), z), x);
+    let p = [m[3][0], m[3][1], m[3][2]];
+    let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-6);
+    [p[0] / len, p[1] / len, p[2] / len]
+}
+fn celestial(b: &mut Batch, input: &Input, fog: &Fog, color: [u8; 4], radius: f32, angle: f32) {
+    let color = scale(color, 1. - fog.sky_factor(input.eye));
+    if color[3] == 0 {
+        return;
+    }
+    let (z, x) = celestial_axes(input, angle);
     let m = multiply(
         multiply(multiply(translation([0., 900., 0.]), z), x),
         translation(input.eye),
@@ -205,8 +220,7 @@ pub fn frame(input: Input, time: f64, moon: i32) -> Frame {
     let fog = air_fog::parameters(&input);
     let sky_light = sc_world::calendar::light(input.time, input.starts);
     let glow = air_fog::glow(&input, false).max(air_fog::glow(&input, true));
-    let mid = input.starts[1] + ((input.starts[2] - input.starts[1]).rem_euclid(1.)) * 0.5;
-    let angle = std::f32::consts::PI * 2. * (input.time - mid.rem_euclid(1.));
+    let angle = sun_angle(&input);
     let opposite = angle + std::f32::consts::PI;
     let sun_radius = lerp(90., 160., glow);
     let moon_radius = lerp(60., 80., glow);

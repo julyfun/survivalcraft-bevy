@@ -181,6 +181,7 @@ pub fn update(
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
     mut layers: Query<SkyLayerQuery>,
+    mut suns: Query<(&mut DirectionalLight, &mut Transform), With<sc_client::Sun>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut override_assets: ResMut<Assets<SkyOverrideMaterial>>,
@@ -241,6 +242,18 @@ pub fn update(
     let Some(dome) = materials.get(&display.materials[0]) else {
         return;
     };
+    let sun_dir = dome.extension.sun_dir.truncate();
+    if sun_dir != Vec3::ZERO {
+        let rain = display.frame.as_ref().map_or(0., |f| f.input.rain);
+        let rotation = Transform::from_translation(sun_dir)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .rotation;
+        let illuminance = 3900. * sun_dir.y.max(0.) * (1. - rain);
+        for (mut light, mut transform) in &mut suns {
+            light.illuminance = illuminance;
+            transform.rotation = rotation;
+        }
+    }
     for (entity, layer, _, _, has_override) in &layers {
         let i = layer.0 as usize;
         if let Some(entry) = overrides.selected(layer.0, &options.graphics) {
@@ -296,15 +309,7 @@ fn update_frame(
     materials: &mut Assets<SkyMaterial>,
 ) {
     let eye = Vec3::from_array(frame.input.eye);
-    let phase = frame.input.time * std::f32::consts::TAU;
-    let fallback = Vec3::new(phase.cos(), -phase.cos(), 0.4).normalize();
-    let sun_dir = frame.batches.iter().find(|batch| batch.texture == "Sun")
-        .and_then(|batch| {
-            (!batch.vertices.is_empty()).then(|| {
-                let sum = batch.vertices.iter().fold(Vec3::ZERO, |sum, vertex| sum + Vec3::from_array(vertex.p));
-                (sum / batch.vertices.len() as f32 - eye).normalize_or_zero()
-            })
-        }).filter(|direction| *direction != Vec3::ZERO).unwrap_or(fallback);
+    let sun_dir = Vec3::from_array(sky_parity::sun_direction(&frame.input));
     let density = crate::air_fog::parameters(&frame.input).fog_density;
     let key = Cache {
         backdrop,
