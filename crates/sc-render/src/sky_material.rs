@@ -7,13 +7,53 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use sc_client::options::GraphicsOptions;
+
+#[derive(Clone, Debug, Reflect, PartialEq, Eq, Hash, Default)]
+pub struct SkyKey {
+    pub fragment: Option<Handle<Shader>>,
+}
+
+pub struct SkyOverride {
+    pub option: &'static str,
+    pub enabled_value: &'static str,
+    pub requires: &'static [(&'static str, &'static str)],
+    pub layer: u8,
+    pub fragment: Handle<Shader>,
+    pub strength: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct SkyOverrides {
+    registered: Vec<SkyOverride>,
+}
+impl SkyOverrides {
+    pub fn register(&mut self, entry: SkyOverride) {
+        self.registered.push(entry);
+    }
+    pub fn selected(&self, layer: u8, graphics: &GraphicsOptions) -> Option<&SkyOverride> {
+        self.registered.iter().rev().find(|entry| {
+            entry.layer == layer
+                && entry.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
+                && graphics.selected(entry.option).id == entry.enabled_value
+        })
+    }
+}
+
 pub type SkyMaterial = ExtendedMaterial<StandardMaterial, SkyExtension>;
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)]
+#[bind_group_data(SkyKey)]
 pub struct SkyExtension {
     #[uniform(100)]
     pub fog_color: Vec4,
     #[uniform(100)]
     pub parameters: Vec4,
+    #[uniform(100)]
+    pub sun_dir: Vec4,
+    pub key: SkyKey,
+}
+impl From<&SkyExtension> for SkyKey {
+    fn from(extension: &SkyExtension) -> Self { extension.key.clone() }
 }
 impl MaterialExtension for SkyExtension {
     fn fragment_shader() -> ShaderRef {
@@ -29,8 +69,13 @@ impl MaterialExtension for SkyExtension {
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(shader) = key.bind_group_data.fragment
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader = shader;
+        }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(false);
             // StandardMaterial's bias is used only to retain original sky batch

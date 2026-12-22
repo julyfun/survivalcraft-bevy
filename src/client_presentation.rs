@@ -350,6 +350,7 @@ pub(super) fn install(
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
+        .init_resource::<sky_material::SkyOverrides>()
         .init_resource::<lightning_view::Override>()
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<hit_value_view::FontMaterial>::default())

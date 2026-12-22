@@ -158,8 +158,14 @@ pub fn setup(
     }
     commands.insert_resource(display);
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sky frame inputs, overrides and layer assets"
+)]
 pub fn update(
     game: Res<Session>,
+    options: Res<sc_client::options::Options>,
+    overrides: Res<sky_material::SkyOverrides>,
     air: Res<crate::air_fog_view::Presentation>,
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
@@ -180,6 +186,19 @@ pub fn update(
             visibility.set_if_neq(Visibility::Hidden);
         }
         return;
+    }
+    // Settings can change while the frame geometry remains cached.
+    for (i, handle) in display.materials.iter().enumerate() {
+        let selected = overrides.selected(i as u8, &options.graphics);
+        let fragment = selected.map(|entry| entry.fragment.clone());
+        let strength = selected.map_or(0., |entry| entry.strength);
+        let dirty = materials.get(handle).is_some_and(|material| {
+            material.extension.key.fragment != fragment || material.extension.sun_dir.w != strength
+        });
+        if dirty && let Some(mut material) = materials.get_mut(handle) {
+            material.extension.key.fragment = fragment;
+            material.extension.sun_dir.w = strength;
+        }
     }
     // The horizon can fade even when the sky frame is cached.
     if let Some(fog) = &air.fog
@@ -208,6 +227,24 @@ pub fn update(
         }
         sky_parity::frame(input, game.game_time, game.environment.moon)
     };
+    let eye = Vec3::from_array(frame.input.eye);
+    let phase = frame.input.time * std::f32::consts::TAU;
+    let fallback = Vec3::new(phase.cos(), -phase.cos(), 0.4).normalize();
+    let sun_dir = frame.batches.iter().find(|batch| batch.texture == "Sun")
+        .and_then(|batch| {
+            (!batch.vertices.is_empty()).then(|| {
+                let sum = batch.vertices.iter().fold(Vec3::ZERO, |sum, vertex| sum + Vec3::from_array(vertex.p));
+                (sum / batch.vertices.len() as f32 - eye).normalize_or_zero()
+            })
+        }).filter(|direction| *direction != Vec3::ZERO).unwrap_or(fallback);
+    for handle in &display.materials {
+        let dirty = materials.get(handle).is_some_and(|material| {
+            material.extension.sun_dir != sun_dir.extend(material.extension.sun_dir.w)
+        });
+        if dirty && let Some(mut material) = materials.get_mut(handle) {
+            material.extension.sun_dir = sun_dir.extend(material.extension.sun_dir.w);
+        }
+    }
     let density = crate::air_fog::parameters(&frame.input).fog_density;
     let key = Cache {
         backdrop,

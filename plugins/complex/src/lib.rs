@@ -1,10 +1,13 @@
 use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, GraphicsPage, Options, SHADERPACK, SHADERPACK_LABEL};
+use sc_render::sky_material::{SkyOverride, SkyOverrides};
 use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
 
 pub const COMPLEX: Choice = Choice { id: "complex", label: "ui-shaderpack-complex" };
 const WATER: &str = "complex.water";
 const LEAVES: &str = "complex.leaves";
+const SKY: &str = "complex.sky";
+const GODRAYS: &str = "complex.godrays";
 const ON: &str = "on";
 const SWITCH: [Choice; 2] = [
     Choice { id: ON, label: "ui-sound-on" },
@@ -25,9 +28,17 @@ pub fn client(app: &mut App) {
     });
     graphics.register_page_slot("complex", WATER, "ui-complex-water", &SWITCH);
     graphics.register_page_slot("complex", LEAVES, "ui-complex-leaves", &SWITCH);
+    graphics.register_page_slot("complex", SKY, "ui-complex-sky", &SWITCH);
+    graphics.register_page_slot("complex", GODRAYS, "ui-complex-godrays", &SWITCH);
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
     let water = shaders.add(Shader::from_wesl(include_str!("water.wesl"), "shaders/complex_water.wesl"));
     let leaves = shaders.add(Shader::from_wesl(include_str!("leaves.wesl"), "shaders/complex_leaves.wesl"));
+    let dome = shaders.add(Shader::from_wesl(include_str!("sky_dome.wesl"), "shaders/complex_sky_dome.wesl"));
+    let clouds = shaders.add(Shader::from_wesl(include_str!("sky_clouds.wesl"), "shaders/complex_sky_clouds.wesl"));
+    let mut sky = app.world_mut().resource_mut::<SkyOverrides>();
+    sky.register(SkyOverride { option: SKY, enabled_value: ON, requires: REQUIRES, layer: 0, fragment: dome.clone(), strength: 0. });
+    sky.register(SkyOverride { option: SKY, enabled_value: ON, requires: &[(SHADERPACK, COMPLEX.id), (GODRAYS, ON)], layer: 0, fragment: dome, strength: 1. });
+    sky.register(SkyOverride { option: SKY, enabled_value: ON, requires: REQUIRES, layer: 1, fragment: clouds, strength: 0. });
     let mut layers = app.world_mut().resource_mut::<SurfaceLayers>();
     layers.register(SurfaceLayer {
         option: WATER, enabled_value: ON, requires: REQUIRES,
