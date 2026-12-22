@@ -735,6 +735,14 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
+    window.loadGameVanillaWater = () => {
+        try { return localStorage.getItem("survivalcraft-vanilla-water") === "true"; }
+        catch { return false; }
+    };
+    window.saveGameVanillaWater = (value) => {
+        try { localStorage.setItem("survivalcraft-vanilla-water", String(value)); return true; }
+        catch { return false; }
+    };
     const horizonKey = "survivalcraft-horizon";
     window.loadGameHorizon = () => {
         try {

@@ -9,6 +9,25 @@ fn near_pixel(pixel: vec2<f32>, weight: f32) -> bool {
     let u = fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
     return u < weight / 255.0;
 }
+struct TerrainSurface {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) fade: f32,
+}
+
+fn terrain_fog(in: TerrainSurface) -> AirFog {
+    var air = shared_fog;
+    if in.fade < 0.0 {
+        if !near_pixel(in.position.xy, -in.fade) { discard; }
+    } else if in.fade > 0.0 && air.haze.y > 0.0 {
+        let end = min(in.fade, air.haze.x + 1.0 / air.haze.y);
+        air.haze.x = min(air.haze.x, end - 1.0);
+        air.haze.y = 1.0 / (end - air.haze.x);
+    }
+    return air;
+}
 fn tile_uv(uv:vec2<f32>,center:vec2<f32>)->vec2<f32> {
     if center.x<0.0 {return uv;}
     let half_tile=vec2<f32>((0.5-0.001)/16.0);

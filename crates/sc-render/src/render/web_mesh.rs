@@ -1,5 +1,5 @@
 //! Browser scheduling and mesh transport. Both clients build with ChunkMesh::build.
-use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, MeshBatch, Terrain};
+use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, MeshBatch, MeshLayout, Terrain};
 use sc_world::terrain::mesh_transfer;
 use bevy::{
     asset::RenderAssetUsages,
@@ -24,7 +24,7 @@ extern "C" {
 pub(super) struct Job(u32);
 
 impl Job {
-    pub(super) fn start(world: &Terrain, key: IVec2) -> Option<Self> {
+    pub(super) fn start(world: &Terrain, key: IVec2, layout: MeshLayout) -> Option<Self> {
         let id = reserveTerrainMesh();
         if id == 0 {
             return None;
@@ -39,6 +39,7 @@ impl Job {
             .collect();
         request.push(&Int32Array::from(sections.as_slice()));
         request.push(&JsValue::from_f64(f64::from(super::dark_area_brightness())));
+        request.push(&JsValue::from_bool(layout == MeshLayout::TerrainWithWater));
         postTerrainMesh(id, request);
         Some(Self(id))
     }
@@ -79,17 +80,18 @@ thread_local! {
 }
 
 pub fn build(request: Array) -> Array {
-    if request.length() > 0 {
-        let last = request.get(request.length() - 1);
-        if let Some(brightness) = last.as_f64() {
-            request.pop();
-            super::set_dark_area_brightness(brightness as f32);
-        }
-    }
+    let layout = if request.pop().is_truthy() {
+        MeshLayout::TerrainWithWater
+    } else {
+        MeshLayout::Terrain
+    };
+    super::set_dark_area_brightness(
+        request.pop().unchecked_into::<js_sys::Number>().value_of() as f32
+    );
     let sections = request.pop().unchecked_into::<Int32Array>();
     let batch = HALO.with_borrow_mut(|world| {
         let key = mesh_transfer::decode(request, world);
-        MeshBatch::build(world, key, &sections.to_vec())
+        MeshBatch::build(world, key, &sections.to_vec(), layout)
     });
     let output = Array::new();
     output.push(&sections);
@@ -109,25 +111,22 @@ fn encode_chunk(chunk: ChunkMesh) -> Array {
         .collect();
     result.push(&Int32Array::from(lamps.as_slice()));
     result.push(&encode_mesh(&chunk.terrain));
-    result.push(
-        &chunk
-            .fire
-            .as_ref()
-            .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
-    );
-    result.push(
-        &chunk
-            .cutout
-            .as_ref()
-            .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
-    );
+    for layer in [chunk.fire, chunk.cutout, chunk.water] {
+        result.push(
+            &layer
+                .as_ref()
+                .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
+        );
+    }
     result
 }
 
 fn decode_chunk(result: Array) -> ChunkMesh {
     let lamps = result.get(0).unchecked_into::<Int32Array>().to_vec();
-    let fire = result.get(2);
-    let cutout = result.get(3);
+    let layer = |index| {
+        let mesh = result.get(index);
+        (!mesh.is_null()).then(|| decode_mesh(mesh.unchecked_into()))
+    };
     ChunkMesh {
         lamps: lamps
             .chunks_exact(5)
@@ -140,9 +139,9 @@ fn decode_chunk(result: Array) -> ChunkMesh {
             })
             .collect(),
         terrain: decode_mesh(result.get(1).unchecked_into()),
-        cutout: (!cutout.is_null() && !cutout.is_undefined())
-            .then(|| decode_mesh(cutout.unchecked_into())),
-        fire: (!fire.is_null()).then(|| decode_mesh(fire.unchecked_into())),
+        fire: layer(2),
+        cutout: layer(3),
+        water: layer(4),
     }
 }
 

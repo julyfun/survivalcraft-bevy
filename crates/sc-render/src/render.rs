@@ -1,4 +1,4 @@
-use sc_client::client::Client;
+use sc_client::{client::Client, options::WaterStyle};
 use sc_world::terrain::{Terrain, key};
 use bevy::{
     asset::RenderAssetUsages,
@@ -41,8 +41,19 @@ const ATTRIBUTE_PACKED_COLOR: MeshVertexAttribute =
 const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
     MeshVertexAttribute::new("ScbPreviousColor", 988_540_918, VertexFormat::Unorm8x4);
 
+#[derive(Resource)]
+pub struct WaterSurfaceShader(pub Handle<Shader>);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum TerrainMode {
+    Opaque,
+    Mask,
+    Fire,
+    Water(Handle<Shader>),
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-#[bind_group_data(bool)]
+#[bind_group_data(TerrainMode)]
 pub struct TerrainMaterial {
     #[texture(0)]
     #[sampler(1)]
@@ -51,12 +62,12 @@ pub struct TerrainMaterial {
     alpha_cutoff: f32,
     #[storage(102, read_only, visibility(fragment))]
     shared_fog: Handle<ShaderBuffer>,
-    double_sided: bool,
+    mode: TerrainMode,
 }
 
-impl From<&TerrainMaterial> for bool {
+impl From<&TerrainMaterial> for TerrainMode {
     fn from(material: &TerrainMaterial) -> Self {
-        material.double_sided
+        material.mode.clone()
     }
 }
 
@@ -70,10 +81,10 @@ impl Material for TerrainMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.alpha_cutoff > 0. {
-            AlphaMode::Mask(self.alpha_cutoff)
-        } else {
-            AlphaMode::Opaque
+        match self.mode {
+            TerrainMode::Opaque => AlphaMode::Opaque,
+            TerrainMode::Mask | TerrainMode::Fire => AlphaMode::Mask(self.alpha_cutoff),
+            TerrainMode::Water(_) => AlphaMode::Blend,
         }
     }
 
@@ -91,8 +102,10 @@ impl Material for TerrainMaterial {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if key.bind_group_data {
-            descriptor.primitive.cull_mode = None;
+        match (key.bind_group_data, descriptor.fragment.as_mut()) {
+            (TerrainMode::Fire, _) => descriptor.primitive.cull_mode = None,
+            (TerrainMode::Water(shader), Some(fragment)) => fragment.shader = shader,
+            _ => {}
         }
         if layout.0.contains(ATTRIBUTE_PACKED_COLOR) {
             let packed = layout.0.get_layout(&[
@@ -113,6 +126,7 @@ struct StreamState {
     center: IVec2,
     radius: i32,
     stream_radius: i32,
+    layout: MeshLayout,
     terrain_revision: u64,
     chunks: usize,
 }
@@ -122,12 +136,17 @@ pub struct PublishedChunk {
     pub(crate) band: std::ops::Range<u16>,
     terrain: BTreeMap<i32, Entity>,
     cutout: BTreeMap<i32, Entity>,
+    water: BTreeMap<i32, Entity>,
     fire: BTreeMap<i32, Entity>,
 }
 
 impl PublishedChunk {
     fn ground(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.terrain.values().chain(self.cutout.values()).copied()
+        self.terrain
+            .values()
+            .chain(self.cutout.values())
+            .chain(self.water.values())
+            .copied()
     }
 
     pub(crate) fn surfaces(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
@@ -149,6 +168,7 @@ pub struct Landscape {
     pub has_lamps: bool,
     material: Handle<TerrainMaterial>,
     cutout_material: Handle<TerrainMaterial>,
+    water_material: Handle<TerrainMaterial>,
     fire_material: Handle<TerrainMaterial>,
     pub meshes: HashMap<IVec2, PublishedChunk>,
     horizon: horizon::Horizon,
@@ -179,7 +199,10 @@ impl Landscape {
 pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    atlas: Res<crate::world_texture::WorldAtlas>,
+    (atlas, water): (
+        Res<crate::world_texture::WorldAtlas>,
+        Res<WaterSurfaceShader>,
+    ),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain: ResMut<Assets<TerrainMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -192,19 +215,19 @@ pub fn setup(
         &mut meshes,
         &mut materials,
     );
-    let mask = 0.35;
-    let mut material = |image, alpha_cutoff, double_sided| {
+    let mut material = |image, mode| {
         terrain.add(TerrainMaterial {
             image,
-            alpha_cutoff,
+            alpha_cutoff: 0.35,
             shared_fog: Handle::default(),
-            double_sided,
+            mode,
         })
     };
     commands.insert_resource(Landscape {
-        material: material(atlas.image.clone(), 0., false),
-        cutout_material: material(atlas.image.clone(), mask, false),
-        fire_material: material(fire_texture, mask, true),
+        material: material(atlas.image.clone(), TerrainMode::Opaque),
+        cutout_material: material(atlas.image.clone(), TerrainMode::Mask),
+        water_material: material(atlas.image.clone(), TerrainMode::Water(water.0.clone())),
+        fire_material: material(fire_texture, TerrainMode::Fire),
         ..default()
     });
 }
@@ -577,22 +600,37 @@ pub const CORNERS: [[[i32; 3]; 4]; 6] = [
     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
 ];
 pub fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
-    let (mesh, _, lamps) = chunk_mesh_with_layout(world, k, None, false, false);
-    (mesh, lamps)
+    let mesh = chunk_mesh_with_layout(world, k, None, MeshLayout::Unified);
+    (mesh.terrain, mesh.lamps)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshLayout {
+    Unified,
+    Terrain,
+    TerrainWithWater,
+}
+
+impl From<WaterStyle> for MeshLayout {
+    fn from(style: WaterStyle) -> Self {
+        match style {
+            WaterStyle::Vanilla => Self::Terrain,
+            WaterStyle::Enhanced => Self::TerrainWithWater,
+        }
+    }
 }
 
 fn chunk_mesh_with_layout(
     world: &Terrain,
     k: IVec2,
     section: Option<i32>,
-    compact: bool,
-    split: bool,
-) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
+    layout: MeshLayout,
+) -> ChunkMesh {
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     let cache_light = crate::android_profile::cache_corner_light();
     #[cfg(not(all(target_os = "android", feature = "android-profile")))]
     let cache_light = !cfg!(target_arch = "wasm32");
-    terrain_mesh(world, k, None, section, cache_light, compact, split)
+    terrain_mesh(world, k, None, section, cache_light, layout)
 }
 
 pub fn block_mesh(world: &Terrain, cell: IVec3) -> Mesh {
@@ -610,10 +648,9 @@ pub fn block_mesh(world: &Terrain, cell: IVec3) -> Mesh {
         Some(cell),
         Some(cell.y >> 4),
         false,
-        false,
-        false,
+        MeshLayout::Unified,
     )
-    .0
+    .terrain
 }
 
 fn door_transform(data: u32) -> (Vec3, Quat, Vec3) {
@@ -658,8 +695,8 @@ impl MeshBuilder {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.indices.is_empty()
+    fn finish_nonempty(self) -> Option<Mesh> {
+        (!self.indices.is_empty()).then(|| self.finish())
     }
 
     #[inline]
@@ -702,10 +739,9 @@ fn terrain_mesh(
     cell: Option<IVec3>,
     section: Option<i32>,
     cache_light: bool,
-    compact: bool,
-    split: bool,
-) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
-    let mut output = BlockMesher::new(world, compact, split);
+    layout: MeshLayout,
+) -> ChunkMesh {
+    let mut output = BlockMesher::new(world, layout);
     let visible = |id| !matches!(id, 0 | 104 | 120 | sc_world::treasure::GENERATOR);
     let shaft = |coordinate: Option<i32>| coordinate.map_or(0..16, |n| (n & 15)..(n & 15) + 1);
     let sections = world.chunks[&k]
@@ -824,28 +860,36 @@ pub(crate) struct BlockMesher<'a> {
     world: &'a Terrain,
     opaque: MeshBuilder,
     cutout: MeshBuilder,
-    split: bool,
+    water: MeshBuilder,
+    layout: MeshLayout,
     lamps: Vec<(IVec3, u8, u8)>,
     light: [f32; 16],
 }
 impl<'a> BlockMesher<'a> {
-    pub(crate) fn new(world: &'a Terrain, compact: bool, split: bool) -> Self {
+    pub(crate) fn new(world: &'a Terrain, layout: MeshLayout) -> Self {
+        let compact = layout != MeshLayout::Unified;
         Self {
             world,
             opaque: MeshBuilder::new(compact),
             cutout: MeshBuilder::new(compact),
-            split,
+            water: MeshBuilder::new(compact),
+            layout,
             lamps: Vec::new(),
             light: sc_world::lighting::intensity_table(dark_area_brightness()),
         }
     }
-    pub(crate) fn finish(self) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
-        let cutout = (self.split && !self.cutout.is_empty()).then(|| self.cutout.finish());
-        (self.opaque.finish(), cutout, self.lamps)
+    pub(crate) fn finish(self) -> ChunkMesh {
+        ChunkMesh {
+            terrain: self.opaque.finish(),
+            cutout: self.cutout.finish_nonempty(),
+            water: self.water.finish_nonempty(),
+            lamps: self.lamps,
+            fire: None,
+        }
     }
 
     fn output(&mut self, cutout: bool) -> &mut MeshBuilder {
-        if self.split && cutout {
+        if self.layout != MeshLayout::Unified && cutout {
             &mut self.cutout
         } else {
             &mut self.opaque
@@ -1176,7 +1220,14 @@ impl<'a> BlockMesher<'a> {
             {
                 continue;
             }
-            let out = self.output(!cube_is_opaque);
+            let out = if self.layout == MeshLayout::TerrainWithWater
+                && fluid_surface.is_some()
+                && sc_world::fluids::is_water(id)
+            {
+                &mut self.water
+            } else {
+                self.output(!cube_is_opaque)
+            };
             let offset = out.pos.len() as u32;
             let (slot, tint) = fixed.unwrap_or_else(|| {
                 face_material(
@@ -1450,23 +1501,21 @@ fn fire_mesh(world: &Terrain, k: IVec2, points: impl Iterator<Item = IVec3>) -> 
 // Limit browser work and uploads to one complete chunk at a time.
 const MAX_MESH_JOBS: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
 
-struct ChunkMesh {
-    terrain: Mesh,
+pub(crate) struct ChunkMesh {
+    pub(crate) terrain: Mesh,
+    water: Option<Mesh>,
     cutout: Option<Mesh>,
     lamps: Vec<(IVec3, u8, u8)>,
     fire: Option<Mesh>,
 }
 
 impl ChunkMesh {
-    fn build(world: &Terrain, key: IVec2, sy: i32, fires: &[IVec3]) -> Self {
+    fn build(world: &Terrain, key: IVec2, sy: i32, fires: &[IVec3], layout: MeshLayout) -> Self {
         #[cfg(all(target_os = "android", feature = "android-profile"))]
         let _profile = bevy::render::android_profile::Section::enter(c"SCB build chunk mesh");
-        let (terrain, cutout, lamps) = chunk_mesh_with_layout(world, key, Some(sy), true, true);
         Self {
-            terrain,
-            cutout,
-            lamps,
             fire: fire_mesh(world, key, fires.iter().copied().filter(|p| p.y >> 4 == sy)),
+            ..chunk_mesh_with_layout(world, key, Some(sy), layout)
         }
     }
 }
@@ -1476,7 +1525,7 @@ struct MeshBatch {
     parts: BTreeMap<i32, ChunkMesh>,
 }
 impl MeshBatch {
-    fn build(world: &Terrain, k: IVec2, sections: &[i32]) -> Self {
+    fn build(world: &Terrain, k: IVec2, sections: &[i32], layout: MeshLayout) -> Self {
         let full = sections.is_empty();
         let mut parts = BTreeMap::new();
         let fires = world.chunks[&k].positions_of(104);
@@ -1484,7 +1533,7 @@ impl MeshBatch {
             .matching_sections(|_| true)
             .filter(|sy| full || sections.contains(sy))
         {
-            parts.insert(sy, ChunkMesh::build(world, k, sy, &fires));
+            parts.insert(sy, ChunkMesh::build(world, k, sy, &fires, layout));
         }
         Self {
             sections: sections.to_vec(),
@@ -1539,7 +1588,11 @@ fn split_chunk_mesh_routes_opaque_cubes_and_cutout_blocks_separately() {
     world.edit(IVec3::new(10, 90, 10), 19); // tall grass (crossed plant)
     world.collidable[23] = false;
     world.edit(IVec3::new(12, 90, 12), 23); // non-collidable stick block -> cutout
-    let (opaque, cutout, _) = chunk_mesh_with_layout(&world, IVec2::ZERO, None, true, true);
+    let ChunkMesh {
+        terrain: opaque,
+        cutout,
+        ..
+    } = chunk_mesh_with_layout(&world, IVec2::ZERO, None, MeshLayout::Terrain);
     let cutout = cutout.expect("cutout mesh should be generated for leaves and plants");
     assert_eq!(opaque.count_vertices(), 24, "opaque cube has 6 faces * 4 verts");
     assert!(
@@ -1603,7 +1656,7 @@ impl MeshJobs {
         ready
     }
 
-    fn queue(&mut self, world: &mut Terrain, region: MeshRange) {
+    fn queue(&mut self, world: &mut Terrain, region: MeshRange, layout: MeshLayout) {
         let available = MAX_MESH_JOBS - self.0.len();
         if available == 0 || world.dirty.is_empty() {
             return;
@@ -1632,7 +1685,7 @@ impl MeshJobs {
         }
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         needed.retain(|&k| {
-            let Some(job) = web_mesh::Job::start(world, k) else {
+            let Some(job) = web_mesh::Job::start(world, k, layout) else {
                 return true;
             };
             world.dirty.remove(&k);
@@ -1654,7 +1707,7 @@ impl MeshJobs {
                 k,
                 MeshJob::Local(
                     AsyncComputeTaskPool::get()
-                        .spawn(async move { MeshBatch::build(&snapshot, k, &sections) }),
+                        .spawn(async move { MeshBatch::build(&snapshot, k, &sections, layout) }),
                 ),
             );
         }
@@ -1699,12 +1752,16 @@ pub fn stream(
         center,
         radius,
         stream_radius,
+        layout: options.water_style.into(),
         terrain_revision: client.terrain_revision,
         chunks: world.chunks.len(),
     };
-    let brightness_changed = set_dark_area_brightness(options.dark_area_brightness());
     let scene = &mut *scene;
-    if brightness_changed {
+    let rebuild = set_dark_area_brightness(options.dark_area_brightness())
+        || scene
+            .last_stream
+            .is_some_and(|previous| previous.layout != state.layout);
+    if rebuild {
         scene.jobs.0.clear();
         world.meshing.clear();
         world.partial.clear();
@@ -1715,7 +1772,7 @@ pub fn stream(
             }
         }
     }
-    if !brightness_changed
+    if !rebuild
         && scene.last_stream == Some(state)
         && scene.jobs.0.is_empty()
         && world.dirty.is_empty()
@@ -1786,7 +1843,12 @@ pub fn stream(
             .map(|(tag, &visibility, _)| (MeshTag::new(tag.value & !255), visibility))
             .unwrap_or((MeshTag::default(), Visibility::Hidden));
         let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
-        for layer in [&mut chunk.terrain, &mut chunk.cutout, &mut chunk.fire] {
+        for layer in [
+            &mut chunk.terrain,
+            &mut chunk.cutout,
+            &mut chunk.water,
+            &mut chunk.fire,
+        ] {
             layer.retain(|sy, e| {
                 if replace(sy) && !batch.parts.contains_key(sy) {
                     commands.entity(*e).despawn();
@@ -1805,6 +1867,7 @@ pub fn stream(
             ChunkMesh {
                 terrain,
                 cutout,
+                water,
                 lamps,
                 fire,
             },
@@ -1821,6 +1884,7 @@ pub fn stream(
                     (terrain.count_vertices() > 0).then_some(terrain),
                 ),
                 (&mut chunk.cutout, &scene.cutout_material, cutout),
+                (&mut chunk.water, &scene.water_material, water),
                 (&mut chunk.fire, &scene.fire_material, fire),
             ] {
                 let Some(mut mesh) = mesh else {
@@ -1867,7 +1931,7 @@ pub fn stream(
         last_stream,
         ..
     } = scene;
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, state.layout);
     *last_stream = Some(StreamState {
         chunks: world.chunks.len(),
         ..state

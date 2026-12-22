@@ -1,6 +1,6 @@
 //! Replica-only moving geometry. Preserve valid lighting and bridge settling
 //! until the replacement static mesh is ready, including at low render rates.
-use crate::render::{BlockMesher, NORMALS};
+use crate::render::{BlockMesher, MeshLayout, NORMALS};
 use bevy::{platform::time::Instant, prelude::*};
 use sc_world::{
     moving_blocks::{Kind, Set},
@@ -34,7 +34,7 @@ pub fn mesh(world: &Terrain, set: &Set, anchor: IVec3) -> Option<Mesh> {
         .map(|b| (anchor + IVec3::from(b.offset), b.value))
         .collect();
     let read = |p| blocks.get(&p).copied().unwrap_or(0);
-    let mut output = BlockMesher::new(world, false, false);
+    let mut output = BlockMesher::new(world, MeshLayout::Unified);
     let mut known = true;
     for block in &set.blocks {
         let origin = IVec3::from(block.offset);
@@ -69,7 +69,7 @@ pub fn mesh(world: &Terrain, set: &Set, anchor: IVec3) -> Option<Mesh> {
             return None;
         }
     }
-    let mut mesh = output.finish().0;
+    let mut mesh = output.finish().terrain;
     mesh.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
     Some(mesh)
 }

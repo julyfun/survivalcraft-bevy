@@ -6,9 +6,10 @@ pub(super) fn register() {
 }
 
 #[cfg(feature = "client")]
-pub(super) fn install_client(_app: &mut bevy::app::App) {
+pub(super) fn install_client(app: &mut bevy::app::App) {
+    app.add_plugins(sc_dawnlight_water::client);
     #[cfg(feature = "wind")]
-    _app.add_plugins(sc_wind::client);
+    app.add_plugins(sc_wind::client);
 }
 
 #[cfg(feature = "client")]
@@ -20,6 +21,7 @@ pub(super) fn locale(
         requested,
         preference,
         &[
+            sc_dawnlight_water::LOCALES,
             #[cfg(feature = "wind")]
             sc_wind::LOCALES,
         ],

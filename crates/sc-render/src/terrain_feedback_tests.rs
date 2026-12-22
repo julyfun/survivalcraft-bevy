@@ -25,8 +25,9 @@ fn cached_corner_light_matches_uncached_chunk_colors() {
         }
     }
     world.edit(IVec3::new(15, sc_core::WORLD_HEIGHT - 1, 15), 3);
-    let reference = terrain_mesh(&world, IVec2::ZERO, None, None, false, false, false).0;
-    let cached = terrain_mesh(&world, IVec2::ZERO, None, None, true, false, false).0;
+    let reference =
+        terrain_mesh(&world, IVec2::ZERO, None, None, false, MeshLayout::Unified).terrain;
+    let cached = terrain_mesh(&world, IVec2::ZERO, None, None, true, MeshLayout::Unified).terrain;
     let colors = |mesh: Mesh| match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
         VertexAttributeValues::Float32x4(values) => values.clone(),
         _ => panic!("Missing terrain vertex colors"),
@@ -312,13 +313,13 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     };
 
     world.edit(grass, 19);
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, MeshLayout::Terrain);
     assert!(world.mesh_pending(k));
     world.edit(grass + 16 * IVec3::Y, 3);
     assert!(collect(&mut jobs, &mut world).is_empty());
     assert!(world.mesh_pending(k), "new edit remains queued");
 
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, MeshLayout::Terrain);
     let after_edit = collect(&mut jobs, &mut world);
     assert_eq!(after_edit[0].0, k);
     assert_eq!(after_edit[0].1.sections, [4, 5]);
@@ -327,7 +328,7 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     assert!(!world.mesh_pending(k));
 
     world.edit(grass, 0);
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, MeshLayout::Terrain);
     assert!(
         jobs.collect(
             &mut world,
@@ -355,7 +356,7 @@ fn mesh_jobs_wait_for_initial_light() {
         radial: false,
     };
     let mut jobs = MeshJobs::default();
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, MeshLayout::Terrain);
     assert!(jobs.0.is_empty());
 
     sc_client::client::apply_light(
@@ -371,7 +372,7 @@ fn mesh_jobs_wait_for_initial_light() {
         },
     )
     .unwrap();
-    jobs.queue(&mut world, region);
+    jobs.queue(&mut world, region, MeshLayout::Terrain);
     assert_eq!(jobs.0.len(), 1);
     assert!(world.meshing.contains(&key));
 }
@@ -551,6 +552,48 @@ fn leaf_seasons_match_original_item_colors_and_do_not_amplify_blue_channels() {
 }
 
 #[test]
+fn water_layer_only_moves_liquid_faces() {
+    for id in [18, 226, 229, 232, 233, 92] {
+        let mut world = empty();
+        world.edit(IVec3::new(8, 90, 8), id);
+        let build = |layout| chunk_mesh_with_layout(&world, IVec2::ZERO, None, layout);
+        let original = build(MeshLayout::Terrain);
+        let enhanced = build(MeshLayout::TerrainWithWater);
+        assert!(original.water.is_none());
+        let vertices = |mesh: &Option<Mesh>| mesh.as_ref().map_or(0, Mesh::count_vertices);
+        assert_eq!(
+            vertices(&enhanced.water),
+            if id == 92 { 0 } else { 24 },
+            "{id}"
+        );
+        assert_eq!(
+            vertices(&enhanced.cutout),
+            match id {
+                232 | 233 => 8,
+                92 => 24,
+                _ => 0,
+            },
+            "{id}"
+        );
+        assert_eq!(
+            vertices(&original.cutout),
+            vertices(&enhanced.water) + vertices(&enhanced.cutout)
+        );
+        assert_eq!(
+            original.terrain.count_vertices(),
+            enhanced.terrain.count_vertices()
+        );
+        assert_eq!(
+            enhanced.terrain.count_vertices() > 0,
+            matches!(id, 226 | 229)
+        );
+        if let Some(water) = enhanced.water {
+            assert_eq!(water.indices().unwrap().len(), 6 * 2 * 2 * 3);
+        }
+    }
+}
+
+#[test]
 fn water_and_magma_preserve_zero_height_corners_on_a_ledge() {
     for id in [18, 92] {
         let mut w = empty();
@@ -589,20 +632,7 @@ fn birch_winter_summer_boundary_keeps_both_original_alpha_faces() {
     }
 }
 
-#[test]
-fn client_waits_for_first_light_before_meshing_received_chunks() {
-    use std::time::{Duration, Instant};
-
-    let mut terrain = Terrain::new(42, true);
-    let available = IVec2::new(4, 0);
-    let published = IVec2::new(sc_world::protocol::VIEW_RADIUS, 0);
-    let stale = published + IVec2::X;
-    for key in [available, published, stale] {
-        terrain
-            .chunks
-            .insert(key, sc_world::terrain::Chunk::empty());
-    }
-    terrain.edit(IVec3::new(available.x * 16, 70, 0), 7);
+fn stream_app(mut terrain: Terrain) -> App {
     terrain.replica = true;
     let welcome = sc_client::client::Welcome::menu();
     let mut player = welcome.you;
@@ -619,6 +649,65 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Landscape>()
         .add_systems(Update, stream);
+    app
+}
+
+#[test]
+fn water_style_switch_replaces_the_layer_without_a_terrain_edit() {
+    use std::time::{Duration, Instant};
+
+    let key = IVec2::ZERO;
+    let mut terrain = empty();
+    terrain.edit(IVec3::new(8, 70, 8), 18);
+    terrain.chunks.get_mut(&key).unwrap().light =
+        Some(sc_world::sections::LightSections::uniform(15));
+    let mut app = stream_app(terrain);
+    for style in [
+        WaterStyle::Enhanced,
+        WaterStyle::Vanilla,
+        WaterStyle::Enhanced,
+    ] {
+        app.world_mut()
+            .resource_mut::<sc_client::options::Options>()
+            .water_style = style;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.update();
+            if !app.world().resource::<Terrain>().mesh_pending(key) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let chunk = &app.world().resource::<Landscape>().meshes[&key];
+        assert_eq!(
+            chunk.water.len(),
+            usize::from(style == WaterStyle::Enhanced)
+        );
+        assert_eq!(
+            chunk.cutout.len(),
+            usize::from(style == WaterStyle::Vanilla)
+        );
+        assert_eq!(chunk.ground().count(), 1);
+        assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 1);
+    }
+}
+
+#[test]
+fn client_waits_for_first_light_before_meshing_received_chunks() {
+    use std::time::{Duration, Instant};
+
+    let mut terrain = Terrain::new(42, true);
+    let available = IVec2::new(4, 0);
+    let published = IVec2::new(sc_world::protocol::VIEW_RADIUS, 0);
+    let stale = published + IVec2::X;
+    for key in [available, published, stale] {
+        terrain
+            .chunks
+            .insert(key, sc_world::terrain::Chunk::empty());
+    }
+    terrain.edit(IVec3::new(available.x * 16, 70, 0), 7);
+    let mut app = stream_app(terrain);
     app.update();
     {
         let terrain = app.world().resource::<Terrain>();

@@ -162,12 +162,20 @@ impl HorizonOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterStyle {
+    Vanilla,
+    Enhanced,
+}
+
 #[derive(Resource, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub performance: bool,
     #[serde(alias = "seed_gen")]
     pub horizon: HorizonOptions,
+    pub water_style: WaterStyle,
     pub vsync: bool,
     pub dark_area_brightness: f32,
     pub move_sensitivity: f32,
@@ -190,6 +198,7 @@ impl Default for Options {
         Self {
             performance: true,
             horizon: HorizonOptions::default(),
+            water_style: WaterStyle::Enhanced,
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             move_sensitivity: crate::sensitivity::DEFAULT,
