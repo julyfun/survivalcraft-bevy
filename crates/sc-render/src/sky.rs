@@ -167,6 +167,8 @@ type SkyLayerQuery = (
     &'static mut Visibility,
     Has<MeshMaterial3d<SkyOverrideMaterial>>,
 );
+type SunLightQuery = (&'static mut DirectionalLight, &'static mut Transform);
+type SunLightFilter = (With<sc_client::Sun>, Without<SkyLayer>);
 
 #[expect(
     clippy::too_many_arguments,
@@ -181,7 +183,7 @@ pub fn update(
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
     mut layers: Query<SkyLayerQuery>,
-    mut suns: Query<(&mut DirectionalLight, &mut Transform), With<sc_client::Sun>>,
+    mut suns: Query<SunLightQuery, SunLightFilter>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut override_assets: ResMut<Assets<SkyOverrideMaterial>>,
