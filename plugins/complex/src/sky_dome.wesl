@@ -17,7 +17,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let sunset = 1.0 - smoothstep(0.05, 0.5, abs(sun.y));
     let horizon = exp(-abs(direction.y) * 5.0);
     let warm = vec3<f32>(0.68, 0.20, 0.055) * sunset * horizon * pow(alignment, 3.0);
-    let mie = pow(alignment, 24.0) * 0.16 + pow(alignment, 180.0) * 0.35;
+    let mie = pow(alignment, 24.0) * 0.16 + pow(alignment, 180.0) * 1.4;
     let halo = vec3<f32>(1.0, 0.55, 0.22) * mie * sky.sun_dir.w * smoothstep(-0.1, 0.08, sun.y);
     var fog = sky.parameters.x;
     if sky.parameters.y > 0.0 {

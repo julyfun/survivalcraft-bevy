@@ -8,6 +8,7 @@ use bevy::{
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
+    render::render_resource::BlendState,
     window::WindowRef,
 };
 use sc_client::{Player, Session, client::Client};
@@ -144,12 +145,12 @@ fn spawn_camera_attachments(
 pub fn sync_overlay_camera(
     main: Option<
         Single<
-            (&mut Camera, Ref<RenderTarget>, Ref<Projection>, Ref<Msaa>),
+            (&mut Camera, Ref<RenderTarget>, Ref<Projection>, Ref<Msaa>, Has<bevy::camera::Hdr>),
             (With<Player>, Without<FirstPersonCamera>),
         >,
     >,
-    ui: Query<
-        (&Camera, &RenderTarget, &Msaa),
+    mut ui: Query<
+        (&mut Camera, &RenderTarget, &Msaa),
         (
             With<IsDefaultUiCamera>,
             Without<Player>,
@@ -162,18 +163,23 @@ pub fn sync_overlay_camera(
         &mut Projection,
         &mut Msaa,
         Ref<FirstPersonCamera>,
-    )>,
+    ), Without<IsDefaultUiCamera>>,
     hand: Query<&Visibility, With<Hand>>,
     held: Query<&Visibility, With<Held>>,
 ) {
     let Some(main) = main else {
+        if let Ok((mut camera, _, _)) = ui.single_mut()
+            && !matches!(camera.output_mode, CameraOutputMode::Write { blend_state: None, clear_color: ClearColorConfig::Default })
+        {
+            camera.output_mode = default();
+        }
         return;
     };
-    let (mut main_cam, main_target, main_proj, main_msaa) = main.into_inner();
+    let (mut main_cam, main_target, main_proj, main_msaa, main_hdr) = main.into_inner();
     // Only the final UI camera needs to present the shared window texture.
     let primary =
         |target: &RenderTarget| matches!(target, RenderTarget::Window(WindowRef::Primary));
-    let shared = *main_msaa == Msaa::Off
+    let shared = !main_hdr && *main_msaa == Msaa::Off
         && primary(&main_target)
         && ui.single().is_ok_and(|(camera, target, msaa)| {
             camera.is_active
@@ -192,6 +198,26 @@ pub fn sync_overlay_camera(
     let visible = hand.iter().any(|v| *v != Visibility::Hidden)
         || held.iter().any(|v| *v != Visibility::Hidden);
     let active = main_cam.is_active && visible;
+    if let Ok((mut camera, _, _)) = ui.single_mut() {
+        if main_hdr {
+            if !matches!(camera.output_mode, CameraOutputMode::Write { blend_state: Some(BlendState::ALPHA_BLENDING), clear_color: ClearColorConfig::None }) {
+                camera.output_mode = CameraOutputMode::Write { blend_state: Some(BlendState::ALPHA_BLENDING), clear_color: ClearColorConfig::None };
+            }
+            let needs_clear = !active;
+            if needs_clear && !matches!(camera.clear_color, ClearColorConfig::Custom(color) if color == Color::NONE) {
+                camera.clear_color = ClearColorConfig::Custom(Color::NONE);
+            } else if !needs_clear && !matches!(camera.clear_color, ClearColorConfig::None) {
+                camera.clear_color = ClearColorConfig::None;
+            }
+        } else {
+            if !matches!(camera.output_mode, CameraOutputMode::Write { blend_state: None, clear_color: ClearColorConfig::Default }) {
+                camera.output_mode = default();
+            }
+            if !matches!(camera.clear_color, ClearColorConfig::None) {
+                camera.clear_color = ClearColorConfig::None;
+            }
+        }
+    }
     for (mut cam, mut target, mut proj, mut msaa, marker) in &mut overlay {
         let added = marker.is_added();
         if cam.is_active != active {
@@ -199,7 +225,15 @@ pub fn sync_overlay_camera(
         }
         if added || main_cam.is_changed() {
             cam.viewport.clone_from(&main_cam.viewport);
-            cam.output_mode = main_cam.output_mode;
+        }
+        let overlay_skip = main_hdr || shared;
+        if overlay_skip != matches!(cam.output_mode, CameraOutputMode::Skip) {
+            cam.output_mode = if overlay_skip { CameraOutputMode::Skip } else { main_cam.output_mode };
+        }
+        if main_hdr && !matches!(cam.clear_color, ClearColorConfig::Custom(color) if color == Color::NONE) {
+            cam.clear_color = ClearColorConfig::Custom(Color::NONE);
+        } else if !main_hdr && !matches!(cam.clear_color, ClearColorConfig::None) {
+            cam.clear_color = ClearColorConfig::None;
         }
         if added || main_target.is_changed() {
             *target = (*main_target).clone();

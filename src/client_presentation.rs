@@ -351,6 +351,7 @@ pub(super) fn install(
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
         .init_resource::<sky_material::SkyOverrides>()
+        .init_resource::<sc_render::camera_effects::CameraEffects>()
         .init_resource::<lightning_view::Override>()
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<hit_value_view::FontMaterial>::default())
@@ -737,6 +738,7 @@ pub(super) fn install(
     app.add_systems(
         PostUpdate,
         (
+            sc_render::camera_effects::apply_camera_effects.before(first_person::sync_overlay_camera),
             first_person::sync_overlay_camera.before(bevy::camera::CameraUpdateSystems),
             player_names::update
                 .run_if(world_active)

@@ -11,6 +11,7 @@ pub mod block_debris_view;
 pub mod burnt_debris;
 pub mod burnt_view;
 pub use sc_client::camera_motion;
+pub mod camera_effects;
 pub mod campfire_particles;
 pub mod campfire_view;
 pub mod clothing_view;
