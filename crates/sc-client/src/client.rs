@@ -196,11 +196,7 @@ impl Welcome {
         world.replica = true;
         world.set_environment(self.environment.clone());
         world.weather = self.weather.clone();
-        for (&id, block) in &catalog.blocks {
-            world.tiles[id as usize] = block.tile;
-            world.collidable[id as usize] = block.collidable;
-            world.ray_flags[id as usize] = block.ray_flags;
-        }
+        world.configure_blocks(catalog);
         world
     }
 }
@@ -2593,4 +2589,27 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     assert_eq!(pose.angles.head, Vec2::ZERO);
     assert_eq!(pose.angles.hand1, Vec3::ZERO);
     assert_eq!(pose.angles.hand2, Vec3::ZERO);
+}
+
+#[cfg(test)]
+#[test]
+fn replica_block_properties_match_authority() {
+    let mut catalog = sc_world::catalog::Catalog::load(
+        std::path::Path::new(env!("SC_WORKSPACE_ROOT"))
+            .join("assets")
+            .as_path(),
+    )
+    .unwrap();
+    let block = catalog.blocks.values_mut().next().unwrap();
+    block.collidable = false;
+    block.friction = 0.2;
+    block.no_smooth_rise = true;
+    let mut authority = Terrain::new(0, false);
+    authority.configure_blocks(&catalog);
+    let replica = Welcome::menu().replica(&catalog);
+    assert_eq!(authority.collidable, replica.collidable);
+    assert_eq!(authority.friction, replica.friction);
+    assert_eq!(authority.no_smooth_rise, replica.no_smooth_rise);
+    assert_eq!(authority.tiles, replica.tiles);
+    assert_eq!(authority.ray_flags, replica.ray_flags);
 }

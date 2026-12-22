@@ -20,6 +20,9 @@ pub fn encode(world: &Terrain, key: IVec2) -> Array {
         ][..],
     ));
     request.push(&Uint8Array::from(&world.tiles[..]));
+    request.push(&Uint8Array::from(
+        &super::encode_collidable(&world.collidable)[..],
+    ));
     let previous = SENT.take();
     let mut sent = HashMap::with_capacity(9);
     for k in Terrain::mesh_halo(key) {
@@ -57,8 +60,14 @@ pub fn decode(request: Array, world: &mut Terrain) -> IVec2 {
         .get(1)
         .unchecked_into::<Uint8Array>()
         .copy_to(&mut world.tiles);
+    let mut collidable = [0; 1024];
+    request
+        .get(2)
+        .unchecked_into::<Uint8Array>()
+        .copy_to(&mut collidable);
+    world.collidable = super::decode_collidable(&collidable);
     let mut halo = Vec::with_capacity(9);
-    for entry in request.iter().skip(2) {
+    for entry in request.iter().skip(3) {
         let entry: Array = entry.unchecked_into();
         let key: Int32Array = entry.get(0).unchecked_into();
         let key = IVec2::new(key.get_index(0), key.get_index(1));

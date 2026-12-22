@@ -6,6 +6,28 @@ use std::collections::{HashMap, HashSet};
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod mesh_transfer;
 
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-preview")))]
+fn encode_collidable(values: &[bool; 1024]) -> [u8; 1024] {
+    values.map(u8::from)
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-preview")))]
+fn decode_collidable(bytes: &[u8; 1024]) -> [bool; 1024] {
+    bytes.map(|value| value != 0)
+}
+
+#[cfg(test)]
+#[test]
+fn mesh_collidable_round_trip_matches_snapshot() {
+    let mut world = Terrain::new(0, false);
+    world.collidable[17] = false;
+    let snapshot = world.mesh_snapshot([]);
+    assert_eq!(
+        decode_collidable(&encode_collidable(&world.collidable)),
+        snapshot.collidable
+    );
+}
+
 pub fn solid(id: u16) -> bool {
     id != 0 && id != 18
 }
