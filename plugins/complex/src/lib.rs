@@ -1,6 +1,6 @@
 use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, GraphicsPage, Options, SHADERPACK, SHADERPACK_LABEL};
-use sc_render::camera_effects::{CameraEffect, CameraEffects};
+use sc_render::camera_effects::{CameraEffect, CameraEffects, ShadowRule};
 use sc_render::sky_material::{SkyOverride, SkyOverrides};
 use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
 
@@ -10,6 +10,7 @@ const LEAVES: &str = "complex.leaves";
 const SKY: &str = "complex.sky";
 const GODRAYS: &str = "complex.godrays";
 const POST: &str = "complex.post";
+const SHADOW: &str = "complex.shadow";
 const ON: &str = "on";
 const SWITCH: [Choice; 2] = [
     Choice { id: ON, label: "ui-sound-on" },
@@ -34,11 +35,15 @@ pub fn client(app: &mut App) {
     graphics.register_page_slot("complex", GODRAYS, "ui-complex-godrays", &SWITCH);
     graphics.register_page_slot("complex", POST, "ui-complex-post", &SWITCH);
     graphics.set_default(POST, if cfg!(any(target_arch = "wasm32", target_os = "android")) { "off" } else { ON });
-    app.world_mut().resource_mut::<CameraEffects>().register(CameraEffect {
+    graphics.register_page_slot("complex", SHADOW, "ui-complex-shadow", &SWITCH);
+    graphics.set_default(SHADOW, "off");
+    let mut effects = app.world_mut().resource_mut::<CameraEffects>();
+    effects.register(CameraEffect {
         option: POST, enabled_value: ON, requires: REQUIRES,
         tonemapping: bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         bloom_intensity: 0.15,
     });
+    effects.register_shadow(ShadowRule { option: SHADOW, enabled_value: ON, requires: REQUIRES });
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
     let water = shaders.add(Shader::from_wesl(include_str!("water.wesl"), "shaders/complex_water.wesl"));
     let leaves = shaders.add(Shader::from_wesl(include_str!("leaves.wesl"), "shaders/complex_leaves.wesl"));

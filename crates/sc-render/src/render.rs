@@ -94,7 +94,15 @@ impl Material for TerrainMaterial {
     }
 
     fn enable_shadows() -> bool {
-        false
+        true
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/terrain_shadow.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/terrain_shadow.wesl".into()
     }
 
     fn specialize(

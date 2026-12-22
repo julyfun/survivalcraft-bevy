@@ -352,6 +352,7 @@ pub(super) fn install(
         .init_resource::<sky::Override>()
         .init_resource::<sky_material::SkyOverrides>()
         .init_resource::<sc_render::camera_effects::CameraEffects>()
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1024 })
         .init_resource::<lightning_view::Override>()
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<hit_value_view::FontMaterial>::default())

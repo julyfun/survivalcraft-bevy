@@ -1,4 +1,7 @@
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::{
+    mesh_view_bindings::{lights, view},
+    shadows::fetch_directional_shadow,
+};
 import constants::MATERIAL_BIND_GROUP;
 import package::shaders::world_fog;
 
@@ -20,7 +23,24 @@ fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
 
     let air = world_fog::terrain_fog(in);
     let light = world_fog::linear_to_srgb(in.color.rgb);
-    var color = vec4<f32>(light * world_fog::linear_to_srgb(tex.rgb), 1.0);
+    var lit = light * world_fog::linear_to_srgb(tex.rgb);
+    // Uniform across draw calls; only samples when a shadow-casting directional light is active.
+    let face_cross = cross(dpdy(in.world), dpdx(in.world));
+    let face_len = length(face_cross);
+    if face_len > 1e-6 {
+        let face_normal = face_cross / face_len;
+        let view_z = dot(view.world_from_view[2].xyz, in.world - view.world_position.xyz);
+        for (var i = 0u; i < lights.n_directional_lights; i++) {
+            let sun = lights.directional_lights[i];
+            if (sun.flags & 1u) != 0u && sun.direction_to_light.y > 0.0 {
+                let shadow = fetch_directional_shadow(i, vec4<f32>(in.world, 1.0), face_normal, view_z, in.position.xy);
+                let day = smoothstep(0.0, 0.25, sun.direction_to_light.y);
+                lit *= mix(1.0, mix(0.68, 1.0, shadow), day);
+                break;
+            }
+        }
+    }
+    var color = vec4<f32>(lit, 1.0);
     if air.haze.w > 0.0 {
         color = world_fog::apply_srgb(air, color, in.world, in.color.a);
     }

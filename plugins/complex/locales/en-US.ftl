@@ -5,3 +5,4 @@ ui-complex-leaves = Dynamic Leaves:
 ui-complex-sky = Sky & Clouds:
 ui-complex-godrays = Sun Halo Rays:
 ui-complex-post = Bloom & Tonemapping:
+ui-complex-shadow = Real-Time Shadows:
