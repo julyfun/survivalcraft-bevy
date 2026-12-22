@@ -134,31 +134,31 @@ pub fn sync(
     mut reflection: ResMut<PlanarReflection>,
 ) {
     let water_level = world.continent().ocean_level() as f32 + 1.;
-    let main = if game.started && reflection.enabled(&options.graphics) {
-        main_cameras.iter().next()
-    } else {
-        None
-    };
-    let Some((main_tf, main_proj, _)) = main.filter(|(tf, _, _)| tf.translation.y > water_level + 0.05) else {
+    let active_inputs = (game.started && reflection.enabled(&options.graphics))
+        .then(|| {
+            let (tf, proj, _) = main_cameras.iter().next()?;
+            let window = windows.single().ok()?;
+            (tf.translation.y > water_level + 0.05).then_some((tf, proj, window))
+        })
+        .flatten();
+
+    let Some((main_tf, main_proj, window)) = active_inputs else {
         if let Some(entity) = reflection.camera
             && let Ok((mut camera, _, _, _)) = mirror_cameras.get_mut(entity)
         {
             camera.is_active = false;
         }
-        let next = ReflectionUniform {
+        reflection.target = None;
+        reflection.size = UVec2::ZERO;
+        reflection.active = false;
+        reflection.uniform = ReflectionUniform {
             view_proj: Mat4::IDENTITY,
             params: Vec4::new(water_level, 0., 0., 0.),
         };
-        if reflection.active || reflection.uniform != next {
-            reflection.active = false;
-            reflection.uniform = next;
-            sync_materials(&reflection, &mut materials);
-        }
+        sync_materials(&reflection, &mut materials);
         return;
     };
-    let Ok(window) = windows.single() else {
-        return;
-    };
+
     let wanted_size = UVec2::new(
         (window.physical_width() / 2).max(64),
         (window.physical_height() / 2).max(64),
@@ -177,8 +177,7 @@ pub fn sync(
     let mirrored_pos = Vec3::new(pos.x, 2. * water_level - pos.y, pos.z);
     let forward = main_tf.forward().as_vec3();
     let mirrored_fwd = Vec3::new(forward.x, -forward.y, forward.z).normalize_or_zero();
-    let mirrored_tf = Transform::from_translation(mirrored_pos)
-        .looking_to(mirrored_fwd, Vec3::Y);
+    let mirrored_tf = Transform::from_translation(mirrored_pos).looking_to(mirrored_fwd, Vec3::Y);
     let view_proj = main_proj.get_clip_from_view() * mirrored_tf.to_matrix().inverse();
 
     if let Some(entity) = reflection.camera
@@ -225,12 +224,23 @@ fn sync_materials(reflection: &PlanarReflection, materials: &mut Assets<TerrainM
         .then(|| reflection.target.clone())
         .flatten()
         .unwrap_or_else(|| reflection.fallback.clone());
-    for (_, mat) in materials.iter_mut() {
-        if mat.reflection_uniform != reflection.uniform {
-            mat.reflection_uniform = reflection.uniform;
-        }
-        if mat.alpha == AlphaMode::Blend && mat.reflection_texture != tex {
-            mat.reflection_texture = tex.clone();
+    // Filter read-only first so unchanged frames do not queue AssetEvent::Modified.
+    let dirty: Vec<_> = materials
+        .iter()
+        .filter_map(|(id, mat)| {
+            let need_uniform = mat.reflection_uniform != reflection.uniform;
+            let need_tex = mat.alpha == AlphaMode::Blend && mat.reflection_texture != tex;
+            (need_uniform || need_tex).then_some((id, need_uniform, need_tex))
+        })
+        .collect();
+    for (id, need_uniform, need_tex) in dirty {
+        if let Some(mut mat) = materials.get_mut(id) {
+            if need_uniform {
+                mat.reflection_uniform = reflection.uniform;
+            }
+            if need_tex {
+                mat.reflection_texture = tex.clone();
+            }
         }
     }
 }
