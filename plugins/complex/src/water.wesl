@@ -50,7 +50,11 @@ fn fragment(surface: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
     }
     let water = mix(tint * vec3<f32>(0.85, 1.22, 1.28), tint, wave_fade);
     let reflection_weight = fresnel * horizontal;
-    let alpha = mix(0.32, 1.0, max(wave_fade, reflection_weight));
+    let alpha = select(
+        mix(0.32, 1.0, max(smoothstep(20.0, 56.0, distance), reflection_weight)),
+        1.0,
+        surface.fade < 0.0,
+    );
     let base = mix(water * alpha, sky, reflection_weight) / alpha;
     let fogged = world_fog::apply(air, vec4<f32>(base, alpha), surface.world, surface.color.a);
     let sun_fade = 1.0 - saturate(world_fog::factor(air, view.world_position.xyz, surface.world) * 0.55);
