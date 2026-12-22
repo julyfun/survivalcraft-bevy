@@ -163,6 +163,9 @@ impl HorizonOptions {
     }
 }
 
+pub const SHADERPACK: &str = "shaderpack";
+pub const SHADERPACK_LABEL: &str = "ui-setting-shaderpack";
+
 #[derive(Clone, Copy)]
 pub struct Choice {
     pub id: &'static str,
@@ -174,8 +177,16 @@ const VANILLA: Choice = Choice {
     label: "ui-graphics-vanilla",
 };
 
+#[derive(Clone, Copy)]
+pub struct GraphicsPage {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub when: (&'static str, &'static str),
+}
+
 #[derive(Clone)]
 struct GraphicsSlot {
+    page: Option<&'static str>,
     label: &'static str,
     choices: Vec<Choice>,
     explicit_default: Option<usize>,
@@ -187,6 +198,8 @@ pub struct GraphicsOptions {
     overrides: BTreeMap<String, String>,
     #[serde(skip)]
     registered: BTreeMap<&'static str, GraphicsSlot>,
+    #[serde(skip)]
+    pages: Vec<GraphicsPage>,
 }
 
 impl GraphicsOptions {
@@ -194,6 +207,7 @@ impl GraphicsOptions {
         assert!(!id.is_empty() && !label.is_empty());
         assert!(!choice.id.is_empty() && !choice.label.is_empty());
         let slot = self.registered.entry(id).or_insert_with(|| GraphicsSlot {
+            page: None,
             label,
             choices: vec![VANILLA],
             explicit_default: None,
@@ -205,6 +219,44 @@ impl GraphicsOptions {
             choice.id
         );
         slot.choices.push(choice);
+    }
+
+    pub fn register_page(&mut self, page: GraphicsPage) {
+        assert!(!page.id.is_empty() && !page.label.is_empty());
+        assert!(!self.pages.iter().any(|p| p.id == page.id));
+        assert!(self.registered.contains_key(page.when.0));
+        self.pages.push(page);
+    }
+
+    pub fn register_page_slot(&mut self, page: &'static str, id: &'static str, label: &'static str, choices: &[Choice]) {
+        assert!(self.pages.iter().any(|p| p.id == page));
+        assert!(!id.is_empty() && !label.is_empty() && !choices.is_empty());
+        for (i, choice) in choices.iter().enumerate() {
+            assert!(!choice.id.is_empty() && !choice.label.is_empty());
+            assert!(!choices[..i].iter().any(|c| c.id == choice.id));
+        }
+        assert!(!self.registered.contains_key(id));
+        self.registered.insert(id, GraphicsSlot { page: Some(page), label, choices: choices.to_vec(), explicit_default: None });
+    }
+
+    pub fn pages_for<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = GraphicsPage> + 'a {
+        self.pages
+            .iter()
+            .copied()
+            .filter(move |page| page.when.0 == parent)
+    }
+
+    pub fn visible_pages<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = GraphicsPage> + 'a {
+        self.pages_for(parent)
+            .filter(move |page| self.selected(parent).id == page.when.1)
+    }
+
+    pub fn page_slots<'a>(&'a self, page: &'a str) -> impl Iterator<Item = (&'static str, &'static str)> + 'a {
+        self.registered.iter().filter_map(move |(&id, slot)| (slot.page == Some(page)).then_some((id, slot.label)))
+    }
+
+    pub fn is_on(&self, id: &str) -> bool {
+        self.selected(id).id == "on"
     }
 
     pub fn set_default(&mut self, id: &str, value: &str) {
@@ -224,7 +276,7 @@ impl GraphicsOptions {
     }
 
     pub fn slots(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-        self.registered.iter().map(|(&id, slot)| (id, slot.label))
+        self.registered.iter().filter_map(|(&id, slot)| slot.page.is_none().then_some((id, slot.label)))
     }
 
     fn current(&self, id: &str) -> (&GraphicsSlot, usize) {
@@ -423,7 +475,7 @@ impl Options {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, GraphicsOptions, Options};
+    use super::{Choice, GraphicsOptions, GraphicsPage, Options};
 
     const DAWN: Choice = Choice {
         id: "dawnlight",
@@ -435,8 +487,43 @@ mod tests {
     };
 
     fn register_water(graphics: &mut GraphicsOptions) {
-        graphics.register("water", "ui-setting-water", DAWN);
+        graphics.register("water", "ui-setting-shaderpack", DAWN);
         graphics.set_default("water", DAWN.id);
+    }
+
+    #[test]
+    fn graphics_page_visibility_and_sparse_persistence() {
+        let mut graphics = GraphicsOptions::default();
+        graphics.register("shaderpack", "ui-setting-shaderpack", DAWN);
+        graphics.register_page(GraphicsPage {
+            id: "details",
+            label: "details-label",
+            when: ("shaderpack", "dawnlight"),
+        });
+        graphics.register_page_slot("details", "effect", "effect-label", &[
+            Choice { id: "off", label: "off-label" },
+            Choice { id: "on", label: "on-label" },
+        ]);
+        assert_eq!(graphics.visible_pages("shaderpack").count(), 0);
+        graphics.cycle("shaderpack");
+        assert_eq!(graphics.visible_pages("shaderpack").count(), 1);
+        assert!(graphics.page_slots("details").eq([("effect", "effect-label")]));
+        assert_eq!(graphics.selected("effect").id, "off");
+        graphics.cycle("effect");
+        let saved = serde_json::to_value(&graphics).unwrap();
+        assert_eq!(saved["effect"], "on");
+        let mut restored: GraphicsOptions = serde_json::from_value(saved).unwrap();
+        restored.register("shaderpack", "ui-setting-shaderpack", DAWN);
+        restored.register_page(GraphicsPage { id: "details", label: "details-label", when: ("shaderpack", "dawnlight") });
+        restored.register_page_slot("details", "effect", "effect-label", &[
+            Choice { id: "off", label: "off-label" },
+            Choice { id: "on", label: "on-label" },
+        ]);
+        assert_eq!(restored.selected("effect").id, "on");
+        restored.cycle("effect");
+        assert!(serde_json::to_value(&restored).unwrap().get("effect").is_none());
+        restored.overrides.insert("effect".into(), "unknown".into());
+        assert_eq!(restored.selected("effect").id, "off");
     }
 
     #[test]
@@ -471,7 +558,7 @@ mod tests {
         register_water(&mut graphics);
         assert_eq!(graphics.selected("water").id, DAWN.id);
         assert_eq!(serde_json::to_value(&graphics).unwrap(), saved);
-        graphics.register("water", "ui-setting-water", STYLIZED);
+        graphics.register("water", "ui-setting-shaderpack", STYLIZED);
         assert_eq!(graphics.selected("water").id, STYLIZED.id);
         graphics.cycle("water");
         assert_eq!(
@@ -485,14 +572,14 @@ mod tests {
     fn duplicate_graphics_choices_are_rejected() {
         let mut graphics = GraphicsOptions::default();
         register_water(&mut graphics);
-        graphics.register("water", "ui-setting-water", DAWN);
+        graphics.register("water", "ui-setting-shaderpack", DAWN);
     }
 
     #[test]
     #[should_panic(expected = "invalid default")]
     fn unknown_graphics_default_is_rejected() {
         let mut graphics = GraphicsOptions::default();
-        graphics.register("water", "ui-setting-water", DAWN);
+        graphics.register("water", "ui-setting-shaderpack", DAWN);
         graphics.set_default("water", STYLIZED.id);
     }
 

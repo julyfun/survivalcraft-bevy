@@ -7,14 +7,15 @@ pub(super) fn register() {
 
 #[cfg(feature = "client")]
 pub(super) fn install_client(_app: &mut bevy::app::App) {
-    #[cfg(feature = "dawnlight-water")]
+    #[cfg(feature = "dawnlight")]
     {
-        use sc_dawnlight_water::{DAWNLIGHT, WATER};
-        _app.add_plugins(sc_dawnlight_water::client)
+        use sc_dawnlight::DAWNLIGHT;
+        use sc_client::options::SHADERPACK;
+        _app.add_plugins(sc_dawnlight::client)
             .world_mut()
             .resource_mut::<sc_client::options::Options>()
             .graphics
-            .set_default(WATER, DAWNLIGHT.id);
+            .set_default(SHADERPACK, DAWNLIGHT.id);
     }
     #[cfg(feature = "wind")]
     _app.add_plugins(sc_wind::client);
@@ -29,8 +30,8 @@ pub(super) fn locale(
         requested,
         preference,
         &[
-            #[cfg(feature = "dawnlight-water")]
-            sc_dawnlight_water::LOCALES,
+            #[cfg(feature = "dawnlight")]
+            sc_dawnlight::LOCALES,
             #[cfg(feature = "wind")]
             sc_wind::LOCALES,
         ],

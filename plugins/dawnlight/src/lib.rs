@@ -1,8 +1,7 @@
 use bevy::{prelude::*, render::render_resource::Face};
-use sc_client::options::{Choice, Options};
+use sc_client::options::{Choice, Options, SHADERPACK, SHADERPACK_LABEL};
 use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
 
-pub const WATER: &str = "water";
 pub const DAWNLIGHT: Choice = Choice {
     id: "dawnlight",
     label: "ui-water-dawnlight",
@@ -17,7 +16,7 @@ pub fn client(app: &mut App) {
     app.world_mut()
         .resource_mut::<Options>()
         .graphics
-        .register(WATER, "ui-setting-water", DAWNLIGHT);
+        .register(SHADERPACK, SHADERPACK_LABEL, DAWNLIGHT);
     let shader = app
         .world_mut()
         .resource_mut::<Assets<Shader>>()
@@ -28,7 +27,7 @@ pub fn client(app: &mut App) {
     app.world_mut()
         .resource_mut::<SurfaceLayers>()
         .register(SurfaceLayer {
-            option: WATER,
+            option: SHADERPACK,
             enabled_value: DAWNLIGHT.id,
             geometry: Geometry::Fluid,
             matches: sc_world::fluids::is_water,

@@ -165,6 +165,9 @@ struct ServerRow;
 struct HorizonDebugRows;
 
 #[derive(Component)]
+struct GraphicsPageEntry((&'static str, &'static str));
+
+#[derive(Component)]
 struct SettingsScroll;
 
 #[derive(Component)]
@@ -221,6 +224,10 @@ pub enum Toggle {
     Performance,
     Graphics {
         slot: &'static str,
+        label: &'static str,
+    },
+    GraphicsPage {
+        id: &'static str,
         label: &'static str,
     },
     Vsync,
@@ -305,6 +312,7 @@ impl Label {
                 "ui-setting-horizon-quality"
             }
             Self::Button(Toggle::Graphics { label, .. }) => label,
+            Self::Button(Toggle::GraphicsPage { label, .. }) => label,
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
@@ -445,6 +453,24 @@ fn setup(
                                     );
                                     for (slot, label) in options.graphics.slots() {
                                         setting_button(p, Toggle::Graphics { slot, label });
+                                        for page in options.graphics.pages_for(slot) {
+                                            p.spawn((
+                                                GraphicsPageEntry(page.when),
+                                                Node {
+                                                    width: Val::Percent(100.),
+                                                    ..default()
+                                                },
+                                            ))
+                                            .with_children(|p| {
+                                                setting_button(
+                                                    p,
+                                                    Toggle::GraphicsPage {
+                                                        id: page.id,
+                                                        label: page.label,
+                                                    },
+                                                );
+                                            });
+                                        }
                                     }
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
@@ -591,7 +617,11 @@ fn toggle(
             game.sound = !game.sound;
             return;
         }
-        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) | Toggle::HorizonList(_) => return,
+        Toggle::Fullscreen
+        | Toggle::Back
+        | Toggle::Section(_)
+        | Toggle::HorizonList(_)
+        | Toggle::GraphicsPage { .. } => return,
     }
     failures.record(SaveTarget::Options, options.save().is_ok());
 }
@@ -621,11 +651,14 @@ fn activate(
     };
     let sound = game.sound;
     let choice = matches!(option, Toggle::ChooseHorizon(_));
+    let subpage_toggle = matches!(option, Toggle::Graphics { .. });
     if let Ok(mut dialog) = dialogs.single_mut() {
-        if !dialog.open || !(choice || matches!(option, Toggle::Back)) {
+        if !dialog.open || !(choice || subpage_toggle || matches!(option, Toggle::Back)) {
             return;
         }
-        dialog.open = false;
+        if !subpage_toggle {
+            dialog.open = false;
+        }
         if matches!(option, Toggle::Back) {
             return;
         }
@@ -633,6 +666,23 @@ fn activate(
         return;
     }
     match option {
+        Toggle::GraphicsPage { id, label } => {
+            let dialog = option_rows::selection_dialog(&mut commands, label, |p| {
+                for (slot, slot_label) in options.graphics.page_slots(id) {
+                    setting_button(
+                        p,
+                        Toggle::Graphics {
+                            slot,
+                            label: slot_label,
+                        },
+                    );
+                }
+            });
+            commands
+                .entity(dialog.backdrop)
+                .insert((Button, Toggle::Back));
+            commands.entity(dialog.panel).insert(GraphicsDialog);
+        }
         Toggle::HorizonList(field) => {
             let mut selected = options.horizon;
             let dialog = option_rows::selection_dialog(&mut commands, field.title(), |p| {
@@ -863,7 +913,10 @@ fn draw_save_failure(
     );
 }
 
-type HorizonRowFilter = (Or<(With<ServerRow>, With<HorizonDebugRows>)>, Without<Section>);
+type RowNodes = (
+    Or<(With<ServerRow>, With<HorizonDebugRows>, With<GraphicsPageEntry>)>,
+    Without<Section>,
+);
 
 #[expect(
     clippy::too_many_arguments,
@@ -881,7 +934,7 @@ fn draw(
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section)>,
-    mut server_rows: Query<&mut Node, HorizonRowFilter>,
+    mut row_nodes: Query<(&mut Node, Option<&GraphicsPageEntry>), RowNodes>,
     mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
@@ -926,9 +979,13 @@ fn draw(
     } else {
         Display::Flex
     };
-    for node in &mut server_rows {
+    for (node, entry) in &mut row_nodes {
+        let show = match entry {
+            Some(entry) => options.graphics.selected(entry.0.0).id == entry.0.1,
+            None => horizon_display == Display::Flex,
+        };
         node.map_unchanged(|n| &mut n.display)
-            .set_if_neq(horizon_display);
+            .set_if_neq(if show { Display::Flex } else { Display::None });
     }
     for (node, section) in &mut sections {
         node.map_unchanged(|node| &mut node.display)
@@ -1012,6 +1069,7 @@ fn draw(
                     option_rows::quality_key(options.horizon.quality)
                 }
                 Toggle::Graphics { slot, .. } => options.graphics.selected(slot).label,
+                Toggle::GraphicsPage { .. } => "ui-setting-open",
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {

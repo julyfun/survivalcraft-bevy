@@ -12,7 +12,7 @@ members = [
     "crates/sc-ui-hud",
     "crates/sc-ui-menu",
     "crates/sc-validation",
-    "plugins/dawnlight-water",
+    "plugins/dawnlight",
     "plugins/wind",
 ]
 resolver = "3"
@@ -89,8 +89,8 @@ path = "src/server_main.rs"
 required-features = ["server"]
 
 [features]
-default = ["client", "dawnlight-water"]
-dawnlight-water = ["client", "dep:sc-dawnlight-water"]
+default = ["client", "dawnlight"]
+dawnlight = ["client", "dep:sc-dawnlight"]
 wind = ["dep:sc-wind"]
 client = [
     "sc-wind?/client",
@@ -165,7 +165,7 @@ sc-render = { path = "crates/sc-render", optional = true }
 sc-ui-hud = { path = "crates/sc-ui-hud", optional = true }
 sc-ui-menu = { path = "crates/sc-ui-menu", optional = true }
 sc-validation = { path = "crates/sc-validation", optional = true }
-sc-dawnlight-water = { path = "plugins/dawnlight-water", optional = true }
+sc-dawnlight = { path = "plugins/dawnlight", optional = true }
 sc-wind = { path = "plugins/wind", optional = true }
 
 bevy = { workspace = true }

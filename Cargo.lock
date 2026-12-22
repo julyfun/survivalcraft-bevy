@@ -5008,7 +5008,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-dawnlight-water"
+name = "sc-dawnlight"
 version = "0.1.0"
 dependencies = [
  "bevy",
@@ -5444,7 +5444,7 @@ dependencies = [
  "sc-audio",
  "sc-client",
  "sc-core",
- "sc-dawnlight-water",
+ "sc-dawnlight",
  "sc-electric",
  "sc-i18n",
  "sc-render",
