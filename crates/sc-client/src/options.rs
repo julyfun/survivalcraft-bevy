@@ -163,16 +163,22 @@ impl HorizonOptions {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Choice {
     pub id: &'static str,
     pub label: &'static str,
 }
 
-pub struct ChoiceSpec {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub default: &'static str,
-    pub choices: &'static [Choice],
+const VANILLA: Choice = Choice {
+    id: "vanilla",
+    label: "ui-graphics-vanilla",
+};
+
+#[derive(Clone)]
+struct GraphicsSlot {
+    label: &'static str,
+    choices: Vec<Choice>,
+    explicit_default: Option<usize>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -180,58 +186,71 @@ pub struct ChoiceSpec {
 pub struct GraphicsOptions {
     overrides: BTreeMap<String, String>,
     #[serde(skip)]
-    registered: Vec<&'static ChoiceSpec>,
+    registered: BTreeMap<&'static str, GraphicsSlot>,
 }
 
 impl GraphicsOptions {
-    pub fn register(&mut self, spec: &'static ChoiceSpec) {
-        assert!(!spec.id.is_empty() && !spec.label.is_empty());
+    pub fn register(&mut self, id: &'static str, label: &'static str, choice: Choice) {
+        assert!(!id.is_empty() && !label.is_empty());
+        assert!(!choice.id.is_empty() && !choice.label.is_empty());
+        let slot = self.registered.entry(id).or_insert_with(|| GraphicsSlot {
+            label,
+            choices: vec![VANILLA],
+            explicit_default: None,
+        });
+        assert_eq!(slot.label, label, "conflicting labels for {id}");
         assert!(
-            !self.choices().any(|s| s.id == spec.id),
-            "duplicate graphics option {}",
-            spec.id
+            !slot.choices.iter().any(|c| c.id == choice.id),
+            "duplicate choice {} in {id}",
+            choice.id
         );
-        assert!(!spec.choices.is_empty());
-        for (i, choice) in spec.choices.iter().enumerate() {
-            assert!(!choice.id.is_empty() && !choice.label.is_empty());
-            assert!(
-                !spec.choices[..i].iter().any(|c| c.id == choice.id),
-                "duplicate choice {} in {}",
-                choice.id,
-                spec.id
-            );
-        }
+        slot.choices.push(choice);
+    }
+
+    pub fn set_default(&mut self, id: &str, value: &str) {
+        let slot = self
+            .registered
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("unknown graphics slot {id}"));
         assert!(
-            spec.choices.iter().any(|c| c.id == spec.default),
-            "invalid default for {}",
-            spec.id
+            slot.explicit_default.is_none(),
+            "duplicate default for {id}"
         );
-        self.registered.push(spec);
+        slot.explicit_default = slot.choices.iter().position(|c| c.id == value);
+        assert!(
+            slot.explicit_default.is_some(),
+            "invalid default {value} for {id}"
+        );
     }
 
-    pub fn choices(&self) -> impl Iterator<Item = &'static ChoiceSpec> + '_ {
-        self.registered.iter().copied()
+    pub fn slots(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        self.registered.iter().map(|(&id, slot)| (id, slot.label))
     }
 
-    fn index(&self, spec: &ChoiceSpec) -> usize {
-        let find = |id: &str| spec.choices.iter().position(|c| c.id == id);
-        self.overrides
-            .get(spec.id)
-            .and_then(|id| find(id))
-            .or_else(|| find(spec.default))
-            .unwrap_or_else(|| panic!("invalid default for {}", spec.id))
+    fn current(&self, id: &str) -> (&GraphicsSlot, usize) {
+        let slot = &self.registered[id];
+        let index = self
+            .overrides
+            .get(id)
+            .and_then(|value| slot.choices.iter().position(|c| c.id == value))
+            .or(slot.explicit_default)
+            .unwrap_or(0);
+        (slot, index)
     }
 
-    pub fn selected(&self, spec: &ChoiceSpec) -> &'static Choice {
-        &spec.choices[self.index(spec)]
+    pub fn selected(&self, id: &str) -> Choice {
+        let (slot, index) = self.current(id);
+        slot.choices[index]
     }
 
-    pub fn cycle(&mut self, spec: &ChoiceSpec) {
-        let next = &spec.choices[(self.index(spec) + 1) % spec.choices.len()];
-        if next.id == spec.default {
-            self.overrides.remove(spec.id);
+    pub fn cycle(&mut self, id: &str) {
+        let (slot, index) = self.current(id);
+        let next = (index + 1) % slot.choices.len();
+        if next == slot.explicit_default.unwrap_or(0) {
+            self.overrides.remove(id);
         } else {
-            self.overrides.insert(spec.id.into(), next.id.into());
+            let value = slot.choices[next].id;
+            self.overrides.insert(id.into(), value.into());
         }
     }
 }
@@ -404,49 +423,41 @@ impl Options {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, ChoiceSpec, GraphicsOptions, Options};
+    use super::{Choice, GraphicsOptions, Options};
 
-    const QUALITY: &ChoiceSpec = &ChoiceSpec {
-        id: "effect.quality",
-        label: "quality",
-        default: "medium",
-        choices: &[
-            Choice {
-                id: "low",
-                label: "low",
-            },
-            Choice {
-                id: "medium",
-                label: "medium",
-            },
-            Choice {
-                id: "high",
-                label: "high",
-            },
-        ],
+    const DAWN: Choice = Choice {
+        id: "dawnlight",
+        label: "ui-water-dawnlight",
     };
+    const STYLIZED: Choice = Choice {
+        id: "stylized",
+        label: "ui-water-stylized",
+    };
+
+    fn register_water(graphics: &mut GraphicsOptions) {
+        graphics.register("water", "ui-setting-water", DAWN);
+        graphics.set_default("water", DAWN.id);
+    }
 
     #[test]
     fn graphics_choices_round_trip_without_the_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("options.json");
         let mut options = Options::load(&path).unwrap();
-        options.graphics.register(QUALITY);
-        assert_eq!(options.graphics.selected(QUALITY).id, "medium");
-        options.graphics.cycle(QUALITY);
+        register_water(&mut options.graphics);
+        assert_eq!(options.graphics.selected("water").id, DAWN.id);
+        options.graphics.cycle("water");
         options.save().unwrap();
 
         let absent = Options::load(&path).unwrap();
-        assert_eq!(absent.graphics.choices().count(), 0);
+        assert_eq!(absent.graphics.slots().count(), 0);
         absent.save().unwrap();
 
         let mut restored = Options::load(&path).unwrap();
-        restored.graphics.register(QUALITY);
-        assert_eq!(restored.graphics.selected(QUALITY).id, "high");
-        restored.graphics.cycle(QUALITY);
-        assert_eq!(restored.graphics.selected(QUALITY).id, "low");
-        restored.graphics.cycle(QUALITY);
-        assert_eq!(restored.graphics.selected(QUALITY).id, "medium");
+        register_water(&mut restored.graphics);
+        assert_eq!(restored.graphics.selected("water").id, "vanilla");
+        restored.graphics.cycle("water");
+        assert_eq!(restored.graphics.selected("water").id, DAWN.id);
         assert_eq!(
             serde_json::to_value(restored.graphics).unwrap(),
             serde_json::json!({})
@@ -455,24 +466,42 @@ mod tests {
 
     #[test]
     fn unknown_graphics_values_survive_until_edited() {
-        let saved = serde_json::json!({"effect.quality": "ultra", "other": "on"});
+        let saved = serde_json::json!({"water": "stylized", "other": "on"});
         let mut graphics: GraphicsOptions = serde_json::from_value(saved.clone()).unwrap();
-        graphics.register(QUALITY);
-        assert_eq!(graphics.selected(QUALITY).id, "medium");
+        register_water(&mut graphics);
+        assert_eq!(graphics.selected("water").id, DAWN.id);
         assert_eq!(serde_json::to_value(&graphics).unwrap(), saved);
-        graphics.cycle(QUALITY);
+        graphics.register("water", "ui-setting-water", STYLIZED);
+        assert_eq!(graphics.selected("water").id, STYLIZED.id);
+        graphics.cycle("water");
         assert_eq!(
             serde_json::to_value(graphics).unwrap(),
-            serde_json::json!({"effect.quality": "high", "other": "on"})
+            serde_json::json!({"water": "vanilla", "other": "on"})
         );
     }
 
     #[test]
-    #[should_panic(expected = "duplicate graphics option")]
-    fn duplicate_graphics_ids_are_rejected() {
+    #[should_panic(expected = "duplicate choice")]
+    fn duplicate_graphics_choices_are_rejected() {
         let mut graphics = GraphicsOptions::default();
-        graphics.register(QUALITY);
-        graphics.register(QUALITY);
+        register_water(&mut graphics);
+        graphics.register("water", "ui-setting-water", DAWN);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid default")]
+    fn unknown_graphics_default_is_rejected() {
+        let mut graphics = GraphicsOptions::default();
+        graphics.register("water", "ui-setting-water", DAWN);
+        graphics.set_default("water", STYLIZED.id);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate default")]
+    fn conflicting_graphics_defaults_are_rejected() {
+        let mut graphics = GraphicsOptions::default();
+        register_water(&mut graphics);
+        graphics.set_default("water", "vanilla");
     }
 
     #[test]

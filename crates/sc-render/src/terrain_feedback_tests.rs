@@ -1,7 +1,7 @@
 use super::layers::{Geometry, SurfaceLayer};
 use super::*;
 use bevy::mesh::VertexAttributeValues;
-use sc_client::options::{Choice, ChoiceSpec, GraphicsOptions, Options};
+use sc_client::options::{Choice, GraphicsOptions, Options};
 
 #[test]
 fn cached_corner_light_matches_uncached_chunk_colors() {
@@ -553,26 +553,23 @@ fn leaf_seasons_match_original_item_colors_and_do_not_amplify_blue_channels() {
     }
 }
 
-const STYLE: &ChoiceSpec = &ChoiceSpec {
-    id: "surface",
-    label: "surface",
-    default: "on",
-    choices: &[
-        Choice {
-            id: "off",
-            label: "off",
-        },
-        Choice {
-            id: "on",
-            label: "on",
-        },
-    ],
+const WATER: &str = "water";
+const DAWN: Choice = Choice {
+    id: "dawnlight",
+    label: "dawnlight",
 };
+
+fn water_options() -> GraphicsOptions {
+    let mut graphics = GraphicsOptions::default();
+    graphics.register(WATER, WATER, DAWN);
+    graphics.set_default(WATER, DAWN.id);
+    graphics
+}
 
 fn fluid_layer() -> SurfaceLayer {
     SurfaceLayer {
-        option: STYLE,
-        enabled_value: "on",
+        option: WATER,
+        enabled_value: DAWN.id,
         geometry: Geometry::Fluid,
         matches: sc_world::fluids::is_water,
         shaders: TerrainShaders::Fragment(Handle::default()),
@@ -585,7 +582,7 @@ fn fluid_layer() -> SurfaceLayer {
 fn water_layer_only_moves_liquid_faces() {
     let mut layers = SurfaceLayers::default();
     layers.register(fluid_layer());
-    layers.update(&GraphicsOptions::default());
+    layers.update(&water_options());
     for id in [18, 226, 229, 232, 233, 92] {
         let mut world = empty();
         world.edit(IVec3::new(8, 90, 8), id);
@@ -629,21 +626,24 @@ fn water_layer_only_moves_liquid_faces() {
 fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     let mut layers = SurfaceLayers::default();
     layers.register(fluid_layer());
-    const LEAVES: &ChoiceSpec = &ChoiceSpec {
-        id: "leaves",
-        ..*STYLE
+    const LEAVES: &str = "leaves";
+    let dynamic = Choice {
+        id: "dynamic",
+        label: "dynamic",
     };
     layers.register(SurfaceLayer {
         option: LEAVES,
+        enabled_value: dynamic.id,
         geometry: Geometry::Cube,
         matches: |id| crate::leaves::deciduous(u32::from(id)),
         shaders: TerrainShaders::Vertex(Handle::default()),
         alpha: AlphaMode::Mask(0.35),
         ..fluid_layer()
     });
-    let mut graphics = GraphicsOptions::default();
-    graphics.register(STYLE);
-    graphics.register(LEAVES);
+    let mut graphics = water_options();
+    graphics.register(LEAVES, LEAVES, dynamic);
+    graphics.cycle(LEAVES);
+    assert_eq!(graphics.slots().count(), 2);
     assert!(layers.update(&graphics));
     let before = layers.routes.clone();
     assert!(!layers.update(&graphics));
@@ -658,7 +658,7 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     for id in [LayerId::Cutout, LayerId::Plugin(1), LayerId::Plugin(2)] {
         assert_eq!(chunk.mesh(id).unwrap().count_vertices(), 24);
     }
-    for (option, water, leaves) in [(STYLE, 0, 2), (LEAVES, 0, 0), (STYLE, 1, 0), (LEAVES, 1, 2)] {
+    for (option, water, leaves) in [(WATER, 0, 2), (LEAVES, 0, 0), (WATER, 1, 0), (LEAVES, 1, 2)] {
         graphics.cycle(option);
         assert!(layers.update(&graphics));
         assert_eq!(layers.routes.fluid[18], water);
@@ -679,15 +679,48 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
 }
 
 #[test]
+fn water_choices_share_one_slot_and_route_exclusively() {
+    let mut graphics = GraphicsOptions::default();
+    let mut layers = SurfaceLayers::default();
+    let stylized = Choice {
+        id: "stylized",
+        label: "stylized",
+    };
+    for choice in [DAWN, stylized] {
+        graphics.register(WATER, WATER, choice);
+        layers.register(SurfaceLayer {
+            enabled_value: choice.id,
+            ..fluid_layer()
+        });
+    }
+    assert!(graphics.slots().eq([(WATER, WATER)]));
+    assert_eq!(graphics.selected(WATER).id, "vanilla");
+    assert!(!layers.update(&graphics));
+    for (value, route) in [(DAWN.id, 1), (stylized.id, 2), ("vanilla", 0)] {
+        graphics.cycle(WATER);
+        assert_eq!(graphics.selected(WATER).id, value);
+        assert!(layers.update(&graphics));
+        assert_eq!(layers.routes.fluid[18], route);
+    }
+    assert_eq!(
+        serde_json::to_value(graphics).unwrap(),
+        serde_json::json!({})
+    );
+}
+
+#[test]
 #[should_panic(expected = "conflicting Fluid layers for block 18")]
 fn overlapping_active_routes_are_rejected() {
     let mut layers = SurfaceLayers::default();
     layers.register(fluid_layer());
-    layers.register(fluid_layer());
-    let mut graphics = GraphicsOptions::default();
-    graphics.cycle(STYLE);
-    assert!(!layers.update(&graphics));
-    graphics.cycle(STYLE);
+    layers.register(SurfaceLayer {
+        option: "other",
+        ..fluid_layer()
+    });
+    let mut graphics = water_options();
+    graphics.register("other", "other", DAWN);
+    layers.update(&graphics);
+    graphics.cycle("other");
     layers.update(&graphics);
 }
 
@@ -773,10 +806,7 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
     terrain.chunks.get_mut(&key).unwrap().light =
         Some(sc_world::sections::LightSections::uniform(15));
     let mut app = stream_app(terrain);
-    app.world_mut()
-        .resource_mut::<Options>()
-        .graphics
-        .register(STYLE);
+    app.world_mut().resource_mut::<Options>().graphics = water_options();
     let check_layers = |app: &mut App, expected: &[(LayerId, i32)]| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -806,7 +836,7 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
         app.world_mut()
             .resource_mut::<Options>()
             .graphics
-            .cycle(STYLE);
+            .cycle(WATER);
         check_layers(&mut app, expected);
     }
     app.world_mut().resource_mut::<Terrain>().edit(cell, 0);

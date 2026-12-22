@@ -11,7 +11,7 @@ use bevy::{
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
-use sc_client::options::{ChoiceSpec, HorizonDistance, HorizonOptions};
+use sc_client::options::{HorizonDistance, HorizonOptions};
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
@@ -219,7 +219,10 @@ pub enum Toggle {
     ChooseHorizon(HorizonOptions),
     Controls,
     Performance,
-    Graphics(&'static ChoiceSpec),
+    Graphics {
+        slot: &'static str,
+        label: &'static str,
+    },
     Vsync,
     Language,
     Sound,
@@ -301,7 +304,7 @@ impl Label {
             Self::Button(Toggle::HorizonList(HorizonField::Quality)) => {
                 "ui-setting-horizon-quality"
             }
-            Self::Button(Toggle::Graphics(spec)) => spec.label,
+            Self::Button(Toggle::Graphics { label, .. }) => label,
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
@@ -440,8 +443,8 @@ fn setup(
                                         Setting::Distance,
                                         options.view_distance.index() as f32,
                                     );
-                                    for spec in options.graphics.choices() {
-                                        setting_button(p, Toggle::Graphics(spec));
+                                    for (slot, label) in options.graphics.slots() {
+                                        setting_button(p, Toggle::Graphics { slot, label });
                                     }
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
@@ -556,8 +559,8 @@ fn toggle(
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(SaveTarget::Performance, save_performance(options.performance));
         }
-        Toggle::Graphics(spec) => {
-            options.graphics.cycle(spec);
+        Toggle::Graphics { slot, .. } => {
+            options.graphics.cycle(slot);
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(
                 SaveTarget::Graphics,
@@ -1008,7 +1011,7 @@ fn draw(
                 Toggle::HorizonList(HorizonField::Quality) => {
                     option_rows::quality_key(options.horizon.quality)
                 }
-                Toggle::Graphics(spec) => options.graphics.selected(spec).label,
+                Toggle::Graphics { slot, .. } => options.graphics.selected(slot).label,
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {

@@ -1,5 +1,5 @@
 use bevy::{prelude::*, render::render_resource::Face};
-use sc_client::options::{ChoiceSpec, GraphicsOptions};
+use sc_client::options::GraphicsOptions;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,7 +20,7 @@ pub enum TerrainShaders {
 }
 
 pub struct SurfaceLayer {
-    pub option: &'static ChoiceSpec,
+    pub option: &'static str,
     pub enabled_value: &'static str,
     pub geometry: Geometry,
     pub matches: fn(u16) -> bool,
@@ -50,15 +50,6 @@ impl SurfaceLayers {
         assert!(
             self.registered.len() < u8::MAX as usize,
             "too many terrain layers"
-        );
-        assert!(
-            layer
-                .option
-                .choices
-                .iter()
-                .any(|c| c.id == layer.enabled_value),
-            "invalid layer choice for {}",
-            layer.option.id
         );
         self.registered.push(layer);
     }
@@ -92,8 +83,10 @@ impl SurfaceLayers {
                 if (layer.matches)(block as u16) {
                     assert_eq!(
                         *slot, 0,
-                        "conflicting {:?} layers for block {block} at {}",
-                        layer.geometry, layer.option.id
+                        "conflicting {:?} layers for block {block} in {} and {}",
+                        layer.geometry,
+                        self.registered[usize::from(*slot) - 1].option,
+                        layer.option
                     );
                     *slot = id;
                 }
