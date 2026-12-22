@@ -48,6 +48,7 @@ mod particle_atlas;
 pub mod perspective;
 pub mod player_names;
 pub mod precipitation;
+pub mod reflection;
 pub mod render;
 pub mod screen_overlays;
 pub mod shapeshift;

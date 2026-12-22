@@ -1,6 +1,7 @@
 use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, GraphicsPage, Options, SHADERPACK, SHADERPACK_LABEL};
 use sc_render::camera_effects::{CameraEffect, CameraEffects, ShadowRule};
+use sc_render::reflection::{PlanarReflection, ReflectionRule};
 use sc_render::render::horizon::{HorizonOverride, HorizonOverrides};
 use sc_render::sky_material::{SkyOverride, SkyOverrides};
 use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
@@ -12,6 +13,7 @@ const SKY: &str = "complex.sky";
 const GODRAYS: &str = "complex.godrays";
 const POST: &str = "complex.post";
 const SHADOW: &str = "complex.shadow";
+const REFLECTION: &str = "complex.reflection";
 const ON: &str = "on";
 const SWITCH: [Choice; 2] = [
     Choice { id: ON, label: "ui-sound-on" },
@@ -38,6 +40,8 @@ pub fn client(app: &mut App) {
     graphics.set_default(POST, if cfg!(any(target_arch = "wasm32", target_os = "android")) { "off" } else { ON });
     graphics.register_page_slot("complex", SHADOW, "ui-complex-shadow", &SWITCH);
     graphics.set_default(SHADOW, "off");
+    graphics.register_page_slot("complex", REFLECTION, "ui-complex-reflection", &SWITCH);
+    graphics.set_default(REFLECTION, "off");
     let mut effects = app.world_mut().resource_mut::<CameraEffects>();
     effects.register(CameraEffect {
         option: POST, enabled_value: ON, requires: REQUIRES,
@@ -45,6 +49,9 @@ pub fn client(app: &mut App) {
         bloom_intensity: 0.08,
     });
     effects.register_shadow(ShadowRule { option: SHADOW, enabled_value: ON, requires: REQUIRES });
+    app.world_mut().resource_mut::<PlanarReflection>().register(ReflectionRule {
+        option: REFLECTION, enabled_value: ON, requires: &[(SHADERPACK, COMPLEX.id), (WATER, ON)],
+    });
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
     let water = shaders.add(Shader::from_wesl(include_str!("water.wesl"), "shaders/complex_water.wesl"));
     let leaves = shaders.add(Shader::from_wesl(include_str!("leaves.wesl"), "shaders/complex_leaves.wesl"));

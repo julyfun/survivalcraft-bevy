@@ -1,5 +1,14 @@
 import bevy_pbr::render::mesh_view_bindings::{view, globals, lights};
+import constants::MATERIAL_BIND_GROUP;
 import package::shaders::world_fog;
+
+struct ReflectionUniform {
+    view_proj: mat4x4<f32>,
+    params: vec4<f32>,
+}
+@group(MATERIAL_BIND_GROUP) @binding(103) var reflection_tex: texture_2d<f32>;
+@group(MATERIAL_BIND_GROUP) @binding(104) var reflection_sampler: sampler;
+@group(MATERIAL_BIND_GROUP) @binding(105) var<uniform> reflection_data: ReflectionUniform;
 
 // Analytic derivatives of travelling height fields, filtered per pixel.
 fn ripple(p: vec2<f32>, direction: vec2<f32>, frequency: f32, speed: f32) -> vec2<f32> {
@@ -49,13 +58,32 @@ fn fragment(surface: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         sky = mix(clear_sky * light, (clear_sky * 0.45 + horizon_glow) * sun_light, low_sun * day * 0.72);
     }
     let water = mix(tint * vec3<f32>(0.85, 1.22, 1.28), tint, wave_fade);
-    let reflection_weight = fresnel * horizontal;
+    var sky_refl = sky;
+    if reflection_data.params.y > 0.5 && abs(surface.world.y - reflection_data.params.x) < 1.25 {
+        let clip = reflection_data.view_proj * vec4<f32>(surface.world, 1.0);
+        if clip.w > 0.001 {
+            let ndc = clip.xy / clip.w;
+            let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)
+                   + waves * (1.0 - wave_fade) * 0.35;
+            let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+            let mask = smoothstep(0.0, 0.08, edge) * horizontal;
+            if mask > 0.0 {
+                let planar = textureSampleLevel(reflection_tex, reflection_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+                sky_refl = mix(sky_refl, planar, mask);
+            }
+        }
+    }
+    let reflection_weight = select(
+        fresnel * horizontal,
+        max(0.18, fresnel * 1.15) * horizontal,
+        reflection_data.params.y > 0.5 && abs(surface.world.y - reflection_data.params.x) < 1.25,
+    );
     let alpha = select(
         mix(0.32, 1.0, max(smoothstep(20.0, 56.0, distance), reflection_weight)),
         1.0,
         surface.fade < 0.0,
     );
-    let base = mix(water * alpha, sky, reflection_weight) / alpha;
+    let base = mix(water * alpha, sky_refl, saturate(reflection_weight)) / alpha;
     let fogged = world_fog::apply(air, vec4<f32>(base, alpha), surface.world, surface.color.a);
     let sun_fade = 1.0 - saturate(world_fog::factor(air, view.world_position.xyz, surface.world) * 0.55);
     return vec4<f32>(fogged.rgb + glint * sun_fade, fogged.a);

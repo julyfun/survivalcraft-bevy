@@ -67,8 +67,13 @@ pub struct TerrainMaterial {
     alpha_cutoff: f32,
     #[storage(102, read_only, visibility(fragment))]
     shared_fog: Handle<ShaderBuffer>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub(crate) reflection_texture: Handle<Image>,
+    #[uniform(105)]
+    pub(crate) reflection_uniform: crate::reflection::ReflectionUniform,
     key: TerrainKey,
-    alpha: AlphaMode,
+    pub(crate) alpha: AlphaMode,
 }
 
 impl From<&TerrainMaterial> for TerrainKey {
@@ -232,6 +237,8 @@ pub fn setup(
                 image,
                 alpha_cutoff,
                 shared_fog: Handle::default(),
+                reflection_texture: Handle::default(),
+                reflection_uniform: crate::reflection::ReflectionUniform::default(),
                 key: TerrainKey { shaders, cull },
                 alpha,
             }),
@@ -1929,6 +1936,17 @@ pub fn stream(
                             }),
                             _ => false,
                         })
+                        .insert_if(
+                            bevy::camera::visibility::RenderLayers::layer(
+                                crate::reflection::WATER_LAYER,
+                            ),
+                            || match layer {
+                                LayerId::Plugin(id) => layers.iter().any(|(i, surface)| {
+                                    i == id && surface.alpha == AlphaMode::Blend
+                                }),
+                                _ => false,
+                            },
+                        )
                         .id()
                 });
                 let mut cmd = commands.entity(*entity);
