@@ -29,6 +29,7 @@ pub fn client(app: &mut App) {
         .register(SurfaceLayer {
             option: SHADERPACK,
             enabled_value: DAWNLIGHT.id,
+            requires: &[],
             geometry: Geometry::Fluid,
             matches: sc_world::fluids::is_water,
             shaders: TerrainShaders::Fragment(shader),

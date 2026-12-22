@@ -17,6 +17,8 @@ pub(super) fn install_client(_app: &mut bevy::app::App) {
             .graphics
             .set_default(SHADERPACK, DAWNLIGHT.id);
     }
+    #[cfg(feature = "complex")]
+    _app.add_plugins(sc_complex::client);
     #[cfg(feature = "wind")]
     _app.add_plugins(sc_wind::client);
 }
@@ -32,6 +34,8 @@ pub(super) fn locale(
         &[
             #[cfg(feature = "dawnlight")]
             sc_dawnlight::LOCALES,
+            #[cfg(feature = "complex")]
+            sc_complex::LOCALES,
             #[cfg(feature = "wind")]
             sc_wind::LOCALES,
         ],

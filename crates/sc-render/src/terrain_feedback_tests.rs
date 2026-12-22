@@ -570,6 +570,7 @@ fn fluid_layer() -> SurfaceLayer {
     SurfaceLayer {
         option: WATER,
         enabled_value: DAWN.id,
+        requires: &[],
         geometry: Geometry::Fluid,
         matches: sc_world::fluids::is_water,
         shaders: TerrainShaders::Fragment(Handle::default()),

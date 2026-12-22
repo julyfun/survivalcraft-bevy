@@ -1,0 +1,17 @@
+[package]
+name = "sc-complex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy.workspace = true
+sc-client = { path = "../../crates/sc-client" }
+sc-render = { path = "../../crates/sc-render" }
+sc-world = { path = "../../crates/sc-world" }
+
+[lints]
+workspace = true

@@ -22,6 +22,7 @@ pub enum TerrainShaders {
 pub struct SurfaceLayer {
     pub option: &'static str,
     pub enabled_value: &'static str,
+    pub requires: &'static [(&'static str, &'static str)],
     pub geometry: Geometry,
     pub matches: fn(u16) -> bool,
     pub shaders: TerrainShaders,
@@ -64,7 +65,10 @@ impl SurfaceLayers {
     pub(super) fn update(&mut self, graphics: &GraphicsOptions) -> bool {
         let active = self
             .iter()
-            .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
+            .filter(|(_, l)| {
+                l.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
+                    && graphics.selected(l.option).id == l.enabled_value
+            });
         if active
             .clone()
             .map(|(id, _)| id)

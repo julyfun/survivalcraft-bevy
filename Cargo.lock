@@ -4993,6 +4993,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-complex"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "sc-client",
+ "sc-render",
+ "sc-world",
+]
+
+[[package]]
 name = "sc-core"
 version = "0.1.0"
 dependencies = [
@@ -5443,6 +5453,7 @@ dependencies = [
  "roxmltree",
  "sc-audio",
  "sc-client",
+ "sc-complex",
  "sc-core",
  "sc-dawnlight",
  "sc-electric",

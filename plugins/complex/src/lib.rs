@@ -1,0 +1,42 @@
+use bevy::{prelude::*, render::render_resource::Face};
+use sc_client::options::{Choice, GraphicsPage, Options, SHADERPACK, SHADERPACK_LABEL};
+use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
+
+pub const COMPLEX: Choice = Choice { id: "complex", label: "ui-shaderpack-complex" };
+const WATER: &str = "complex.water";
+const LEAVES: &str = "complex.leaves";
+const ON: &str = "on";
+const SWITCH: [Choice; 2] = [
+    Choice { id: ON, label: "ui-sound-on" },
+    Choice { id: "off", label: "ui-sound-off" },
+];
+const REQUIRES: &[(&str, &str)] = &[(SHADERPACK, COMPLEX.id)];
+pub const LOCALES: (&str, &str) = (
+    include_str!("../locales/en-US.ftl"),
+    include_str!("../locales/zh-CN.ftl"),
+);
+
+pub fn client(app: &mut App) {
+    let mut options = app.world_mut().resource_mut::<Options>();
+    let graphics = &mut options.graphics;
+    graphics.register(SHADERPACK, SHADERPACK_LABEL, COMPLEX);
+    graphics.register_page(GraphicsPage {
+        id: "complex", label: "ui-complex-settings", when: (SHADERPACK, COMPLEX.id),
+    });
+    graphics.register_page_slot("complex", WATER, "ui-complex-water", &SWITCH);
+    graphics.register_page_slot("complex", LEAVES, "ui-complex-leaves", &SWITCH);
+    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+    let water = shaders.add(Shader::from_wesl(include_str!("water.wesl"), "shaders/complex_water.wesl"));
+    let leaves = shaders.add(Shader::from_wesl(include_str!("leaves.wesl"), "shaders/complex_leaves.wesl"));
+    let mut layers = app.world_mut().resource_mut::<SurfaceLayers>();
+    layers.register(SurfaceLayer {
+        option: WATER, enabled_value: ON, requires: REQUIRES,
+        geometry: Geometry::Fluid, matches: sc_world::fluids::is_water,
+        shaders: TerrainShaders::Fragment(water), alpha: AlphaMode::Blend, cull: Some(Face::Back),
+    });
+    layers.register(SurfaceLayer {
+        option: LEAVES, enabled_value: ON, requires: REQUIRES,
+        geometry: Geometry::Cube, matches: |id| sc_render::leaves::supported(u32::from(id)),
+        shaders: TerrainShaders::Vertex(leaves), alpha: AlphaMode::Mask(0.35), cull: None,
+    });
+}
