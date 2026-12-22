@@ -1,5 +1,5 @@
 //! Optional half-resolution planar reflection at the world's sea level.
-use crate::render::TerrainMaterial;
+use crate::render::{TerrainMaterial, horizon::HorizonMaterial};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{
@@ -11,6 +11,7 @@ use bevy::{
     render::render_resource::{
         Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages,
     },
+    render::storage::ShaderBuffer,
     window::PrimaryWindow,
 };
 use sc_client::{
@@ -42,6 +43,8 @@ pub struct ReflectionCamera;
 pub struct PlanarReflection {
     rules: Vec<ReflectionRule>,
     fallback: Handle<Image>,
+    buffer: Handle<ShaderBuffer>,
+    shader: Handle<Shader>,
     target: Option<Handle<Image>>,
     camera: Option<Entity>,
     size: UVec2,
@@ -58,6 +61,8 @@ impl PlanarReflection {
         self.fallback.clone()
     }
 
+    pub fn buffer(&self) -> Handle<ShaderBuffer> { self.buffer.clone() }
+
     pub fn enabled(&self, graphics: &GraphicsOptions) -> bool {
         self.rules.iter().any(|rule| {
             rule.requires
@@ -68,7 +73,7 @@ impl PlanarReflection {
     }
 }
 
-pub fn setup(mut reflection: ResMut<PlanarReflection>, mut images: ResMut<Assets<Image>>) {
+pub fn setup(mut reflection: ResMut<PlanarReflection>, mut images: ResMut<Assets<Image>>, mut buffers: ResMut<Assets<ShaderBuffer>>, assets: Res<AssetServer>) {
     let image = Image::new_fill(
         Extent3d {
             width: 1,
@@ -81,6 +86,16 @@ pub fn setup(mut reflection: ResMut<PlanarReflection>, mut images: ResMut<Assets
         RenderAssetUsages::RENDER_WORLD,
     );
     reflection.fallback = images.add(image);
+    let mut buffer = ShaderBuffer { label: "planar reflection".into(), ..default() };
+    write_uniform(&mut buffer, reflection.uniform);
+    reflection.buffer = buffers.add(buffer);
+    reflection.shader = assets.load("shaders/reflection.wesl");
+}
+
+fn write_uniform(buffer: &mut ShaderBuffer, value: ReflectionUniform) {
+    buffer.clear();
+    buffer.extend_from_slice(&value.view_proj.to_cols_array_2d());
+    buffer.extend_from_slice(&[value.params.to_array()]);
 }
 
 fn new_target(width: u32, height: u32) -> Image {
@@ -131,6 +146,8 @@ pub fn sync(
     mut mirror_cameras: Query<MirrorCameraQuery, With<ReflectionCamera>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    mut horizon_materials: ResMut<Assets<HorizonMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut reflection: ResMut<PlanarReflection>,
 ) {
     let water_level = world.continent().ocean_level() as f32 + 1.;
@@ -143,19 +160,21 @@ pub fn sync(
         .flatten();
 
     let Some((main_tf, main_proj, window)) = active_inputs else {
-        if let Some(entity) = reflection.camera
-            && let Ok((mut camera, _, _, _)) = mirror_cameras.get_mut(entity)
-        {
-            camera.is_active = false;
+        if let Some(entity) = reflection.camera.take() {
+            commands.entity(entity).despawn();
         }
         reflection.target = None;
         reflection.size = UVec2::ZERO;
         reflection.active = false;
-        reflection.uniform = ReflectionUniform {
+        let uniform = ReflectionUniform {
             view_proj: Mat4::IDENTITY,
             params: Vec4::new(water_level, 0., 0., 0.),
         };
-        sync_materials(&reflection, &mut materials);
+        if reflection.uniform != uniform {
+            if let Some(mut buffer) = buffers.get_mut(&reflection.buffer) { write_uniform(&mut buffer, uniform); }
+            reflection.uniform = uniform;
+        }
+        sync_materials(&reflection, &mut materials, &mut horizon_materials);
         return;
     };
 
@@ -211,36 +230,40 @@ pub fn sync(
     }
 
     reflection.active = true;
-    reflection.uniform = ReflectionUniform {
+    let uniform = ReflectionUniform {
         view_proj,
         params: Vec4::new(water_level, 1., 0., 0.),
     };
-    sync_materials(&reflection, &mut materials);
+    if reflection.uniform != uniform {
+        if let Some(mut buffer) = buffers.get_mut(&reflection.buffer) { write_uniform(&mut buffer, uniform); }
+        reflection.uniform = uniform;
+    }
+    sync_materials(&reflection, &mut materials, &mut horizon_materials);
 }
 
-fn sync_materials(reflection: &PlanarReflection, materials: &mut Assets<TerrainMaterial>) {
-    let tex = reflection
-        .active
-        .then(|| reflection.target.clone())
-        .flatten()
-        .unwrap_or_else(|| reflection.fallback.clone());
-    // Filter read-only first so unchanged frames do not queue AssetEvent::Modified.
-    let dirty: Vec<_> = materials
-        .iter()
-        .filter_map(|(id, mat)| {
-            let need_uniform = mat.reflection_uniform != reflection.uniform;
-            let need_tex = mat.alpha == AlphaMode::Blend && mat.reflection_texture != tex;
-            (need_uniform || need_tex).then_some((id, need_uniform, need_tex))
-        })
-        .collect();
-    for (id, need_uniform, need_tex) in dirty {
+fn sync_materials(
+    reflection: &PlanarReflection,
+    materials: &mut Assets<TerrainMaterial>,
+    horizons: &mut Assets<HorizonMaterial>,
+) {
+    let tex = reflection.target.as_ref().filter(|_| reflection.active).unwrap_or(&reflection.fallback);
+    let dirty: Vec<_> = materials.iter().filter_map(|(id, mat)| {
+        (mat.shared_reflection != reflection.buffer ||
+            (mat.alpha == AlphaMode::Blend && mat.reflection_texture != *tex)).then_some(id)
+    }).collect();
+    for id in dirty {
         if let Some(mut mat) = materials.get_mut(id) {
-            if need_uniform {
-                mat.reflection_uniform = reflection.uniform;
-            }
-            if need_tex {
-                mat.reflection_texture = tex.clone();
-            }
+            mat.shared_reflection = reflection.buffer.clone();
+            if mat.alpha == AlphaMode::Blend { mat.reflection_texture = tex.clone(); }
+        }
+    }
+    let dirty: Vec<_> = horizons.iter().filter_map(|(id, mat)| {
+        (mat.shared_reflection != reflection.buffer || mat.reflection_texture != *tex).then_some(id)
+    }).collect();
+    for id in dirty {
+        if let Some(mut mat) = horizons.get_mut(id) {
+            mat.shared_reflection = reflection.buffer.clone();
+            mat.reflection_texture = tex.clone();
         }
     }
 }

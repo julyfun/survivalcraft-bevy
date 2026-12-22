@@ -1,5 +1,5 @@
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
-import package::shaders::{horizon, world_fog};
+import package::shaders::{horizon, world_fog, reflection};
 
 @fragment
 fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
@@ -31,7 +31,13 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
         normalize(vec2<f32>(sun.x, sun.z) + vec2<f32>(1e-4, 0.0))
     )), 2.5);
     let horizon_glow = sun_color * (1.0 - sky_height) * low_sun * (0.25 + 1.25 * toward_sun);
-    let sky = mix(clear_sky, clear_sky * 0.45 + horizon_glow, low_sun * day * 0.72);
-    let reflected_sky = mix(base.rgb, sky, fresnel * facing * (1.0 - saturate(fog)));
+    var sky = mix(clear_sky, clear_sky * 0.45 + horizon_glow, low_sun * day * 0.72);
+    let enabled = reflection::reflection_data.params.y > 0.5 && !reflection::is_mirror_view(view.world_position.y) && abs(in.world_position.y - reflection::reflection_data.params.x) < 1.25;
+    if enabled {
+        let sample = reflection::sample_planar(in.world_position, vec2<f32>(0.0), 0.08);
+        sky = mix(sky, sample.rgb, sample.a * facing);
+    }
+    let weight = select(fresnel, max(0.18, fresnel * 1.15), enabled) * facing * (1.0 - saturate(fog));
+    let reflected_sky = mix(base.rgb, sky, saturate(weight));
     return vec4<f32>(reflected_sky + sun_color * (broad + core) * strength, base.a);
 }

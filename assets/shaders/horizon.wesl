@@ -5,7 +5,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import constants::MATERIAL_BIND_GROUP;
-import package::shaders::world_fog;
+import package::shaders::{world_fog, reflection};
 
 struct ChunkMask {
     rows: array<vec4<u32>, 1024>,
@@ -99,6 +99,11 @@ fn shade(in: Surface) -> vec4<f32> {
     @if(VERTEX_UVS_A) let dy = dpdy(in.world_position);
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
+    if reflection::is_mirror_view(view.world_position.y) &&
+        (in.world_position.y < reflection::reflection_data.params.x - 0.05 ||
+         ((code & 1u) == 0u && dir == 4u && abs(in.world_position.y - reflection::reflection_data.params.x) < 1.25)) {
+        discard;
+    }
     let offset = inward(dir);
     let owner = in.world_position + offset;
     let near = near_weight(owner.xz, owner.y);

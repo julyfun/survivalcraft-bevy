@@ -894,6 +894,11 @@ pub struct HorizonMaterial {
     start: f32,
     #[storage(102, read_only, visibility(fragment))]
     shared_fog: Handle<ShaderBuffer>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub(crate) reflection_texture: Handle<Image>,
+    #[storage(105, read_only, visibility(fragment))]
+    pub(crate) shared_reflection: Handle<ShaderBuffer>,
 }
 
 impl From<&HorizonMaterial> for HorizonKey {
@@ -1040,6 +1045,7 @@ impl Horizon {
         materials: &mut Assets<HorizonMaterial>,
         atlas: &Handle<Image>,
         now: f32,
+        reflection: &crate::reflection::PlanarReflection,
     ) {
         let env = &world.environment;
         let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
@@ -1066,6 +1072,8 @@ impl Horizon {
                 target: light,
                 start: now,
                 shared_fog: Handle::default(),
+                reflection_texture: reflection.fallback(),
+                shared_reflection: reflection.buffer(),
             });
         }
     }
@@ -1268,10 +1276,18 @@ impl Horizon {
     }
 }
 
+type HorizonInputs<'w> = (
+    Res<'w, Terrain>,
+    Res<'w, WorldAtlas>,
+    Res<'w, Time<Real>>,
+    Res<'w, HorizonOverrides>,
+    Res<'w, crate::reflection::PlanarReflection>,
+);
+
 pub fn update(
     mut commands: Commands,
     (mut client, options, game): (ResMut<Client>, Res<Options>, Res<Session>),
-    (world, atlas, time, overrides): (Res<Terrain>, Res<WorldAtlas>, Res<Time<Real>>, Res<HorizonOverrides>),
+    (world, atlas, time, overrides, reflection): HorizonInputs,
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
@@ -1311,7 +1327,7 @@ pub fn update(
             live: limit > 0,
         };
         horizon.update_inputs(world.season(), atlas.is_changed(), settings);
-        horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
+        horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs(), &reflection);
         if let Some(mut material) = materials.get_mut(&horizon.material) {
             let fragment = overrides.selected(&options.graphics).map(|entry| entry.fragment.clone());
             if material.key.fragment != fragment {
@@ -1416,7 +1432,7 @@ mod tests {
             .layers
             .insert((crate::render::LayerId::Opaque, 69), ground);
         let mut materials = Assets::default();
-        scene.horizon.light(&world, &mut materials, &default(), 0.);
+        scene.horizon.light(&world, &mut materials, &default(), 0., &default());
         app.insert_resource(scene)
             .insert_resource(materials)
             .insert_resource(world)

@@ -3,17 +3,11 @@ import bevy_pbr::render::{
     shadows::fetch_directional_shadow,
 };
 import constants::MATERIAL_BIND_GROUP;
-import package::shaders::world_fog;
+import package::shaders::{world_fog, reflection};
 
 @group(MATERIAL_BIND_GROUP) @binding(0) var atlas: texture_2d<f32>;
 @group(MATERIAL_BIND_GROUP) @binding(1) var atlas_sampler: sampler;
 @group(MATERIAL_BIND_GROUP) @binding(2) var<uniform> alpha_cutoff: f32;
-struct ReflectionUniform {
-    view_proj: mat4x4<f32>,
-    params: vec4<f32>,
-}
-@group(MATERIAL_BIND_GROUP) @binding(105) var<uniform> reflection_data: ReflectionUniform;
-
 @vertex
 fn vertex(v: world_fog::TerrainVertex) -> world_fog::TerrainSurface {
     return world_fog::terrain_surface(v, world_fog::terrain_world(v));
@@ -22,7 +16,7 @@ fn vertex(v: world_fog::TerrainVertex) -> world_fog::TerrainSurface {
 @fragment
 fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
     // Discard underwater terrain and kelp only while rendering the mirrored camera (placed below sea level).
-    if reflection_data.params.y > 0.5 && view.world_position.y < reflection_data.params.x && in.world.y < reflection_data.params.x - 0.05 {
+    if reflection::is_mirror_view(view.world_position.y) && in.world.y < reflection::reflection_data.params.x - 0.05 {
         discard;
     }
     let tex = textureSampleBias(atlas, atlas_sampler, in.uv, view.mip_bias);

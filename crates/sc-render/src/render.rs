@@ -70,8 +70,8 @@ pub struct TerrainMaterial {
     #[texture(103)]
     #[sampler(104)]
     pub(crate) reflection_texture: Handle<Image>,
-    #[uniform(105)]
-    pub(crate) reflection_uniform: crate::reflection::ReflectionUniform,
+    #[storage(105, read_only, visibility(fragment))]
+    pub(crate) shared_reflection: Handle<ShaderBuffer>,
     key: TerrainKey,
     pub(crate) alpha: AlphaMode,
 }
@@ -209,12 +209,17 @@ impl Landscape {
         }
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sets up terrain, fire, and reflection material bindings"
+)]
 pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     (atlas, layers): (Res<crate::world_texture::WorldAtlas>, Res<SurfaceLayers>),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain: ResMut<Assets<TerrainMaterial>>,
+    reflection: Res<crate::reflection::PlanarReflection>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -237,8 +242,8 @@ pub fn setup(
                 image,
                 alpha_cutoff,
                 shared_fog: Handle::default(),
-                reflection_texture: Handle::default(),
-                reflection_uniform: crate::reflection::ReflectionUniform::default(),
+                reflection_texture: reflection.fallback(),
+                shared_reflection: reflection.buffer(),
                 key: TerrainKey { shaders, cull },
                 alpha,
             }),
