@@ -5014,6 +5014,7 @@ dependencies = [
  "bevy",
  "sc-client",
  "sc-render",
+ "sc-world",
 ]
 
 [[package]]

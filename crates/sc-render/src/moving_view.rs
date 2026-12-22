@@ -69,7 +69,7 @@ pub fn mesh(world: &Terrain, set: &Set, anchor: IVec3) -> Option<Mesh> {
             return None;
         }
     }
-    let mut mesh = output.finish().terrain;
+    let mut mesh = output.unified();
     mesh.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
     Some(mesh)
 }

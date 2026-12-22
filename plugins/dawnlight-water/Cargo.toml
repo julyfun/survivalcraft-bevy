@@ -11,6 +11,7 @@ dev = ["bevy/dynamic_linking"]
 bevy.workspace = true
 sc-client = { path = "../../crates/sc-client" }
 sc-render = { path = "../../crates/sc-render" }
+sc-world = { path = "../../crates/sc-world" }
 
 [lints]
 workspace = true

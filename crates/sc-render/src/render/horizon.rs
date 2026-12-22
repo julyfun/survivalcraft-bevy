@@ -1358,7 +1358,9 @@ mod tests {
         let mut scene = Landscape::default();
         let published = scene.meshes.entry(key).or_default();
         published.band = world.chunks[&key].band.clone();
-        published.terrain.insert(69, ground);
+        published
+            .layers
+            .insert((crate::render::LayerId::Opaque, 69), ground);
         let mut materials = Assets::default();
         scene.horizon.light(&world, &mut materials, &default(), 0.);
         app.insert_resource(scene)

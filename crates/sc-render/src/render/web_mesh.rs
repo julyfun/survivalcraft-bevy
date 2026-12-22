@@ -1,11 +1,11 @@
 //! Browser scheduling and mesh transport. Both clients build with ChunkMesh::build.
-use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, MeshBatch, MeshLayout, Terrain};
-use sc_world::terrain::mesh_transfer;
+use super::{ATTRIBUTE_PACKED_COLOR, ChunkMesh, IVec2, LayerId, MeshBatch, SurfaceRoutes, Terrain};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues},
 };
 use js_sys::{Array, Float32Array, Int32Array, Uint8Array, Uint16Array, Uint32Array};
+use sc_world::terrain::mesh_transfer;
 use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
@@ -24,7 +24,7 @@ extern "C" {
 pub(super) struct Job(u32);
 
 impl Job {
-    pub(super) fn start(world: &Terrain, key: IVec2, layout: MeshLayout) -> Option<Self> {
+    pub(super) fn start(world: &Terrain, key: IVec2, routes: &SurfaceRoutes) -> Option<Self> {
         let id = reserveTerrainMesh();
         if id == 0 {
             return None;
@@ -39,7 +39,7 @@ impl Job {
             .collect();
         request.push(&Int32Array::from(sections.as_slice()));
         request.push(&JsValue::from_f64(f64::from(super::dark_area_brightness())));
-        request.push(&JsValue::from_bool(layout == MeshLayout::TerrainWithWater));
+        request.push(&Uint16Array::from(routes.sparse().as_slice()));
         postTerrainMesh(id, request);
         Some(Self(id))
     }
@@ -58,7 +58,7 @@ impl Job {
                         .skip(1)
                         .map(|v| {
                             let a: Array = v.unchecked_into();
-                            let sy = a.pop().as_f64().unwrap() as i32;
+                            let sy = a.pop().unchecked_into::<js_sys::Number>().value_of() as i32;
                             (sy, decode_chunk(a))
                         })
                         .collect();
@@ -80,18 +80,15 @@ thread_local! {
 }
 
 pub fn build(request: Array) -> Array {
-    let layout = if request.pop().is_truthy() {
-        MeshLayout::TerrainWithWater
-    } else {
-        MeshLayout::Terrain
-    };
+    let routes =
+        SurfaceRoutes::from_sparse(&request.pop().unchecked_into::<Uint16Array>().to_vec());
     super::set_dark_area_brightness(
         request.pop().unchecked_into::<js_sys::Number>().value_of() as f32
     );
     let sections = request.pop().unchecked_into::<Int32Array>();
     let batch = HALO.with_borrow_mut(|world| {
         let key = mesh_transfer::decode(request, world);
-        MeshBatch::build(world, key, &sections.to_vec(), layout)
+        MeshBatch::build(world, key, &sections.to_vec(), &routes)
     });
     let output = Array::new();
     output.push(&sections);
@@ -110,23 +107,17 @@ fn encode_chunk(chunk: ChunkMesh) -> Array {
         .flat_map(|(p, light, face)| [p.x, p.y, p.z, i32::from(*light), i32::from(*face)])
         .collect();
     result.push(&Int32Array::from(lamps.as_slice()));
-    result.push(&encode_mesh(&chunk.terrain));
-    for layer in [chunk.fire, chunk.cutout, chunk.water] {
-        result.push(
-            &layer
-                .as_ref()
-                .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
-        );
+    for (layer, mesh) in chunk.layers {
+        result.push(&Array::of2(
+            &JsValue::from(layer.code()),
+            &encode_mesh(&mesh),
+        ));
     }
     result
 }
 
 fn decode_chunk(result: Array) -> ChunkMesh {
     let lamps = result.get(0).unchecked_into::<Int32Array>().to_vec();
-    let layer = |index| {
-        let mesh = result.get(index);
-        (!mesh.is_null()).then(|| decode_mesh(mesh.unchecked_into()))
-    };
     ChunkMesh {
         lamps: lamps
             .chunks_exact(5)
@@ -138,10 +129,18 @@ fn decode_chunk(result: Array) -> ChunkMesh {
                 )
             })
             .collect(),
-        terrain: decode_mesh(result.get(1).unchecked_into()),
-        fire: layer(2),
-        cutout: layer(3),
-        water: layer(4),
+        layers: result
+            .iter()
+            .skip(1)
+            .map(|pair| {
+                let pair = pair.unchecked_into::<Array>();
+                let code = pair.get(0).unchecked_into::<js_sys::Number>().value_of() as u16;
+                (
+                    LayerId::from_code(code),
+                    decode_mesh(pair.get(1).unchecked_into()),
+                )
+            })
+            .collect(),
     }
 }
 

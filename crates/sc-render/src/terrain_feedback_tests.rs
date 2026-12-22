@@ -1,5 +1,7 @@
+use super::layers::{Geometry, SurfaceLayer};
 use super::*;
 use bevy::mesh::VertexAttributeValues;
+use sc_client::options::{Choice, ChoiceSpec, GraphicsOptions, Options};
 
 #[test]
 fn cached_corner_light_matches_uncached_chunk_colors() {
@@ -26,8 +28,8 @@ fn cached_corner_light_matches_uncached_chunk_colors() {
     }
     world.edit(IVec3::new(15, sc_core::WORLD_HEIGHT - 1, 15), 3);
     let reference =
-        terrain_mesh(&world, IVec2::ZERO, None, None, false, MeshLayout::Unified).terrain;
-    let cached = terrain_mesh(&world, IVec2::ZERO, None, None, true, MeshLayout::Unified).terrain;
+        terrain_mesh(&world, IVec2::ZERO, None, None, false, MeshLayout::Unified).unified();
+    let cached = terrain_mesh(&world, IVec2::ZERO, None, None, true, MeshLayout::Unified).unified();
     let colors = |mesh: Mesh| match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
         VertexAttributeValues::Float32x4(values) => values.clone(),
         _ => panic!("Missing terrain vertex colors"),
@@ -313,22 +315,22 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     };
 
     world.edit(grass, 19);
-    jobs.queue(&mut world, region, MeshLayout::Terrain);
+    jobs.queue(&mut world, region, &Arc::default());
     assert!(world.mesh_pending(k));
     world.edit(grass + 16 * IVec3::Y, 3);
     assert!(collect(&mut jobs, &mut world).is_empty());
     assert!(world.mesh_pending(k), "new edit remains queued");
 
-    jobs.queue(&mut world, region, MeshLayout::Terrain);
+    jobs.queue(&mut world, region, &Arc::default());
     let after_edit = collect(&mut jobs, &mut world);
     assert_eq!(after_edit[0].0, k);
     assert_eq!(after_edit[0].1.sections, [4, 5]);
-    assert!(after_edit[0].1.parts[&4].cutout.is_some());
-    assert!(after_edit[0].1.parts[&5].terrain.count_vertices() > 0);
+    assert!(after_edit[0].1.parts[&4].mesh(LayerId::Cutout).is_some());
+    assert!(after_edit[0].1.parts[&5].mesh(LayerId::Opaque).is_some());
     assert!(!world.mesh_pending(k));
 
     world.edit(grass, 0);
-    jobs.queue(&mut world, region, MeshLayout::Terrain);
+    jobs.queue(&mut world, region, &Arc::default());
     assert!(
         jobs.collect(
             &mut world,
@@ -356,7 +358,7 @@ fn mesh_jobs_wait_for_initial_light() {
         radial: false,
     };
     let mut jobs = MeshJobs::default();
-    jobs.queue(&mut world, region, MeshLayout::Terrain);
+    jobs.queue(&mut world, region, &Arc::default());
     assert!(jobs.0.is_empty());
 
     sc_client::client::apply_light(
@@ -372,7 +374,7 @@ fn mesh_jobs_wait_for_initial_light() {
         },
     )
     .unwrap();
-    jobs.queue(&mut world, region, MeshLayout::Terrain);
+    jobs.queue(&mut world, region, &Arc::default());
     assert_eq!(jobs.0.len(), 1);
     assert!(world.meshing.contains(&key));
 }
@@ -551,23 +553,53 @@ fn leaf_seasons_match_original_item_colors_and_do_not_amplify_blue_channels() {
     }
 }
 
+const STYLE: &ChoiceSpec = &ChoiceSpec {
+    id: "surface",
+    label: "surface",
+    default: "on",
+    choices: &[
+        Choice {
+            id: "off",
+            label: "off",
+        },
+        Choice {
+            id: "on",
+            label: "on",
+        },
+    ],
+};
+
+fn fluid_layer() -> SurfaceLayer {
+    SurfaceLayer {
+        option: STYLE,
+        enabled_value: "on",
+        geometry: Geometry::Fluid,
+        matches: sc_world::fluids::is_water,
+        shaders: TerrainShaders::Fragment(Handle::default()),
+        alpha: AlphaMode::Blend,
+        cull: Some(Face::Back),
+    }
+}
+
 #[test]
 fn water_layer_only_moves_liquid_faces() {
+    let mut layers = SurfaceLayers::default();
+    layers.register(fluid_layer());
+    layers.update(&GraphicsOptions::default());
     for id in [18, 226, 229, 232, 233, 92] {
         let mut world = empty();
         world.edit(IVec3::new(8, 90, 8), id);
-        let build = |layout| chunk_mesh_with_layout(&world, IVec2::ZERO, None, layout);
-        let original = build(MeshLayout::Terrain);
-        let enhanced = build(MeshLayout::TerrainWithWater);
-        assert!(original.water.is_none());
-        let vertices = |mesh: &Option<Mesh>| mesh.as_ref().map_or(0, Mesh::count_vertices);
+        let original = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &SurfaceRoutes::default());
+        let enhanced = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &layers.routes);
+        let water = LayerId::Plugin(1);
+        let vertices = |chunk: &ChunkMesh, layer| chunk.mesh(layer).map_or(0, Mesh::count_vertices);
         assert_eq!(
-            vertices(&enhanced.water),
+            vertices(&enhanced, water),
             if id == 92 { 0 } else { 24 },
             "{id}"
         );
         assert_eq!(
-            vertices(&enhanced.cutout),
+            vertices(&enhanced, LayerId::Cutout),
             match id {
                 232 | 233 => 8,
                 92 => 24,
@@ -576,21 +608,85 @@ fn water_layer_only_moves_liquid_faces() {
             "{id}"
         );
         assert_eq!(
-            vertices(&original.cutout),
-            vertices(&enhanced.water) + vertices(&enhanced.cutout)
+            vertices(&original, LayerId::Cutout),
+            vertices(&enhanced, water) + vertices(&enhanced, LayerId::Cutout)
         );
         assert_eq!(
-            original.terrain.count_vertices(),
-            enhanced.terrain.count_vertices()
+            vertices(&original, LayerId::Opaque),
+            vertices(&enhanced, LayerId::Opaque)
         );
         assert_eq!(
-            enhanced.terrain.count_vertices() > 0,
+            vertices(&enhanced, LayerId::Opaque) > 0,
             matches!(id, 226 | 229)
         );
-        if let Some(water) = enhanced.water {
+        if let Some(water) = enhanced.mesh(water) {
             assert_eq!(water.indices().unwrap().len(), 6 * 2 * 2 * 3);
         }
     }
+}
+
+#[test]
+fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
+    let mut layers = SurfaceLayers::default();
+    layers.register(fluid_layer());
+    const LEAVES: &ChoiceSpec = &ChoiceSpec {
+        id: "leaves",
+        ..*STYLE
+    };
+    layers.register(SurfaceLayer {
+        option: LEAVES,
+        geometry: Geometry::Cube,
+        matches: |id| crate::leaves::deciduous(u32::from(id)),
+        shaders: TerrainShaders::Vertex(Handle::default()),
+        alpha: AlphaMode::Mask(0.35),
+        ..fluid_layer()
+    });
+    let mut graphics = GraphicsOptions::default();
+    graphics.register(STYLE);
+    graphics.register(LEAVES);
+    assert!(layers.update(&graphics));
+    let before = layers.routes.clone();
+    assert!(!layers.update(&graphics));
+    assert!(Arc::ptr_eq(&before, &layers.routes));
+    let mut world = empty();
+    for (x, id) in [(2, 12), (4, 14), (6, 18)] {
+        world.edit(IVec3::new(x, 90, 8), id);
+    }
+    let routes = SurfaceRoutes::from_sparse(&before.sparse());
+    let chunk = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &routes);
+    assert_eq!(chunk.layers.len(), 3);
+    for id in [LayerId::Cutout, LayerId::Plugin(1), LayerId::Plugin(2)] {
+        assert_eq!(chunk.mesh(id).unwrap().count_vertices(), 24);
+    }
+    graphics.cycle(STYLE);
+    assert!(layers.update(&graphics));
+    assert_eq!(layers.routes.fluid[18], 0);
+    assert_eq!(before.fluid[18], 1);
+    assert_eq!(layers.routes.cube[12], 2);
+    let ids = [
+        LayerId::Opaque,
+        LayerId::Cutout,
+        LayerId::Plugin(1),
+        LayerId::Plugin(255),
+        LayerId::Fire,
+    ];
+    assert!(ids.is_sorted());
+    for id in ids {
+        assert_eq!(LayerId::from_code(id.code()), id);
+    }
+}
+
+#[test]
+#[should_panic(expected = "conflicting Fluid layers for block 18")]
+fn overlapping_active_routes_are_rejected() {
+    let mut layers = SurfaceLayers::default();
+    layers.register(fluid_layer());
+    layers.register(fluid_layer());
+    let mut graphics = GraphicsOptions::default();
+    graphics.cycle(STYLE);
+    assert!(!layers.update(&graphics));
+    graphics.cycle(STYLE);
+    layers.update(&graphics);
 }
 
 #[test]
@@ -647,14 +743,25 @@ fn stream_app(mut terrain: Terrain) -> App {
         .insert_resource(terrain)
         .init_resource::<sc_client::options::Options>()
         .init_resource::<Assets<Mesh>>()
-        .init_resource::<Landscape>()
+        .init_resource::<SurfaceLayers>()
+        .insert_resource(Landscape {
+            materials: [
+                LayerId::Opaque,
+                LayerId::Cutout,
+                LayerId::Plugin(1),
+                LayerId::Plugin(2),
+                LayerId::Fire,
+            ]
+            .map(|id| (id, Handle::default()))
+            .into(),
+            ..default()
+        })
         .add_systems(Update, stream);
     app
 }
 
 #[test]
 fn water_layer_follows_plugin_presence_and_graphics_choice() {
-    use sc_client::options::{Choice, Options};
     use std::time::{Duration, Instant};
 
     let key = IVec2::ZERO;
@@ -663,21 +770,6 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
     terrain.chunks.get_mut(&key).unwrap().light =
         Some(sc_world::sections::LightSections::uniform(15));
     let mut app = stream_app(terrain);
-    const STYLE: &ChoiceSpec = &ChoiceSpec {
-        id: "surface",
-        label: "surface",
-        default: "on",
-        choices: &[
-            Choice {
-                id: "off",
-                label: "off",
-            },
-            Choice {
-                id: "on",
-                label: "on",
-            },
-        ],
-    };
     app.world_mut()
         .resource_mut::<Options>()
         .graphics
@@ -693,8 +785,12 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let chunk = &app.world().resource::<Landscape>().meshes[&key];
-        assert_eq!(chunk.water.len(), usize::from(enabled));
-        assert_eq!(chunk.cutout.len(), usize::from(!enabled));
+        let expected = if enabled {
+            LayerId::Plugin(1)
+        } else {
+            LayerId::Cutout
+        };
+        assert!(chunk.layers.contains_key(&(expected, 4)));
         assert_eq!(chunk.ground().count(), 1);
         assert_eq!(
             app.world_mut().query::<&Mesh3d>().iter(app.world()).count(),
@@ -702,11 +798,9 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
         );
     };
     check_layer(&mut app, false);
-    app.insert_resource(WaterSurfaceShader {
-        shader: Handle::default(),
-        option: STYLE,
-        enabled_value: "on",
-    });
+    app.world_mut()
+        .resource_mut::<SurfaceLayers>()
+        .register(fluid_layer());
     check_layer(&mut app, true);
     for enabled in [false, true] {
         app.world_mut()

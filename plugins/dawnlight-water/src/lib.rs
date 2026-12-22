@@ -1,6 +1,6 @@
-use bevy::prelude::*;
+use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, ChoiceSpec, Options};
-use sc_render::render::WaterSurfaceShader;
+use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
 
 pub const WATER: &ChoiceSpec = &ChoiceSpec {
     id: "dawnlight.water",
@@ -35,9 +35,15 @@ pub fn client(app: &mut App) {
             include_str!("water.wesl"),
             "shaders/dawnlight_water.wesl",
         ));
-    app.insert_resource(WaterSurfaceShader {
-        shader,
-        option: WATER,
-        enabled_value: "dawnlight",
-    });
+    app.world_mut()
+        .resource_mut::<SurfaceLayers>()
+        .register(SurfaceLayer {
+            option: WATER,
+            enabled_value: "dawnlight",
+            geometry: Geometry::Fluid,
+            matches: sc_world::fluids::is_water,
+            shaders: TerrainShaders::Fragment(shader),
+            alpha: AlphaMode::Blend,
+            cull: Some(Face::Back),
+        });
 }

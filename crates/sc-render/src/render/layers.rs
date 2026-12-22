@@ -1,0 +1,172 @@
+use bevy::{prelude::*, render::render_resource::Face};
+use sc_client::options::{ChoiceSpec, GraphicsOptions};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Geometry {
+    Cube,
+    Fluid,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum TerrainShaders {
+    Original,
+    Vertex(Handle<Shader>),
+    Fragment(Handle<Shader>),
+    Both {
+        vertex: Handle<Shader>,
+        fragment: Handle<Shader>,
+    },
+}
+
+pub struct SurfaceLayer {
+    pub option: &'static ChoiceSpec,
+    pub enabled_value: &'static str,
+    pub geometry: Geometry,
+    pub matches: fn(u16) -> bool,
+    pub shaders: TerrainShaders,
+    pub alpha: AlphaMode,
+    pub cull: Option<Face>,
+}
+
+// Fog ownership uses the first surface, so every ground layer must sort before fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum LayerId {
+    Opaque,
+    Cutout,
+    Plugin(u8),
+    Fire,
+}
+
+#[derive(Resource, Default)]
+pub struct SurfaceLayers {
+    registered: Vec<SurfaceLayer>,
+    enabled: Vec<u8>,
+    pub(super) routes: Arc<SurfaceRoutes>,
+}
+
+impl SurfaceLayers {
+    pub fn register(&mut self, layer: SurfaceLayer) {
+        assert!(
+            self.registered.len() < u8::MAX as usize,
+            "too many terrain layers"
+        );
+        assert!(
+            layer
+                .option
+                .choices
+                .iter()
+                .any(|c| c.id == layer.enabled_value),
+            "invalid layer choice for {}",
+            layer.option.id
+        );
+        self.registered.push(layer);
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u8, &SurfaceLayer)> + Clone {
+        self.registered
+            .iter()
+            .enumerate()
+            .map(|(i, layer)| ((i + 1) as u8, layer))
+    }
+
+    pub(super) fn update(&mut self, graphics: &GraphicsOptions) -> bool {
+        let active = self
+            .iter()
+            .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
+        if active
+            .clone()
+            .map(|(id, _)| id)
+            .eq(self.enabled.iter().copied())
+        {
+            return false;
+        }
+        let mut routes = SurfaceRoutes::default();
+        let mut enabled = Vec::new();
+        for (id, layer) in active {
+            let table = match layer.geometry {
+                Geometry::Cube => &mut routes.cube,
+                Geometry::Fluid => &mut routes.fluid,
+            };
+            for (block, slot) in table.iter_mut().enumerate() {
+                if (layer.matches)(block as u16) {
+                    assert_eq!(
+                        *slot, 0,
+                        "conflicting {:?} layers for block {block} at {}",
+                        layer.geometry, layer.option.id
+                    );
+                    *slot = id;
+                }
+            }
+            enabled.push(id);
+        }
+        self.routes = Arc::new(routes);
+        self.enabled = enabled;
+        true
+    }
+}
+
+// Zero keeps the original material. Plugin IDs follow registration order starting at one.
+pub(crate) struct SurfaceRoutes {
+    pub(super) cube: [u8; 1024],
+    pub(super) fluid: [u8; 1024],
+}
+
+impl Default for SurfaceRoutes {
+    fn default() -> Self {
+        Self {
+            cube: [0; 1024],
+            fluid: [0; 1024],
+        }
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-preview")))]
+impl LayerId {
+    pub(super) fn code(self) -> u16 {
+        match self {
+            Self::Opaque => 0,
+            Self::Cutout => 1,
+            Self::Plugin(id) => u16::from(id) + 1,
+            Self::Fire => 257,
+        }
+    }
+
+    pub(super) fn from_code(code: u16) -> Self {
+        match code {
+            0 => Self::Opaque,
+            1 => Self::Cutout,
+            2..=256 => Self::Plugin((code - 1) as u8),
+            257 => Self::Fire,
+            _ => panic!("invalid terrain layer {code}"),
+        }
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web-preview")))]
+impl SurfaceRoutes {
+    pub(super) fn sparse(&self) -> Vec<u16> {
+        let mut rules = Vec::new();
+        for (kind, table) in [(0, &self.cube), (1, &self.fluid)] {
+            for (block, &id) in table.iter().enumerate() {
+                if id != 0 {
+                    rules.extend([kind, block as u16, u16::from(id)]);
+                }
+            }
+        }
+        rules
+    }
+
+    pub(super) fn from_sparse(rules: &[u16]) -> Self {
+        let mut routes = Self::default();
+        for &[kind, block, id] in rules.as_chunks::<3>().0 {
+            let table = match kind {
+                0 => &mut routes.cube,
+                1 => &mut routes.fluid,
+                _ => panic!("invalid terrain geometry {kind}"),
+            };
+            table[block as usize] = id as u8;
+        }
+        routes
+    }
+}
