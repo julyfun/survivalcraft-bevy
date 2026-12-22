@@ -348,6 +348,7 @@ pub(super) fn install(
                 .after(ui_layout::update),
         )
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
+        .add_plugins(MaterialPlugin::<sky_material::SkyOverrideMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
         .init_resource::<sky_material::SkyOverrides>()

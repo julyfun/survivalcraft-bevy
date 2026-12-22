@@ -1,6 +1,6 @@
 //! Original sky dome, stars, cloud grid, celestial quads and view fog on Bevy.
 use sc_client::Session;
-use crate::sky_material::{self, SkyMaterial};
+use crate::sky_material::{self, SkyMaterial, SkyOverrideMaterial, SkyUniform};
 use crate::sky_parity::{self, Frame, Vertex};
 use bevy::{
     asset::RenderAssetUsages,
@@ -38,6 +38,7 @@ pub struct Presentation {
     pub updates: usize,
     pub meshes: Vec<Handle<Mesh>>,
     pub materials: Vec<Handle<SkyMaterial>>,
+    override_materials: [Option<Handle<SkyOverrideMaterial>>; 6],
     moons: [Handle<Image>; 8],
     cache: Option<Cache>,
 }
@@ -117,6 +118,7 @@ pub fn setup(
         updates: 0,
         meshes: Vec::new(),
         materials: Vec::new(),
+        override_materials: Default::default(),
         moons,
         cache: None,
     };
@@ -158,46 +160,79 @@ pub fn setup(
     }
     commands.insert_resource(display);
 }
+type SkyLayerQuery = (
+    Entity,
+    &'static SkyLayer,
+    &'static mut Transform,
+    &'static mut Visibility,
+    Has<MeshMaterial3d<SkyOverrideMaterial>>,
+);
+
 #[expect(
     clippy::too_many_arguments,
     reason = "sky frame inputs, overrides and layer assets"
 )]
 pub fn update(
+    mut commands: Commands,
     game: Res<Session>,
     options: Res<sc_client::options::Options>,
     overrides: Res<sky_material::SkyOverrides>,
     air: Res<crate::air_fog_view::Presentation>,
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
-    mut layers: Query<(&SkyLayer, &mut Transform, &mut Visibility)>,
+    mut layers: Query<SkyLayerQuery>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
+    mut override_assets: ResMut<Assets<SkyOverrideMaterial>>,
 ) {
     if !game.started && qa.0.is_none() {
         if display.frame.take().is_some() {
-            for (_, _, mut visibility) in &mut layers {
+            for (_, _, _, mut visibility, _) in &mut layers {
                 visibility.set_if_neq(Visibility::Hidden);
             }
         }
         return;
     }
     if !air.height_enabled && qa.0.is_none() {
-        for (_, _, mut visibility) in &mut layers {
+        for (_, _, _, mut visibility, _) in &mut layers {
             visibility.set_if_neq(Visibility::Hidden);
         }
         return;
     }
     // Settings can change while the frame geometry remains cached.
-    for (i, handle) in display.materials.iter().enumerate() {
-        let selected = overrides.selected(i as u8, &options.graphics);
-        let fragment = selected.map(|entry| entry.fragment.clone());
-        let strength = selected.map_or(0., |entry| entry.strength);
-        let dirty = materials.get(handle).is_some_and(|material| {
-            material.extension.key.fragment != fragment || material.extension.sun_dir.w != strength
-        });
-        if dirty && let Some(mut material) = materials.get_mut(handle) {
-            material.extension.key.fragment = fragment;
-            material.extension.sun_dir.w = strength;
+    let dome_fog = materials.get(&display.materials[0]).map(|m| (m.extension.fog_color, m.extension.parameters)).unwrap_or_default();
+    for (entity, layer, _, _, has_override) in &layers {
+        let i = layer.0 as usize;
+        if let Some(entry) = overrides.selected(layer.0, &options.graphics) {
+            let base = materials.get(&display.materials[i]);
+            let data = SkyUniform {
+                fog_color: dome_fog.0,
+                parameters: dome_fog.1,
+                sun_dir: base.map_or(Vec4::ZERO, |m| m.extension.sun_dir.truncate().extend(entry.strength)),
+            };
+            let handle = display.override_materials[i].get_or_insert_with(|| {
+                override_assets.add(SkyOverrideMaterial {
+                    texture: base.and_then(|m| m.base.base_color_texture.clone()),
+                    data,
+                    alpha: base.map_or(AlphaMode::Opaque, |m| m.base.alpha_mode),
+                    key: sky_material::SkyKey { fragment: entry.fragment.clone() },
+                })
+            }).clone();
+            let dirty = override_assets.get(&handle).is_some_and(|m| {
+                m.key.fragment != entry.fragment
+                    || m.data.fog_color != data.fog_color
+                    || m.data.parameters != data.parameters
+                    || m.data.sun_dir != data.sun_dir
+            });
+            if dirty && let Some(mut mat) = override_assets.get_mut(&handle) {
+                mat.key.fragment = entry.fragment.clone();
+                mat.data = data;
+            }
+            if !has_override {
+                commands.entity(entity).remove::<MeshMaterial3d<SkyMaterial>>().insert(MeshMaterial3d(handle));
+            }
+        } else if has_override {
+            commands.entity(entity).remove::<MeshMaterial3d<SkyOverrideMaterial>>().insert(MeshMaterial3d(display.materials[i].clone()));
         }
     }
     // The horizon can fade even when the sky frame is cached.
@@ -216,7 +251,7 @@ pub fn update(
         };
         if !qa.is_changed()
             && display.cache.is_some_and(|old| old.backdrop == backdrop)
-            && layers.iter().any(|(_, _, v)| *v != Visibility::Hidden)
+            && layers.iter().any(|(_, _, _, v, _)| *v != Visibility::Hidden)
             && display.frame.as_ref().is_some_and(|previous| {
                 previous.input == input
                     && previous.game_time == game.game_time
@@ -326,7 +361,7 @@ pub fn update(
     }
     // Keep sky geometry behind distant terrain while preserving angular size.
     let eye = Vec3::from_array(frame.input.eye);
-    for (layer, mut transform, mut visibility) in &mut layers {
+    for (_, layer, mut transform, mut visibility, _) in &mut layers {
         if layer.0 == 1 {
             visibility.set_if_neq(if frame.sky_fog >= 1. {
                 Visibility::Hidden

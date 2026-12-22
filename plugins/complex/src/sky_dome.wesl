@@ -1,16 +1,13 @@
-import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+import bevy_pbr::{
+    forward_io::VertexOutput,
     mesh_view_bindings::view,
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::main_pass_post_lighting_processing,
 };
 import constants::MATERIAL_BIND_GROUP;
 struct Sky { fog_color: vec4<f32>, parameters: vec4<f32>, sun_dir: vec4<f32> }
-@group(MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: Sky;
+@group(MATERIAL_BIND_GROUP) @binding(2) var<uniform> sky: Sky;
 
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
-    let input = pbr_input_from_standard_material(in, front);
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let direction = normalize(in.world_position.xyz - view.world_position.xyz);
     let sun = normalize(sky.sun_dir.xyz);
     let alignment = max(dot(direction, sun), 0.0);
@@ -23,8 +20,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     if sky.parameters.y > 0.0 {
         fog = mix(fog, 1.0, sky.parameters.y * (1.0 - smoothstep(0.0, 0.1, direction.y)));
     }
-    var out: FragmentOutput;
-    out.color = vec4<f32>(mix(input.material.base_color.rgb + warm + halo, sky.fog_color.rgb, fog), input.material.base_color.a);
-    out.color = main_pass_post_lighting_processing(input, out.color);
-    return out;
+    let base = in.color.rgb;
+    return vec4<f32>(mix(base + warm + halo, sky.fog_color.rgb, fog), in.color.a);
 }
