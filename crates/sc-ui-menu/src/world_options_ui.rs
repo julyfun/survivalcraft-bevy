@@ -314,7 +314,7 @@ impl WorldSlider {
                 }),
                 Node {
                     width: px(130.),
-                    flex_shrink: 0.,
+                    max_width: percent(100.),
                     ..default()
                 },
             ));
@@ -534,7 +534,7 @@ pub(super) fn draw(
             ),
         ] {
             option_rows::row(p, key, label_color(enabled), |p| {
-                text_field(p, field, value, px(option_rows::BUTTON_WIDTH), enabled);
+                text_field(p, field, value, percent(100.), enabled);
             });
         }
     });

@@ -57,7 +57,10 @@ pub fn update(
 mod tests {
     use super::*;
     use bevy::render::storage::ShaderBuffer;
-    use sc_render::{air_fog_view, sky, sky_material::SkyMaterial};
+    use sc_render::{
+        air_fog_view, sky,
+        sky_material::{SkyMaterial, SkyOverrideMaterial, SkyOverrides},
+    };
     use sc_world::terrain::{Chunk, Terrain};
 
     #[test]
@@ -70,12 +73,14 @@ mod tests {
         .init_asset::<Image>()
         .init_asset::<Mesh>()
         .init_asset::<SkyMaterial>()
+        .init_asset::<SkyOverrideMaterial>()
         .init_asset::<sc_render::render::TerrainMaterial>()
         .init_asset::<ShaderBuffer>()
         .init_resource::<ClearColor>()
         .init_resource::<Presentation>()
         .init_resource::<air_fog_view::Presentation>()
         .init_resource::<sky::Override>()
+        .init_resource::<SkyOverrides>()
         .init_resource::<sc_client::options::Options>()
         .insert_resource(sc_client::client::Client::dormant())
         .insert_resource(Terrain::new(0, false));

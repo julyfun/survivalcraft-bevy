@@ -40,8 +40,8 @@ pub fn client(app: &mut App) {
     let mut effects = app.world_mut().resource_mut::<CameraEffects>();
     effects.register(CameraEffect {
         option: POST, enabled_value: ON, requires: REQUIRES,
-        tonemapping: bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
-        bloom_intensity: 0.15,
+        tonemapping: bevy::core_pipeline::tonemapping::Tonemapping::KhronosPbrNeutral,
+        bloom_intensity: 0.08,
     });
     effects.register_shadow(ShadowRule { option: SHADOW, enabled_value: ON, requires: REQUIRES });
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();

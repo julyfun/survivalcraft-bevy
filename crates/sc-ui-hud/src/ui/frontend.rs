@@ -150,6 +150,7 @@ pub fn button(width: f32, size: f32, style: ButtonStyle) -> impl Bundle {
         bevel(
             Node {
                 width: Val::Px(width),
+                max_width: Val::Percent(100.),
                 height: Val::Px(size),
                 flex_shrink: 0.,
                 padding: UiRect::horizontal(Val::Px(4.)),

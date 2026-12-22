@@ -352,7 +352,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
             label,
             Node {
                 width: Val::Px(100.),
-                flex_shrink: 0.,
+                max_width: Val::Percent(100.),
                 ..default()
             },
         ));

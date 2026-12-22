@@ -141,9 +141,13 @@ pub fn row(
                 Localized(name),
                 TextColor(color),
                 TextLayout::justify(Justify::Right),
+                Node { min_width: Val::ZERO, max_width: Val::Percent(100.), ..default() },
             ));
             p.spawn(Node {
+                width: Val::Percent(100.),
+                min_width: Val::ZERO,
                 align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: Val::Px(12.),
                 ..default()
             })
@@ -199,7 +203,7 @@ pub fn slider<'a>(
         Node {
             flex_grow: 1.,
             flex_basis: Val::Px(0.),
-            min_width: Val::Px(40.),
+            min_width: Val::ZERO,
             height: Val::Px(HEIGHT),
             align_items: AlignItems::Center,
             ..default()

@@ -32,10 +32,12 @@ fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         let view_z = dot(view.world_from_view[2].xyz, in.world - view.world_position.xyz);
         for (var i = 0u; i < lights.n_directional_lights; i++) {
             let sun = lights.directional_lights[i];
-            if (sun.flags & 1u) != 0u && sun.direction_to_light.y > 0.0 {
+            if (sun.flags & 1u) != 0u && sun.direction_to_light.y > 0.0 && dot(face_normal, sun.direction_to_light) > 0.0 {
                 let shadow = fetch_directional_shadow(i, vec4<f32>(in.world, 1.0), face_normal, view_z, in.position.xy);
                 let day = smoothstep(0.0, 0.25, sun.direction_to_light.y);
-                lit *= mix(1.0, mix(0.68, 1.0, shadow), day);
+                let far_bound = sun.cascades[0].far_bound;
+                let coverage = 1.0 - smoothstep(far_bound * 0.7, far_bound, -view_z);
+                lit *= mix(1.0, mix(0.82, 1.0, shadow), day * coverage);
                 break;
             }
         }
