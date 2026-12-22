@@ -11,7 +11,7 @@ use bevy::{
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
-use sc_client::options::{HorizonDistance, HorizonOptions, WaterStyle};
+use sc_client::options::{ChoiceSpec, HorizonDistance, HorizonOptions};
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
@@ -61,10 +61,10 @@ extern "C" {
     fn load_performance() -> Option<bool>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGamePerformance)]
     fn save_performance(value: bool) -> bool;
-    #[wasm_bindgen(js_namespace = window, js_name = loadGameVanillaWater)]
-    fn load_vanilla_water() -> bool;
-    #[wasm_bindgen(js_namespace = window, js_name = saveGameVanillaWater)]
-    fn save_vanilla_water(value: bool) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameGraphicsOptions)]
+    fn load_graphics_options() -> Option<String>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameGraphicsOptions)]
+    fn save_graphics_options(value: &str) -> bool;
     #[wasm_bindgen(js_namespace = window, js_name = loadGameHorizon)]
     fn load_horizon() -> Option<String>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGameHorizon)]
@@ -75,11 +75,9 @@ extern "C" {
 pub fn load_web() -> Options {
     Options {
         performance: load_performance().unwrap_or(Options::default().performance),
-        water_style: if load_vanilla_water() {
-            WaterStyle::Vanilla
-        } else {
-            WaterStyle::Enhanced
-        },
+        graphics: load_graphics_options()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
         horizon: load_horizon()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
@@ -189,7 +187,7 @@ enum SaveTarget {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Horizon = 512,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    Water = 1024,
+    Graphics = 1024,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Controls = 8,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -221,7 +219,7 @@ pub enum Toggle {
     ChooseHorizon(HorizonOptions),
     Controls,
     Performance,
-    Water,
+    Graphics(&'static ChoiceSpec),
     Vsync,
     Language,
     Sound,
@@ -303,7 +301,7 @@ impl Label {
             Self::Button(Toggle::HorizonList(HorizonField::Quality)) => {
                 "ui-setting-horizon-quality"
             }
-            Self::Button(Toggle::Water) => "ui-setting-water",
+            Self::Button(Toggle::Graphics(spec)) => spec.label,
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
@@ -442,7 +440,9 @@ fn setup(
                                         Setting::Distance,
                                         options.view_distance.index() as f32,
                                     );
-                                    setting_button(p, Toggle::Water);
+                                    for spec in options.graphics.choices() {
+                                        setting_button(p, Toggle::Graphics(spec));
+                                    }
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
                                     p.spawn((
@@ -556,15 +556,13 @@ fn toggle(
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(SaveTarget::Performance, save_performance(options.performance));
         }
-        Toggle::Water => {
-            options.water_style = match options.water_style {
-                WaterStyle::Vanilla => WaterStyle::Enhanced,
-                WaterStyle::Enhanced => WaterStyle::Vanilla,
-            };
+        Toggle::Graphics(spec) => {
+            options.graphics.cycle(spec);
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(
-                SaveTarget::Water,
-                save_vanilla_water(options.water_style == WaterStyle::Vanilla),
+                SaveTarget::Graphics,
+                serde_json::to_string(&options.graphics)
+                    .is_ok_and(|json| save_graphics_options(&json)),
             );
         }
         Toggle::Vsync => options.vsync = !options.vsync,
@@ -1010,10 +1008,7 @@ fn draw(
                 Toggle::HorizonList(HorizonField::Quality) => {
                     option_rows::quality_key(options.horizon.quality)
                 }
-                Toggle::Water => match options.water_style {
-                    WaterStyle::Vanilla => "ui-water-vanilla",
-                    WaterStyle::Enhanced => "ui-water-enhanced",
-                },
+                Toggle::Graphics(spec) => options.graphics.selected(spec).label,
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {
@@ -1034,30 +1029,6 @@ fn draw(
 pub(crate) fn state_key(on: bool) -> &'static str {
     if on { "ui-sound-on" } else { "ui-sound-off" }
 }
-#[cfg(test)]
-#[test]
-fn water_style_defaults_to_enhanced_and_persists_both_choices() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("client-options.json");
-    std::fs::write(&path, "{}").unwrap();
-    let mut options = Options::load(&path).unwrap();
-    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
-    let mut locale = I18n::new(Some("en-US"), None).unwrap();
-    let mut failures = SaveFailures::default();
-    assert_eq!(options.water_style, WaterStyle::Enhanced);
-    for style in [WaterStyle::Vanilla, WaterStyle::Enhanced] {
-        toggle(
-            Toggle::Water,
-            &mut options,
-            &mut game,
-            &mut locale,
-            &mut failures,
-        );
-        assert_eq!(failures.0, 0);
-        assert_eq!(Options::load(&path).unwrap().water_style, style);
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn desktop_fullscreen_button_switches_the_primary_window_and_label() {

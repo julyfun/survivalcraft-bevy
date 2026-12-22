@@ -1,4 +1,4 @@
-use sc_client::{client::Client, options::WaterStyle};
+use sc_client::{client::Client, options::ChoiceSpec};
 use sc_world::terrain::{Terrain, key};
 use bevy::{
     asset::RenderAssetUsages,
@@ -42,7 +42,11 @@ const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
     MeshVertexAttribute::new("ScbPreviousColor", 988_540_918, VertexFormat::Unorm8x4);
 
 #[derive(Resource)]
-pub struct WaterSurfaceShader(pub Handle<Shader>);
+pub struct WaterSurfaceShader {
+    pub shader: Handle<Shader>,
+    pub option: &'static ChoiceSpec,
+    pub enabled_value: &'static str,
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum TerrainMode {
@@ -201,7 +205,7 @@ pub fn setup(
     assets: Res<AssetServer>,
     (atlas, water): (
         Res<crate::world_texture::WorldAtlas>,
-        Res<WaterSurfaceShader>,
+        Option<Res<WaterSurfaceShader>>,
     ),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain: ResMut<Assets<TerrainMaterial>>,
@@ -223,10 +227,20 @@ pub fn setup(
             mode,
         })
     };
+    let cutout_material = material(atlas.image.clone(), TerrainMode::Mask);
+    let water_material = water.map_or_else(
+        || cutout_material.clone(),
+        |water| {
+            material(
+                atlas.image.clone(),
+                TerrainMode::Water(water.shader.clone()),
+            )
+        },
+    );
     commands.insert_resource(Landscape {
         material: material(atlas.image.clone(), TerrainMode::Opaque),
-        cutout_material: material(atlas.image.clone(), TerrainMode::Mask),
-        water_material: material(atlas.image.clone(), TerrainMode::Water(water.0.clone())),
+        cutout_material,
+        water_material,
         fire_material: material(fire_texture, TerrainMode::Fire),
         ..default()
     });
@@ -609,15 +623,6 @@ pub(crate) enum MeshLayout {
     Unified,
     Terrain,
     TerrainWithWater,
-}
-
-impl From<WaterStyle> for MeshLayout {
-    fn from(style: WaterStyle) -> Self {
-        match style {
-            WaterStyle::Vanilla => Self::Terrain,
-            WaterStyle::Enhanced => Self::TerrainWithWater,
-        }
-    }
 }
 
 fn chunk_mesh_with_layout(
@@ -1716,10 +1721,10 @@ impl MeshJobs {
 
 pub fn stream(
     mut commands: Commands,
-    (mut client, options, time): (
-        ResMut<Client>,
+    (mut client, time): (ResMut<Client>, Res<Time<Real>>),
+    (options, water): (
         Res<sc_client::options::Options>,
-        Res<Time<Real>>,
+        Option<Res<WaterSurfaceShader>>,
     ),
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
@@ -1748,11 +1753,16 @@ pub fn stream(
         radial,
     };
     let stream_radius = client.stream_radius();
+    let enhanced = water.is_some_and(|w| options.graphics.selected(w.option).id == w.enabled_value);
     let state = StreamState {
         center,
         radius,
         stream_radius,
-        layout: options.water_style.into(),
+        layout: if enhanced {
+            MeshLayout::TerrainWithWater
+        } else {
+            MeshLayout::Terrain
+        },
         terrain_revision: client.terrain_revision,
         chunks: world.chunks.len(),
     };

@@ -5012,6 +5012,7 @@ name = "sc-dawnlight-water"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "sc-client",
  "sc-render",
 ]
 

@@ -653,7 +653,8 @@ fn stream_app(mut terrain: Terrain) -> App {
 }
 
 #[test]
-fn water_style_switch_replaces_the_layer_without_a_terrain_edit() {
+fn water_layer_follows_plugin_presence_and_graphics_choice() {
+    use sc_client::options::{Choice, Options};
     use std::time::{Duration, Instant};
 
     let key = IVec2::ZERO;
@@ -662,14 +663,26 @@ fn water_style_switch_replaces_the_layer_without_a_terrain_edit() {
     terrain.chunks.get_mut(&key).unwrap().light =
         Some(sc_world::sections::LightSections::uniform(15));
     let mut app = stream_app(terrain);
-    for style in [
-        WaterStyle::Enhanced,
-        WaterStyle::Vanilla,
-        WaterStyle::Enhanced,
-    ] {
-        app.world_mut()
-            .resource_mut::<sc_client::options::Options>()
-            .water_style = style;
+    const STYLE: &ChoiceSpec = &ChoiceSpec {
+        id: "surface",
+        label: "surface",
+        default: "on",
+        choices: &[
+            Choice {
+                id: "off",
+                label: "off",
+            },
+            Choice {
+                id: "on",
+                label: "on",
+            },
+        ],
+    };
+    app.world_mut()
+        .resource_mut::<Options>()
+        .graphics
+        .register(STYLE);
+    let check_layer = |app: &mut App, enabled: bool| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             app.update();
@@ -680,16 +693,27 @@ fn water_style_switch_replaces_the_layer_without_a_terrain_edit() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let chunk = &app.world().resource::<Landscape>().meshes[&key];
-        assert_eq!(
-            chunk.water.len(),
-            usize::from(style == WaterStyle::Enhanced)
-        );
-        assert_eq!(
-            chunk.cutout.len(),
-            usize::from(style == WaterStyle::Vanilla)
-        );
+        assert_eq!(chunk.water.len(), usize::from(enabled));
+        assert_eq!(chunk.cutout.len(), usize::from(!enabled));
         assert_eq!(chunk.ground().count(), 1);
-        assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 1);
+        assert_eq!(
+            app.world_mut().query::<&Mesh3d>().iter(app.world()).count(),
+            1
+        );
+    };
+    check_layer(&mut app, false);
+    app.insert_resource(WaterSurfaceShader {
+        shader: Handle::default(),
+        option: STYLE,
+        enabled_value: "on",
+    });
+    check_layer(&mut app, true);
+    for enabled in [false, true] {
+        app.world_mut()
+            .resource_mut::<Options>()
+            .graphics
+            .cycle(STYLE);
+        check_layer(&mut app, enabled);
     }
 }
 

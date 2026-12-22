@@ -3,6 +3,7 @@ use crate::keybindings::Keybindings;
 use bevy::prelude::*;
 use sc_world::horizon::{HorizonQuality, MOBILE_OR_WEB};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -162,11 +163,77 @@ impl HorizonOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaterStyle {
-    Vanilla,
-    Enhanced,
+pub struct Choice {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub struct ChoiceSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default: &'static str,
+    pub choices: &'static [Choice],
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GraphicsOptions {
+    overrides: BTreeMap<String, String>,
+    #[serde(skip)]
+    registered: Vec<&'static ChoiceSpec>,
+}
+
+impl GraphicsOptions {
+    pub fn register(&mut self, spec: &'static ChoiceSpec) {
+        assert!(!spec.id.is_empty() && !spec.label.is_empty());
+        assert!(
+            !self.choices().any(|s| s.id == spec.id),
+            "duplicate graphics option {}",
+            spec.id
+        );
+        assert!(!spec.choices.is_empty());
+        for (i, choice) in spec.choices.iter().enumerate() {
+            assert!(!choice.id.is_empty() && !choice.label.is_empty());
+            assert!(
+                !spec.choices[..i].iter().any(|c| c.id == choice.id),
+                "duplicate choice {} in {}",
+                choice.id,
+                spec.id
+            );
+        }
+        assert!(
+            spec.choices.iter().any(|c| c.id == spec.default),
+            "invalid default for {}",
+            spec.id
+        );
+        self.registered.push(spec);
+    }
+
+    pub fn choices(&self) -> impl Iterator<Item = &'static ChoiceSpec> + '_ {
+        self.registered.iter().copied()
+    }
+
+    fn index(&self, spec: &ChoiceSpec) -> usize {
+        let find = |id: &str| spec.choices.iter().position(|c| c.id == id);
+        self.overrides
+            .get(spec.id)
+            .and_then(|id| find(id))
+            .or_else(|| find(spec.default))
+            .unwrap_or_else(|| panic!("invalid default for {}", spec.id))
+    }
+
+    pub fn selected(&self, spec: &ChoiceSpec) -> &'static Choice {
+        &spec.choices[self.index(spec)]
+    }
+
+    pub fn cycle(&mut self, spec: &ChoiceSpec) {
+        let next = &spec.choices[(self.index(spec) + 1) % spec.choices.len()];
+        if next.id == spec.default {
+            self.overrides.remove(spec.id);
+        } else {
+            self.overrides.insert(spec.id.into(), next.id.into());
+        }
+    }
 }
 
 #[derive(Resource, Clone, Serialize, Deserialize)]
@@ -175,7 +242,7 @@ pub struct Options {
     pub performance: bool,
     #[serde(alias = "seed_gen")]
     pub horizon: HorizonOptions,
-    pub water_style: WaterStyle,
+    pub graphics: GraphicsOptions,
     pub vsync: bool,
     pub dark_area_brightness: f32,
     pub move_sensitivity: f32,
@@ -198,7 +265,7 @@ impl Default for Options {
         Self {
             performance: true,
             horizon: HorizonOptions::default(),
-            water_style: WaterStyle::Enhanced,
+            graphics: GraphicsOptions::default(),
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             move_sensitivity: crate::sensitivity::DEFAULT,
@@ -337,7 +404,76 @@ impl Options {
 
 #[cfg(test)]
 mod tests {
-    use super::Options;
+    use super::{Choice, ChoiceSpec, GraphicsOptions, Options};
+
+    const QUALITY: &ChoiceSpec = &ChoiceSpec {
+        id: "effect.quality",
+        label: "quality",
+        default: "medium",
+        choices: &[
+            Choice {
+                id: "low",
+                label: "low",
+            },
+            Choice {
+                id: "medium",
+                label: "medium",
+            },
+            Choice {
+                id: "high",
+                label: "high",
+            },
+        ],
+    };
+
+    #[test]
+    fn graphics_choices_round_trip_without_the_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("options.json");
+        let mut options = Options::load(&path).unwrap();
+        options.graphics.register(QUALITY);
+        assert_eq!(options.graphics.selected(QUALITY).id, "medium");
+        options.graphics.cycle(QUALITY);
+        options.save().unwrap();
+
+        let absent = Options::load(&path).unwrap();
+        assert_eq!(absent.graphics.choices().count(), 0);
+        absent.save().unwrap();
+
+        let mut restored = Options::load(&path).unwrap();
+        restored.graphics.register(QUALITY);
+        assert_eq!(restored.graphics.selected(QUALITY).id, "high");
+        restored.graphics.cycle(QUALITY);
+        assert_eq!(restored.graphics.selected(QUALITY).id, "low");
+        restored.graphics.cycle(QUALITY);
+        assert_eq!(restored.graphics.selected(QUALITY).id, "medium");
+        assert_eq!(
+            serde_json::to_value(restored.graphics).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn unknown_graphics_values_survive_until_edited() {
+        let saved = serde_json::json!({"effect.quality": "ultra", "other": "on"});
+        let mut graphics: GraphicsOptions = serde_json::from_value(saved.clone()).unwrap();
+        graphics.register(QUALITY);
+        assert_eq!(graphics.selected(QUALITY).id, "medium");
+        assert_eq!(serde_json::to_value(&graphics).unwrap(), saved);
+        graphics.cycle(QUALITY);
+        assert_eq!(
+            serde_json::to_value(graphics).unwrap(),
+            serde_json::json!({"effect.quality": "high", "other": "on"})
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate graphics option")]
+    fn duplicate_graphics_ids_are_rejected() {
+        let mut graphics = GraphicsOptions::default();
+        graphics.register(QUALITY);
+        graphics.register(QUALITY);
+    }
 
     #[test]
     fn horizon_defaults_and_preferences_round_trip() {

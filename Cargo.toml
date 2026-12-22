@@ -89,10 +89,10 @@ path = "src/server_main.rs"
 required-features = ["server"]
 
 [features]
-default = ["client"]
+default = ["client", "dawnlight-water"]
+dawnlight-water = ["client", "dep:sc-dawnlight-water"]
 wind = ["dep:sc-wind"]
 client = [
-    "dep:sc-dawnlight-water",
     "sc-wind?/client",
     "dep:sc-audio",
     "dep:sc-i18n",

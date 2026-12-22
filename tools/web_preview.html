@@ -735,12 +735,13 @@
         try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
-    window.loadGameVanillaWater = () => {
-        try { return localStorage.getItem("survivalcraft-vanilla-water") === "true"; }
-        catch { return false; }
+    const graphicsKey = "survivalcraft-graphics-options";
+    window.loadGameGraphicsOptions = () => {
+        try { return localStorage.getItem(graphicsKey) ?? undefined; }
+        catch { return undefined; }
     };
-    window.saveGameVanillaWater = (value) => {
-        try { localStorage.setItem("survivalcraft-vanilla-water", String(value)); return true; }
+    window.saveGameGraphicsOptions = (value) => {
+        try { localStorage.setItem(graphicsKey, value); return true; }
         catch { return false; }
     };
     const horizonKey = "survivalcraft-horizon";
