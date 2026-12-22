@@ -66,8 +66,8 @@ pub fn selection_dialog(
     frontend::modal_list_dialog(
         commands,
         (Text::new(""), Localized(title)),
-        620.,
-        420.,
+        680.,
+        440.,
         items,
     )
 }
@@ -136,18 +136,24 @@ pub fn row(
             ..default()
         })
         .with_children(|p| {
-            p.spawn((
-                ui::label("", LABEL_SIZE),
-                Localized(name),
-                TextColor(color),
-                TextLayout::justify(Justify::Right),
-                Node { min_width: Val::ZERO, max_width: Val::Percent(100.), ..default() },
-            ));
             p.spawn(Node {
-                width: Val::Percent(100.),
                 min_width: Val::ZERO,
                 align_items: AlignItems::Center,
-                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn((
+                    ui::label("", LABEL_SIZE),
+                    Localized(name),
+                    TextColor(color),
+                    TextLayout::justify(Justify::Right),
+                ));
+            });
+            p.spawn(Node {
+                min_width: Val::ZERO,
+                max_width: Val::Percent(100.),
+                align_items: AlignItems::Center,
                 column_gap: Val::Px(12.),
                 ..default()
             })

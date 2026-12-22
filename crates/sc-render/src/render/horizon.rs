@@ -5,7 +5,9 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
-    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
+    pbr::{MaterialPipeline, MaterialPipelineKey},
+    mesh::MeshVertexBufferLayoutRef,
+    render::{render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError}, storage::ShaderBuffer},
     shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
@@ -848,10 +850,38 @@ impl ChunkMask {
     }
 }
 
+pub struct HorizonOverride {
+    pub option: &'static str,
+    pub enabled_value: &'static str,
+    pub requires: &'static [(&'static str, &'static str)],
+    pub fragment: Handle<Shader>,
+}
+
+#[derive(Resource, Default)]
+pub struct HorizonOverrides {
+    registered: Vec<HorizonOverride>,
+}
+impl HorizonOverrides {
+    pub fn register(&mut self, entry: HorizonOverride) { self.registered.push(entry); }
+    pub fn selected(&self, graphics: &sc_client::options::GraphicsOptions) -> Option<&HorizonOverride> {
+        self.registered.iter().rev().find(|entry| {
+            entry.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
+                && graphics.selected(entry.option).id == entry.enabled_value
+        })
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct HorizonKey {
+    fragment: Option<Handle<Shader>>,
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
+#[bind_group_data(HorizonKey)]
 pub struct HorizonMaterial {
     #[uniform(0)]
     mask: ChunkMask,
+    key: HorizonKey,
     #[uniform(1)]
     light_blend: Vec2,
     #[uniform(1)]
@@ -866,12 +896,29 @@ pub struct HorizonMaterial {
     shared_fog: Handle<ShaderBuffer>,
 }
 
+impl From<&HorizonMaterial> for HorizonKey {
+    fn from(material: &HorizonMaterial) -> Self { material.key.clone() }
+}
+
 impl Material for HorizonMaterial {
     fn vertex_shader() -> ShaderRef {
         Self::fragment_shader()
     }
     fn fragment_shader() -> ShaderRef {
         "shaders/horizon.wesl".into()
+    }
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(shader) = key.bind_group_data.fragment
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader = shader;
+        }
+        Ok(())
     }
     fn enable_prepass() -> bool {
         false
@@ -1011,6 +1058,7 @@ impl Horizon {
         } else {
             self.material = materials.add(HorizonMaterial {
                 mask: ChunkMask::new(),
+                key: HorizonKey::default(),
                 origin: IVec2::ZERO,
                 atlas: atlas.clone(),
                 light_blend: Vec2::new(light, 1.),
@@ -1223,7 +1271,7 @@ impl Horizon {
 pub fn update(
     mut commands: Commands,
     (mut client, options, game): (ResMut<Client>, Res<Options>, Res<Session>),
-    (world, atlas, time): (Res<Terrain>, Res<WorldAtlas>, Res<Time<Real>>),
+    (world, atlas, time, overrides): (Res<Terrain>, Res<WorldAtlas>, Res<Time<Real>>, Res<HorizonOverrides>),
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
@@ -1264,6 +1312,12 @@ pub fn update(
         };
         horizon.update_inputs(world.season(), atlas.is_changed(), settings);
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs());
+        if let Some(mut material) = materials.get_mut(&horizon.material) {
+            let fragment = overrides.selected(&options.graphics).map(|entry| entry.fragment.clone());
+            if material.key.fragment != fragment {
+                material.key.fragment = fragment;
+            }
+        }
         // Coalesce arrivals while the previous pair is on screen. Re-plan from
         // the latest camera and tile revisions before accepting another batch.
         let plan = sources.rings(eye, options.mesh_radius(&client) * 16);

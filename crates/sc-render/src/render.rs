@@ -47,6 +47,7 @@ const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
 
 pub fn install(app: &mut App) {
     app.init_resource::<SurfaceLayers>()
+        .init_resource::<horizon::HorizonOverrides>()
         .add_plugins(MaterialPlugin::<TerrainMaterial>::default());
 }
 

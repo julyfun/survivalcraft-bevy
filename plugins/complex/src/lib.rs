@@ -1,6 +1,7 @@
 use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, GraphicsPage, Options, SHADERPACK, SHADERPACK_LABEL};
 use sc_render::camera_effects::{CameraEffect, CameraEffects, ShadowRule};
+use sc_render::render::horizon::{HorizonOverride, HorizonOverrides};
 use sc_render::sky_material::{SkyOverride, SkyOverrides};
 use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
 
@@ -49,6 +50,10 @@ pub fn client(app: &mut App) {
     let leaves = shaders.add(Shader::from_wesl(include_str!("leaves.wesl"), "shaders/complex_leaves.wesl"));
     let dome = shaders.add(Shader::from_wesl(include_str!("sky_dome.wesl"), "shaders/complex_sky_dome.wesl"));
     let clouds = shaders.add(Shader::from_wesl(include_str!("sky_clouds.wesl"), "shaders/complex_sky_clouds.wesl"));
+    let horizon = shaders.add(Shader::from_wesl(include_str!("horizon.wesl"), "shaders/complex_horizon.wesl"));
+    app.world_mut().resource_mut::<HorizonOverrides>().register(HorizonOverride {
+        option: WATER, enabled_value: ON, requires: REQUIRES, fragment: horizon,
+    });
     let mut sky = app.world_mut().resource_mut::<SkyOverrides>();
     sky.register(SkyOverride { option: SKY, enabled_value: ON, requires: REQUIRES, layer: 0, fragment: dome.clone(), strength: 0. });
     sky.register(SkyOverride { option: SKY, enabled_value: ON, requires: &[(SHADERPACK, COMPLEX.id), (GODRAYS, ON)], layer: 0, fragment: dome, strength: 1. });

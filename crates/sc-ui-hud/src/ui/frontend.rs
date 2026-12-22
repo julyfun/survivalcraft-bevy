@@ -669,7 +669,7 @@ fn update_scrollbars(
         node.reborrow()
             .map_unchanged(|n| &mut n.height)
             .set_if_neq(Val::Px(thumb_h));
-        let alpha = (bar.visible_for / 0.3).clamp(0., 1.) * 0.65;
+        let alpha = 0.25 + (bar.visible_for / 0.3).clamp(0., 1.) * 0.4;
         color.set_if_neq(BackgroundColor(Color::srgba(1., 1., 1., alpha)));
     }
 }
