@@ -14,6 +14,7 @@ struct MapView {
     image: Handle<Image>,
     dirty: bool,
     last_drawn: Option<(Vec2, f32, bool, bool)>,
+    visits_stamp: u64,
     world: Option<[u8; 16]>,
     drag: Option<Vec2>,
     pinch: Option<f32>,
@@ -41,7 +42,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, last_drawn: None, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, last_drawn: None, visits_stamp: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -156,16 +157,40 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
     if view.center != old_center || view.zoom != old_zoom { view.dirty = true; }
 }
 
+fn visits_stamp(visits: [&sc_client::visits::Tiles; 2]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    visits.into_iter().enumerate().fold(0, |stamp, (source, tiles)| {
+        tiles.iter().fold(stamp, |stamp, (key, tile)| {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (source, key, tile.revision).hash(&mut hash);
+            stamp ^ hash.finish()
+        })
+    })
+}
+
+fn visited_surface(cell: IVec2, visits: [&sc_client::visits::Tiles; 2], levels: &[Vec<u16>]) -> Option<horizon::Sample> {
+    visits.iter().zip(levels).find_map(|(tiles, levels)| levels.iter().find_map(|&step| {
+        let key = horizon::TileKey::at(cell, step);
+        let tile = tiles.get(&key)?;
+        let local = (cell - key.origin()).div_euclid(IVec2::splat(i32::from(step)));
+        tile.samples.top((local.x + 16 * local.y) as usize)
+    }))
+}
+
 fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
     let Some(atlas) = atlas else { return; };
-    if !game.map_open || (!view.dirty && !atlas.is_changed() && !cache.is_changed() && view.last_drawn.is_some_and(|(_, _, seed, flat)| seed == client.seed_terrain_available && flat == terrain.flat)) { return; }
+    if !game.map_open { return; }
+    let visits = [&client.visits.current, &client.visits.visible];
+    let stamp = visits_stamp(visits);
+    let visits_changed = stamp != view.visits_stamp;
+    if !view.dirty && !visits_changed && !atlas.is_changed() && !cache.is_changed() && view.last_drawn.is_some_and(|(_, _, seed, flat)| seed == client.seed_terrain_available && flat == terrain.flat) { return; }
     let continent = terrain.continent();
     if view.geography.as_ref().is_none_or(|(seed, settings, _)| *seed != terrain.seed || *settings != continent) {
         view.seed_cache.clear();
         view.last_drawn = None;
         view.geography = Some((terrain.seed, continent, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
-    let shift = view.last_drawn.filter(|(_, zoom, seed, flat)| *zoom == view.zoom && *seed == client.seed_terrain_available && *flat == terrain.flat && !cache.is_changed() && !atlas.is_changed()).map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
+    let shift = view.last_drawn.filter(|(_, zoom, seed, flat)| *zoom == view.zoom && *seed == client.seed_terrain_available && *flat == terrain.flat && !cache.is_changed() && !atlas.is_changed() && !visits_changed).map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
     if shift == Some(IVec2::ZERO) { view.dirty = false; return; }
     let shift = shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H);
     let center = match (shift, view.last_drawn) { (Some(s), Some((center, _, _, _))) => center + s.as_vec2() / view.zoom, _ => view.center };
@@ -174,8 +199,9 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let view = &mut *view;
     let Some((_, _, geo)) = view.geography.as_ref() else { return; };
     let profile = std::env::var_os("SC_WORLDMAP_PROFILE").map(|_| bevy::platform::time::Instant::now());
-    let stats = render_region(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom }, data, &mut view.seed_cache, shift);
+    let stats = render_region(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, visits, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom }, data, &mut view.seed_cache, shift);
     view.last_drawn = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+    view.visits_stamp = stamp;
     if let Some(start) = profile { eprintln!("worldmap draw: zoom={:.3} ms={:.2} confirmed={} seed_calls={} pixels={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls, stats.pixels); }
     view.dirty = false;
 }
@@ -187,6 +213,7 @@ pub struct RenderInput<'a> {
     pub seed_available: bool,
     pub tiles: &'a [u8; 1024],
     pub chunks: &'a std::collections::HashMap<IVec2, Box<[Option<crate::Surface>; 256]>>,
+    pub visits: [&'a sc_client::visits::Tiles; 2],
     pub pixels: &'a [u8],
     pub averages: &'a [Vec3],
     pub center: Vec2,
@@ -226,6 +253,10 @@ fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedC
     let geo = input.geo;
     if seed_cache.samples.len() >= 262_144 { seed_cache.clear(); }
     let grid = (1. / input.zoom).ceil().max(1.) as i32;
+    let levels: Vec<Vec<u16>> = input.visits.iter().map(|tiles| {
+        let mut levels: Vec<_> = tiles.keys().map(|key| key.step).collect();
+        levels.sort_unstable(); levels.dedup(); levels
+    }).collect();
     let width = (input.pixels.len() / 4).isqrt();
     let mut confirmed = 0usize;
     let mut seed_calls = 0usize;
@@ -240,6 +271,7 @@ fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedC
             let key = cell.div_euclid(IVec2::splat(16));
             let local = cell.rem_euclid(IVec2::splat(16));
             let known = input.chunks.get(&key).and_then(|c| c[(local.x + 16 * local.y) as usize]);
+            let known = known.or_else(|| visited_surface(cell, input.visits, &levels).map(|sample| crate::Surface { sample, light: None }));
             let sample = known.map(|v| v.sample).or_else(|| {
                 if !input.seed_available { return None; }
                 let key = cell.div_euclid(IVec2::splat(grid)) * grid;
@@ -274,4 +306,23 @@ fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedC
         let offset = ((y * W + x) * 4) as usize; data[offset..offset + 3].copy_from_slice(&rgb); data[offset + 3] = 255;
     }}
     RenderStats { confirmed_pixels: confirmed, seed_calls, pixels }
+}
+
+#[cfg(test)]
+#[test]
+fn visited_surface_uses_current_and_negative_coordinates() {
+    use std::sync::Arc;
+    let mut chunk = sc_world::terrain::Chunk::empty();
+    chunk.set(15, 50, 15, 3);
+    let key = horizon::TileKey::at(IVec2::splat(-1), 1);
+    let tile = Arc::new(horizon::Tile { key, revision: 1, samples: horizon::Samples::from_chunk(&chunk) });
+    let mut current = sc_client::visits::Tiles::new();
+    let mut visible = sc_client::visits::Tiles::new();
+    visible.insert(key, tile);
+    chunk.set(15, 60, 15, 3);
+    current.insert(key, Arc::new(horizon::Tile { key, revision: 2, samples: horizon::Samples::from_chunk(&chunk) }));
+    let levels = vec![vec![1], vec![1]];
+    assert_eq!(visited_surface(IVec2::splat(-1), [&current, &visible], &levels).map(|s| s.height), Some(60));
+    current.clear();
+    assert_eq!(visited_surface(IVec2::splat(-1), [&current, &visible], &levels).map(|s| s.height), Some(50));
 }
