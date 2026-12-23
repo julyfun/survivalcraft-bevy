@@ -1,7 +1,7 @@
 use bevy::{asset::RenderAssetUsages, math::{IVec2, Vec2}, prelude::Image, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
 use sc_core::noise::{Continent, Geography};
 use sc_world::{catalog::Catalog, generation, horizon::Samples, lighting, terrain::Terrain};
-use sc_worldmap::{Surface, SurfaceCache, view::{RenderInput, SeedCache, render_map}};
+use sc_worldmap::{Surface, SurfaceCache, view::{RenderInput, render_map}};
 use std::{path::Path, time::Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,12 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::create_dir_all("target/worldmap-capture")?;
     for zoom in [2., 1., 0.5, 0.25, 0.125, 0.0625] {
-        let mut seed_cache = SeedCache::default();
+        let mut seed_bg = Vec::new();
         let mut data = vec![0; 512 * 320 * 4];
+        let empty = Default::default();
         for pass in 0..2 {
             let start = Instant::now();
-            let stats = render_map(RenderInput { geo: &geo, flat: false, seed_available: true, tiles: &terrain.tiles, chunks: &cache.chunks, visits: [&Default::default(), &Default::default()], pixels: &pixels, averages: &averages, center: Vec2::ZERO, zoom }, &mut data, &mut seed_cache);
-            println!("zoom={zoom} pass={} ms={:.2} confirmed_pixels={} seed_calls={}", pass + 1, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls);
+            let stats = render_map(&RenderInput { geo: &geo, flat: false, seed_available: true, tiles: &terrain.tiles, chunks: &cache.chunks, current: &empty, visible: &empty, pixels: &pixels, averages: &averages, center: Vec2::ZERO, zoom }, &mut data, &mut seed_bg);
+            println!("zoom={zoom} pass={} ms={:.2} tiles_drawn={} seed_calls={}", pass + 1, start.elapsed().as_secs_f64() * 1000., stats.tiles_drawn, stats.seed_calls);
         }
         image::save_buffer(format!("target/worldmap-capture/preview_{zoom}.png"), &data, 512, 320, image::ColorType::Rgba8)?;
     }
