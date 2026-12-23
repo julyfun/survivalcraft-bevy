@@ -10,4 +10,4 @@
 - aggressively fix issues, while keeping in mind the potential for README.md's future content
 - use cargo dev and test-dev to speed up testing, also applies to packages
 - commits (including comments) must ensure zero-leak confidentiality regarding internal testing, documentation, information, and raw artifacts
-- we're in the early dev, for simplicity there is no need to overly consider compatibility with legacy game save or existing code.
+- we're in the early dev, for simplicity there is no need to overly consider compatibility with legacy game save or existing code
