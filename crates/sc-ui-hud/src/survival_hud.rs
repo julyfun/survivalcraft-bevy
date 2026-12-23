@@ -89,7 +89,7 @@ pub fn available(game: &Session) -> bool {
 }
 
 pub fn visible(game: &Session) -> bool {
-    ready(game) && (game.world_view_visible())
+    ready(game) && game.world_view_visible()
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]

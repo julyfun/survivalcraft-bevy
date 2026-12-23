@@ -25,8 +25,6 @@ pub struct SurfaceCache {
     world: Option<[u8; 16]>,
     pub chunks: HashMap<IVec2, Box<[Option<Surface>; 256]>>,
     revisions: HashMap<IVec2, (u64, u64)>,
-    dirty_upload: HashSet<IVec2>,
-    last_upload: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -35,11 +33,14 @@ pub struct Surface {
     pub light: Option<u8>,
 }
 
-fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>, time: Res<Time>, mut cache: ResMut<SurfaceCache>) {
+#[derive(Default)]
+struct UploadState { dirty_upload: HashSet<IVec2>, last_upload: f64 }
+
+fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>, time: Res<Time>, mut cache: ResMut<SurfaceCache>) {
     if !game.started || cache.world != Some(client.world_id) {
         cache.chunks.clear();
         cache.revisions.clear();
-        cache.dirty_upload.clear();
+        upload.dirty_upload.clear();
         if !game.started {
             client.shared_map_players.clear();
             client.take_shared_map_chunks();
@@ -48,14 +49,14 @@ fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>
     }
     if !game.started { return; }
     if !game.rules.share_map {
-        if !cache.dirty_upload.is_empty() { cache.dirty_upload.clear(); }
+        if !upload.dirty_upload.is_empty() { upload.dirty_upload.clear(); }
         if !client.shared_map_players.is_empty() { client.shared_map_players.clear(); }
         client.take_shared_map_chunks();
     } else {
         for chunk in client.take_shared_map_chunks() {
             if chunk.columns.len() != 256 { continue; }
             let key = IVec2::from_array(chunk.key);
-            if terrain.chunks.contains_key(&key) || cache.dirty_upload.contains(&key) { continue; }
+            if terrain.chunks.contains_key(&key) || upload.dirty_upload.contains(&key) { continue; }
             let columns = std::array::from_fn(|i| chunk.columns[i].as_ref().and_then(|s| {
                 let cover = match s.cover { 0 => sc_world::horizon::Cover::None, 1 => sc_world::horizon::Cover::Snow, _ => return None };
                 Some(Surface { sample: Sample { block_value: s.block_value, height: s.height, climate: s.climate, cover }, light: s.light })
@@ -74,16 +75,16 @@ fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>
             Surface { sample, light: terrain.try_light_at(p) }
         }))));
         cache.revisions.insert(key, version);
-        if game.rules.share_map { cache.dirty_upload.insert(key); }
+        if game.rules.share_map { upload.dirty_upload.insert(key); }
     }
-    if game.rules.share_map && client.connected && !cache.dirty_upload.is_empty() && time.elapsed_secs_f64() - cache.last_upload >= 2.5 {
-        let keys: Vec<_> = cache.dirty_upload.iter().copied().take(8).collect();
+    if game.rules.share_map && client.connected && !upload.dirty_upload.is_empty() && time.elapsed_secs_f64() - upload.last_upload >= 2.5 {
+        let keys: Vec<_> = upload.dirty_upload.iter().copied().take(8).collect();
         let chunks = keys.iter().filter_map(|key| cache.chunks.get(key).map(|columns| sc_world::protocol::SharedMapChunk {
             key: key.to_array(),
             columns: columns.iter().map(|column| column.map(|s| sc_world::protocol::SharedMapSurface { block_value: s.sample.block_value, height: s.sample.height, climate: s.sample.climate, cover: s.sample.cover as u8, light: s.light })).collect(),
         })).collect();
-        if client.send_shared_map_chunks(chunks).is_ok() { for key in keys { cache.dirty_upload.remove(&key); } }
-        cache.last_upload = time.elapsed_secs_f64();
+        if client.send_shared_map_chunks(chunks).is_ok() { for key in keys { upload.dirty_upload.remove(&key); } }
+        upload.last_upload = time.elapsed_secs_f64();
     }
 }
 

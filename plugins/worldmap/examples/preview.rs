@@ -30,12 +30,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))));
     }
     std::fs::create_dir_all("target/worldmap-capture")?;
-    let mut seed_cache = SeedCache::default();
-    for zoom in [8., 2., 0.5, 0.25, 0.0625] {
+    for zoom in [2., 1., 0.5, 0.25, 0.125, 0.0625] {
+        let mut seed_cache = SeedCache::default();
         let mut data = vec![0; 512 * 320 * 4];
         for pass in 0..2 {
             let start = Instant::now();
-            let stats = render_map(RenderInput { geo: &geo, flat: false, seed_available: true, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &pixels, averages: &averages, center: Vec2::ZERO, zoom }, &mut data, Some(&mut seed_cache));
+            let stats = render_map(RenderInput { geo: &geo, flat: false, seed_available: true, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &pixels, averages: &averages, center: Vec2::ZERO, zoom }, &mut data, &mut seed_cache);
             println!("zoom={zoom} pass={} ms={:.2} confirmed_pixels={} seed_calls={}", pass + 1, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls);
         }
         image::save_buffer(format!("target/worldmap-capture/preview_{zoom}.png"), &data, 512, 320, image::ColorType::Rgba8)?;

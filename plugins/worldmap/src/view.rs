@@ -125,14 +125,16 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
     let local = |point: Vec2| inverse.transform_point2(point * window.scale_factor());
     let inside = |point: Vec2| local(point).abs().cmple(size / 2.).all();
     let cursor = window.cursor_position();
+    let old_center = view.center;
+    let old_zoom = view.zoom;
     for event in wheel.read() {
-        if cursor.is_some_and(inside) { view.zoom = (view.zoom * (event.y * 0.15).exp()).clamp(0.0625, 16.); view.dirty = true; }
+        if cursor.is_some_and(inside) { view.zoom = (view.zoom * (event.y * 0.15).exp()).clamp(0.0625, 16.); }
     }
     let fingers: Vec<_> = touches.iter().map(bevy::input::touch::Touch::position).collect();
     if fingers.len() >= 2 {
         if view.pinch.is_some() || (touches.iter_just_pressed().next().is_some() && (view.drag.is_some() || touches.iter_just_pressed().count() >= 2) && fingers.iter().take(2).all(|&p| inside(p))) {
             let distance = local(fingers[0]).distance(local(fingers[1]));
-            if let Some(previous) = view.pinch && previous > 0. { view.zoom = (view.zoom * distance / previous).clamp(0.0625, 16.); view.dirty = true; }
+            if let Some(previous) = view.pinch && previous > 0. { view.zoom = (view.zoom * distance / previous).clamp(0.0625, 16.); }
             view.pinch = Some(distance);
         }
         view.drag = None;
@@ -142,10 +144,11 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
         let starting = if fingers.len() == 1 { touches.iter_just_pressed().next().is_some() } else { buttons.just_pressed(MouseButton::Left) };
         let point = point.filter(|&p| view.drag.is_some() || (starting && inside(p))).map(local);
         if let (Some(point), Some(previous)) = (point, view.drag) && size.x > 0. && size.y > 0. {
-            let zoom = view.zoom; view.center -= (point - previous) * Vec2::new(W as f32, H as f32) / size / zoom; view.dirty = true;
+            let zoom = view.zoom; view.center -= (point - previous) * Vec2::new(W as f32, H as f32) / size / zoom;
         }
         view.drag = point;
     }
+    if view.center != old_center || view.zoom != old_zoom { view.dirty = true; }
 }
 
 fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
@@ -161,7 +164,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let view = &mut *view;
     let Some((_, _, geo)) = view.geography.as_ref() else { return; };
     let profile = std::env::var_os("SC_WORLDMAP_PROFILE").map(|_| bevy::platform::time::Instant::now());
-    let stats = render_map(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &atlas.source_pixels, averages: atlas.averages(), center: view.center, zoom: view.zoom }, data, Some(&mut view.seed_cache));
+    let stats = render_map(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &atlas.source_pixels, averages: atlas.averages(), center: view.center, zoom: view.zoom }, data, &mut view.seed_cache);
     if let Some(start) = profile { eprintln!("worldmap draw: zoom={:.3} ms={:.2} confirmed={} seed_calls={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls); }
     view.dirty = false;
 }
@@ -184,20 +187,17 @@ pub struct RenderStats { pub confirmed_pixels: usize, pub seed_calls: usize }
 
 #[derive(Default)]
 pub struct SeedCache {
-    samples: std::collections::HashMap<(IVec2, i32), horizon::Sample>,
-    footprint: Option<i32>,
+    samples: std::collections::HashMap<IVec2, horizon::Sample>,
 }
 impl SeedCache {
-    pub fn clear(&mut self) { self.samples.clear(); self.footprint = None; }
+    pub fn clear(&mut self) { self.samples.clear(); }
 }
 
-pub fn render_map(input: RenderInput<'_>, data: &mut [u8], mut seed_cache: Option<&mut SeedCache>) -> RenderStats {
+pub fn render_map(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache) -> RenderStats {
     let geo = input.geo;
-    let footprint = (1. / input.zoom).max(1.) as i32;
-    if let Some(cache) = seed_cache.as_deref_mut() {
-        if cache.footprint.is_some_and(|old| old != footprint) { cache.clear(); }
-        cache.footprint = Some(footprint);
-    }
+    if seed_cache.samples.len() >= 262_144 { seed_cache.clear(); }
+    let pixel_block = if input.zoom >= 1. { 1. } else if input.zoom >= 0.5 { 2. } else if input.zoom >= 0.25 { 4. } else { 8. };
+    let grid = (pixel_block / input.zoom).ceil().max(1.) as i32;
     let width = (input.pixels.len() / 4).isqrt();
     let mut confirmed = 0usize;
     let mut seed_calls = 0usize;
@@ -211,14 +211,11 @@ pub fn render_map(input: RenderInput<'_>, data: &mut [u8], mut seed_cache: Optio
             let known = input.chunks.get(&key).and_then(|c| c[(local.x + 16 * local.y) as usize]);
             let sample = known.map(|v| v.sample).or_else(|| {
                 if !input.seed_available { return None; }
-                let key = (cell, footprint);
-                if let Some(sample) = seed_cache.as_deref().and_then(|cache| cache.samples.get(&key)) { return Some(*sample); }
+                let key = cell.div_euclid(IVec2::splat(grid)) * grid;
+                if let Some(sample) = seed_cache.samples.get(&key) { return Some(*sample); }
                 seed_calls += 1;
-                let sample = horizon::sample_with_footprint(geo, input.flat, cell, Some(footprint));
-                if let Some(cache) = seed_cache.as_deref_mut() {
-                    if cache.samples.len() == 262_144 { cache.samples.clear(); }
-                    cache.samples.insert(key, sample);
-                }
+                let sample = horizon::sample(geo, input.flat, key);
+                seed_cache.samples.insert(key, sample);
                 Some(sample)
             })?;
             let id = (sample.top_value() & 1023) as u16;
