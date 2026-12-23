@@ -490,7 +490,6 @@ fn scroll_range(node: &ComputedNode) -> f32 {
 
 fn list_dialog_contents(
     parent: &mut ChildSpawnerCommands,
-    title: impl Bundle,
     width: f32,
     max_list_height: f32,
     items: impl FnOnce(&mut ChildSpawnerCommands),
@@ -506,19 +505,6 @@ fn list_dialog_contents(
             ..default()
         }))
         .with_children(|p| {
-            p.spawn((
-                title,
-                TextFont::from_font_size(20.),
-                TextColor(Color::WHITE),
-                TextLayout::justify(Justify::Center),
-                shadow(),
-                Node {
-                    margin: UiRect::all(px(8.)),
-                    flex_shrink: 0.,
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
             p.spawn(Node {
                 max_height: px(max_list_height),
                 min_height: px(0.),
@@ -572,7 +558,6 @@ pub fn modal_dialog(
 
 pub fn modal_list_dialog(
     commands: &mut Commands,
-    title: impl Bundle,
     width: f32,
     height: f32,
     items: impl FnOnce(&mut ChildSpawnerCommands),
@@ -587,7 +572,7 @@ pub fn modal_list_dialog(
             ..default()
         },
         |p| {
-            let scroll = list_dialog_contents(p, title, width, height, items);
+            let scroll = list_dialog_contents(p, width, height, items);
             p.commands().entity(scroll).insert(bevy::ui_widgets::ScrollArea);
         },
     )
@@ -595,7 +580,6 @@ pub fn modal_list_dialog(
 
 pub fn list_dialog(
     parent: &mut ChildSpawnerCommands,
-    title: impl Bundle,
     width: f32,
     height: f32,
     items: impl FnOnce(&mut ChildSpawnerCommands),
@@ -621,7 +605,7 @@ pub fn list_dialog(
             backdrop = p
                 .spawn((BackgroundColor(Color::BLACK.with_alpha(0.52)), screen()))
                 .id();
-            scroll = list_dialog_contents(p, title, width, height, items);
+            scroll = list_dialog_contents(p, width, height, items);
         })
         .id();
     ListDialog {

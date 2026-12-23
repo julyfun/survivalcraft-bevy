@@ -3,7 +3,7 @@ use super::{
     Action, Browser, ErrorLabel, Field, PlayerTarget, PreviewImage, SkinPreviewImage,
     activate, button, localized, text_field,
 };
-use sc_i18n::i18n::{I18n, Localized};
+use sc_i18n::i18n::I18n;
 use sc_core::player_profile;
 use sc_ui_hud::ui::{frontend, label as text};
 use bevy::{prelude::*, ui_widgets::Button};
@@ -150,7 +150,6 @@ pub(super) fn spawn_skin_dialog(
     let selected_id = player_profile::normalize_skin(&form.skin, form.female);
     frontend::modal_list_dialog(
         commands,
-        (Text::new(""), Localized("ui-player-select-skin")),
         540.,
         380.,
         |p| {

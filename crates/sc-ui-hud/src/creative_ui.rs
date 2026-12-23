@@ -9,7 +9,6 @@ use sc_client::{
     Session,
     client::Client,
 };
-use sc_i18n::i18n::Localized;
 use sc_world::protocol::Intent;
 use bevy::{
     input::mouse::{AccumulatedMouseScroll, MouseScrollUnit},
@@ -159,7 +158,6 @@ pub fn mount(
             let root = p.target_entity();
             let dialog = frontend::list_dialog(
                 p,
-                (Text::new(""), Localized("ui-creative-select-category")),
                 420.,
                 460.,
                 |p| {

@@ -77,15 +77,7 @@ pub(super) fn selection_dialog(
     browser: &Browser,
     locale: &I18n,
 ) -> frontend::ModalDialog {
-    let title = match selector {
-        Selector::Mode => "ui-world-select-mode",
-        Selector::Terrain => "ui-pause-stat-terrain",
-        Selector::Surface => "ui-option-surface",
-        Selector::LiveTerrain => "ui-select-live-distance",
-        Selector::Balance => "ui-world-select-balance",
-        Selector::JoinAccess => "ui-world-select-join-access",
-    };
-    option_rows::selection_dialog(commands, title, |p| {
+    option_rows::selection_dialog(commands, |p| {
         let mut row = |name: String, description: String, action| {
             let disabled =
                 matches!(action, Action::Terrain(mode) if !browser.form.allows_terrain(mode));

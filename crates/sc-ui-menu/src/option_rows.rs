@@ -60,16 +60,9 @@ pub fn quality_key(quality: HorizonQuality) -> &'static str {
 
 pub fn selection_dialog(
     commands: &mut Commands,
-    title: &'static str,
     items: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> frontend::ModalDialog {
-    frontend::modal_list_dialog(
-        commands,
-        (Text::new(""), Localized(title)),
-        680.,
-        440.,
-        items,
-    )
+    frontend::modal_list_dialog(commands, 680., 440., items)
 }
 
 fn description(p: &mut ChildSpawnerCommands, locale: &I18n, value: String) {

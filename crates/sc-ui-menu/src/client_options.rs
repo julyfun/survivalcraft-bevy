@@ -666,8 +666,8 @@ fn activate(
         return;
     }
     match option {
-        Toggle::GraphicsPage { id, label } => {
-            let dialog = option_rows::selection_dialog(&mut commands, label, |p| {
+        Toggle::GraphicsPage { id, .. } => {
+            let dialog = option_rows::selection_dialog(&mut commands, |p| {
                 for (slot, slot_label) in options.graphics.page_slots(id) {
                     setting_button(
                         p,
@@ -685,7 +685,7 @@ fn activate(
         }
         Toggle::HorizonList(field) => {
             let mut selected = options.horizon;
-            let dialog = option_rows::selection_dialog(&mut commands, field.title(), |p| {
+            let dialog = option_rows::selection_dialog(&mut commands, |p| {
                 let mut row = |name: String, settings| {
                     let action = Toggle::ChooseHorizon(settings);
                     option_rows::selection_row(p, &locale, &name, String::new(), action, false);
