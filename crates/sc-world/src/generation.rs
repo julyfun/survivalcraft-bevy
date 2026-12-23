@@ -62,6 +62,19 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
     }
     if pass >= 4 {
         crate::decoration::generate(geo, seed, k, &mut out);
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in 0..GENERATION_HEIGHT {
+                    let value = out.value(x, y, z);
+                    let id = (value & 1023) as u16;
+                    if crate::fluids::max_level(id).is_some()
+                        && !crate::fluids::same_family(id, out.id(x, y + 1, z))
+                    {
+                        out.set_value(x, y, z, value | (16 << 14));
+                    }
+                }
+            }
+        }
     }
     out
 }
