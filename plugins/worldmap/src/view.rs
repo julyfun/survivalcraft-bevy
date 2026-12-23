@@ -140,7 +140,8 @@ fn input(mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, button
     }
 }
 
-fn draw(mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Res<WorldAtlas>, mut images: ResMut<Assets<Image>>) {
+fn draw(mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
+    let Some(atlas) = atlas else { return; };
     if !view.open || (!view.dirty && !atlas.is_changed()) { return; }
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
