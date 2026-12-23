@@ -93,7 +93,7 @@ impl Sources {
             let base_factor = if plan.len() < dense_rings { 2 } else { 1 };
             let desired = (step / base_factor).min(max_step).max(1);
             // Bound each ring's cell grid with a power-of-two factor so ilog2 indexing stays exact.
-            let max_factor = 1 << (512 / half).max(1).ilog2();
+            let max_factor = 1 << (256 / half).max(1).ilog2();
             let factor = (step / desired).clamp(1, max_factor);
             let grid = Grid {
                 center,
@@ -1049,7 +1049,11 @@ impl Horizon {
     ) {
         let env = &world.environment;
         let light = super::light_intensity(sc_world::lighting::sky(env.sky, env.moon));
-        if let Some(mut mat) = materials.get_mut(&self.material) {
+        if let Some(mat) = materials.get(&self.material) {
+            if mat.atlas == *atlas && mat.target == light && mat.light_blend.x == light {
+                return;
+            }
+            let Some(mut mat) = materials.get_mut(&self.material) else { return };
             if mat.atlas != *atlas {
                 mat.atlas = atlas.clone();
             }
@@ -1328,11 +1332,11 @@ pub fn update(
         };
         horizon.update_inputs(world.season(), atlas.is_changed(), settings);
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs(), &reflection);
-        if let Some(mut material) = materials.get_mut(&horizon.material) {
-            let fragment = overrides.selected(&options.graphics).map(|entry| entry.fragment.clone());
-            if material.key.fragment != fragment {
-                material.key.fragment = fragment;
-            }
+        let fragment = overrides.selected(&options.graphics).map(|entry| entry.fragment.clone());
+        if materials.get(&horizon.material).is_some_and(|material| material.key.fragment != fragment)
+            && let Some(mut material) = materials.get_mut(&horizon.material)
+        {
+            material.key.fragment = fragment;
         }
         // Coalesce arrivals while the previous pair is on screen. Re-plan from
         // the latest camera and tile revisions before accepting another batch.
