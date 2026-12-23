@@ -318,16 +318,26 @@ fn render_seed_bg(input: &RenderInput<'_>, seed_bg: &mut Vec<u8>, shift: Option<
             }
         }
     } else {
-        for y in 0..H {
+        let fill_row = |y: u32, row: &mut [u8]| -> usize {
             let cz = world_coord(y, input.center.y, H, input.zoom).floor() as i32;
             let (a, b) = if y >= top && y < bottom { (left, right) } else { (W, W) };
+            let mut calls = 0;
             for x in (0..a).chain(b..W) {
                 let cx = world_coord(x, input.center.x, W, input.zoom).floor() as i32;
-                seed_calls += 1;
+                calls += 1;
                 let (_, tint, brightness, base) = shade(input, horizon::sample(input.geo, input.flat, IVec2::new(cx, cz)), None, false);
-                let offset = ((y * W + x) * 4) as usize;
-                seed_bg[offset..offset + 4].copy_from_slice(&rgba_of(base, tint, brightness));
+                let o = (x * 4) as usize;
+                row[o..o + 4].copy_from_slice(&rgba_of(base, tint, brightness));
             }
+            calls
+        };
+        let row_bytes = (W * 4) as usize;
+        if shift.is_none() && let Some(pool) = bevy::tasks::ComputeTaskPool::try_get() {
+            use bevy::tasks::ParallelSliceMut;
+            seed_bg.par_chunk_map_mut(pool, row_bytes, |y, row| { fill_row(y as u32, row); });
+            seed_calls += (W * H) as usize;
+        } else {
+            for (y, row) in seed_bg.chunks_exact_mut(row_bytes).enumerate() { seed_calls += fill_row(y as u32, row); }
         }
     }
     seed_calls
