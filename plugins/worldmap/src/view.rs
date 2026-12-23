@@ -1,5 +1,5 @@
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, input::{mouse::MouseWheel, touch::Touches}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
-use sc_client::{client::Client, Page, Session};
+use sc_client::{client::Client, Session};
 use sc_render::world_texture::WorldAtlas;
 use sc_world::{horizon, terrain::{self, Terrain}};
 use crate::SurfaceCache;
@@ -14,7 +14,6 @@ struct MapView {
     image: Handle<Image>,
     dirty: bool,
     world: Option<[u8; 16]>,
-    open: bool,
     drag: Option<Vec2>,
     pinch: Option<f32>,
     avatar_skin: String,
@@ -41,7 +40,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, world: None, open: false, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
     let Some(layout) = sc_ui_hud::crafting_ui::layout(2) else { return; };
     commands.spawn((Panel, sc_ui_hud::ui::panel_motion::Motion::default(), Visibility::Hidden, sc_ui_hud::ui::INVENTORY_PANEL, Pickable::IGNORE, Node { min_width: Val::Px(0.), min_height: Val::Px(0.), ..sc_ui_hud::ui::inventory_panel_root() })).with_children(|p| {
         p.spawn((MapFrame, Node { width: Val::Px(layout.panel[0]), height: Val::Px(layout.panel[1]), min_width: Val::Px(0.), min_height: Val::Px(0.), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::BLACK))).with_children(|p| {
@@ -56,9 +55,9 @@ struct MapNodes<'w, 's> {
     frame: Query<'w, 's, Entity, With<MapFrame>>,
     image: Query<'w, 's, &'static ComputedNode, With<MapImage>>,
 }
-fn position_avatar(node: &mut Node, position: Vec2, size: Vec2, view: &MapView) {
+fn position_avatar(node: &mut Node, position: Vec2, size: Vec2, view: &MapView, open: bool) {
     let point = (position - view.center) * view.zoom * size / Vec2::new(W as f32, H as f32) + size / 2.;
-    node.display = if view.open && point.x >= 12. && point.y >= 12. && point.x < size.x - 12. && point.y < size.y - 12. { Display::Flex } else { Display::None };
+    node.display = if open && point.x >= 12. && point.y >= 12. && point.x < size.x - 12. && point.y < size.y - 12. { Display::Flex } else { Display::None };
     node.left = Val::Px(point.x - 12.); node.top = Val::Px(point.y - 12.);
 }
 fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client>, view: Res<MapView>, assets: Res<AssetServer>, nodes: MapNodes, mut avatars: Query<(Entity, &mut RemoteAvatar, &mut Node, &mut ImageNode)>) {
@@ -68,7 +67,7 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
     for (entity, mut marker, mut node, mut image) in &mut avatars {
         let player = client.shared_map_players.iter().find(|p| p.id == marker.id && p.id != client.id && game.rules.share_map);
         let Some(player) = player else { commands.entity(entity).despawn(); continue; };
-        position_avatar(&mut node, Vec2::new(player.x, player.z), size, &view);
+        position_avatar(&mut node, Vec2::new(player.x, player.z), size, &view, game.map_open);
         if marker.skin != player.skin {
             *image = sc_ui_hud::ui::frontend::avatar_head(sc_ui_hud::ui::frontend::avatar_head_texture(&assets, &player.skin), 24.).0;
             marker.skin.clone_from(&player.skin);
@@ -80,36 +79,36 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
             commands.entity(frame).with_children(|p| {
                 let (image, mut node) = sc_ui_hud::ui::frontend::avatar_head(sc_ui_hud::ui::frontend::avatar_head_texture(&assets, &player.skin), 24.);
                 node.position_type = PositionType::Absolute;
-                position_avatar(&mut node, Vec2::new(player.x, player.z), size, &view);
+                position_avatar(&mut node, Vec2::new(player.x, player.z), size, &view, game.map_open);
                 p.spawn((RemoteAvatar { id: player.id, skin: player.skin.clone() }, image, node));
             });
         }
     }
 }
 
-fn update(game: Res<Session>, client: Res<Client>, mut view: ResMut<MapView>, cache: Res<SurfaceCache>) {
-    let open = game.world_ui_page() == Page::WorldMap;
+fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapView>, cache: Res<SurfaceCache>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
+    if game.map_open && (!game.playing || !sc_ui_hud::survival_hud::available(&game)) { game.map_open = false; }
+    let open = game.map_open;
     if !game.started || view.world != Some(client.world_id) {
         if view.world.is_some() { view.seed_cache.clear(); }
-        view.world = None; view.open = false;
+        view.world = None;
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
-    if open && (!view.open || view.world != Some(client.world_id)) {
+    if open && (!panels.single().is_ok_and(|panel| panel.open) || view.world != Some(client.world_id)) {
         view.center = pos; view.world = Some(client.world_id); view.dirty = true;
     }
-    view.open = open;
     if open && cache.is_changed() { view.dirty = true; }
 }
 
 type AvatarNodes<'w, 's> = Query<'w, 's, (&'static mut Node, &'static mut ImageNode), (With<Avatar>, Without<Panel>)>;
 fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, mut view: ResMut<MapView>, mut panels: Query<&mut sc_ui_hud::ui::panel_motion::Motion, With<Panel>>, mut avatars: AvatarNodes, image: Query<&ComputedNode, With<MapImage>>) {
-    let open = view.open;
+    let open = game.map_open;
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
     for mut motion in &mut panels { motion.open = open; }
     if let Ok(size) = image.single() {
         let size = size.size() * size.inverse_scale_factor();
         for (mut node, mut image) in &mut avatars {
-            position_avatar(&mut node, pos, size, &view);
+            position_avatar(&mut node, pos, size, &view, game.map_open);
             if view.avatar_skin != game.player_skin || image.image == Handle::default() {
                 *image = sc_ui_hud::ui::frontend::avatar_head(sc_ui_hud::ui::frontend::avatar_head_texture(&assets, &game.player_skin), 24.).0;
                 view.avatar_skin.clone_from(&game.player_skin);
@@ -118,8 +117,8 @@ fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, 
     }
 }
 
-fn input(mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, buttons: Res<ButtonInput<MouseButton>>, windows: Query<&Window>, touches: Res<Touches>, image: Query<(&ComputedNode, &UiGlobalTransform), With<MapImage>>) {
-    if !view.open { wheel.clear(); view.drag = None; view.pinch = None; return; }
+fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, buttons: Res<ButtonInput<MouseButton>>, windows: Query<&Window>, touches: Res<Touches>, image: Query<(&ComputedNode, &UiGlobalTransform), With<MapImage>>) {
+    if !game.map_open { wheel.clear(); view.drag = None; view.pinch = None; return; }
     let (Ok(window), Ok((node, transform))) = (windows.single(), image.single()) else { return; };
     let Some(inverse) = transform.try_inverse() else { return; };
     let size = node.size();
@@ -149,9 +148,9 @@ fn input(mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, button
     }
 }
 
-fn draw(mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
+fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
     let Some(atlas) = atlas else { return; };
-    if !view.open || (!view.dirty && !atlas.is_changed()) { return; }
+    if !game.map_open || (!view.dirty && !atlas.is_changed()) { return; }
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
     let continent = terrain.continent();

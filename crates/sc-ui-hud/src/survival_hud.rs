@@ -85,11 +85,11 @@ fn ready(game: &Session) -> bool {
 }
 
 pub fn available(game: &Session) -> bool {
-    ready(game) && (game.playing || game.page.inventory_open() || game.page == Page::WorldMap)
+    ready(game) && (game.playing || game.page.inventory_open())
 }
 
 pub fn visible(game: &Session) -> bool {
-    ready(game) && (game.world_view_visible() || game.page == Page::WorldMap)
+    ready(game) && (game.world_view_visible())
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -370,8 +370,8 @@ pub fn activate(
             client.input.toggle_flight |= game.playing && game.rules.mode == Mode::Creative;
         }
         Panel::Back => {
-            if game.world_ui_page() == Page::WorldMap {
-                game.resume();
+            if game.map_open {
+                game.map_open = false;
             } else if game.page.inventory_open() {
                 game.close_crafting(&mut client);
             } else {

@@ -282,14 +282,14 @@ pub fn keyboard(
     more: Res<MoreMenu>,
     mut input: MoreInput,
 ) {
-    if !input.game.playing || keys.get_just_pressed().next().is_none() {
+    if !crate::survival_hud::available(&input.game) || keys.get_just_pressed().next().is_none() {
         return;
     }
     if input.chat.as_deref().is_some_and(ChatComposer::blocks) {
         return;
     }
     for action in actions(Some(&more)) {
-        if matches!(action, MoreAction::Chat | MoreAction::Local(_)) {
+        if matches!(action, MoreAction::Chat) {
             continue;
         }
         if options.keybindings.just_pressed(action.binding(), &keys) {

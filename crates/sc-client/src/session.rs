@@ -11,7 +11,6 @@ pub enum Page {
     Home,
     Pause,
     Craft,
-    WorldMap,
     Stats,
     Multiplayer,
     ManageServers,
@@ -103,6 +102,7 @@ pub struct Session {
     pub mining: Option<(IVec3, f32)>,
     pub poking: f32,
     pub dig_time: f32,
+    pub map_open: bool,
     pub playing: bool,
     pub started: bool,
     pub just_entered: bool,
@@ -153,6 +153,7 @@ impl Session {
             mining: None,
             poking: welcome.you.poking,
             dig_time: welcome.you.dig_time,
+            map_open: false,
             playing: false,
             started: welcome.you.id != 0,
             just_entered: false,
@@ -208,6 +209,7 @@ impl Session {
     }
 
     pub fn pause_world(&mut self) {
+        self.map_open = false;
         self.pause_underlay = self.page;
         self.playing = false;
         self.save_now = true;
@@ -228,20 +230,16 @@ impl Session {
     }
 
     pub fn toggle_world_map(&mut self, client: &mut crate::client::Client) {
-        if self.page == Page::WorldMap {
-            self.resume();
+        if self.map_open {
+            self.map_open = false;
         } else {
-            if self.page.inventory_open() {
-                client.queue(protocol::Intent::CloseCrafting);
-            }
-            self.weapon_edit = None;
-            self.clothing_open = false;
-            self.page = Page::WorldMap;
-            self.playing = false;
+            if self.page.inventory_open() { self.close_crafting(client); }
+            self.map_open = true;
         }
     }
 
     pub fn resume(&mut self) {
+        self.map_open = false;
         self.weapon_edit = None;
         self.clothing_open = false;
         self.playing = true;
@@ -340,6 +338,7 @@ impl Session {
     }
 
     pub fn open_bench(&mut self, size: usize) {
+        self.map_open = false;
         self.weapon_edit = None;
         self.clothing_open = false;
         self.page = Page::Craft;

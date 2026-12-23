@@ -93,7 +93,7 @@ pub fn client(app: &mut App) {
         action: sc_client::keybindings::MAP,
         icon: "ui/world_map_button.png",
         activate: |game, client| {
-            if game.health > 0. && !game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) && game.intro.is_none() {
+            if sc_ui_hud::survival_hud::available(game) {
                 game.toggle_world_map(client);
             }
         },

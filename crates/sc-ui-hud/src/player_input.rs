@@ -155,8 +155,10 @@ pub fn move_player(
         let look = if touch_mode {
             (touch.look / touch_unit)
                 * sc_client::sensitivity::touch_look_scale(options.look_sensitivity)
-        } else {
+        } else if !game.map_open {
             motion.delta * sc_client::sensitivity::mouse_look_scale(options.look_sensitivity)
+        } else {
+            Vec2::ZERO
         };
         p.yaw = (p.yaw - look.x).rem_euclid(std::f32::consts::TAU);
         p.pitch = (p.pitch - look.y).clamp(-1.553, 1.553);
@@ -165,7 +167,7 @@ pub fn move_player(
                 game.selected = i.min(game.inventory.visible.saturating_sub(1) as usize);
             }
         }
-        if scroll.delta.y != 0. {
+        if !game.map_open && scroll.delta.y != 0. {
             let steps = match scroll.unit {
                 bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
                 bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 120.,
@@ -211,7 +213,7 @@ pub fn move_player(
     }
     client.input.active =
         client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
-    let mouse_control = control && !touch_mode;
+    let mouse_control = control && !touch_mode && !game.map_open;
     let touch_direction = touch.dig.or(touch.place).and_then(|point| {
         let view = (*view)?;
         let window = window.as_deref()?;
