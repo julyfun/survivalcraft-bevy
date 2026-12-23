@@ -705,13 +705,22 @@ fn input(
     }
     let tapped = |action| options.keybindings.just_pressed(action, &keys);
     let equipment = tapped(keybindings::EQUIPMENT);
-    if (game.playing || game.page == Page::Craft)
+    if (game.playing || matches!(game.page, Page::Craft | Page::WorldMap))
         && game.health > 0.
         && !game.sleep.as_ref().is_some_and(sleep::View::blocked)
         && game.intro.is_none()
         && (equipment || tapped(keybindings::INVENTORY))
     {
         game.inventory_panel(&mut client, equipment);
+    } else if (game.playing || matches!(game.page, Page::Craft | Page::WorldMap))
+        && game.health > 0.
+        && !game.sleep.as_ref().is_some_and(sleep::View::blocked)
+        && game.intro.is_none()
+        && tapped(keybindings::MAP)
+    {
+        game.toggle_world_map(&mut client);
+    } else if game.page == Page::WorldMap && escape {
+        game.resume();
     } else if game.page == Page::Craft && escape {
         game.close_crafting(&mut client);
     } else if game.playing && escape {

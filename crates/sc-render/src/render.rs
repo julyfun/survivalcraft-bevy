@@ -1448,7 +1448,7 @@ fn face_material<T>(
     (slot, tint(tint_id(value, fluid.is_some()), face == 4))
 }
 
-fn face_slot(tiles: &[u8; 1024], value: u32, face: usize) -> u32 {
+pub fn face_slot(tiles: &[u8; 1024], value: u32, face: usize) -> u32 {
     let id = (value & 1023) as u16;
     let data = value >> 14;
     match id {

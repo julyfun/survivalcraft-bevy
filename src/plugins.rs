@@ -19,6 +19,8 @@ pub(super) fn install_client(_app: &mut bevy::app::App) {
     }
     #[cfg(feature = "complex")]
     _app.add_plugins(sc_complex::client);
+    #[cfg(feature = "worldmap")]
+    _app.add_plugins(sc_worldmap::client);
     #[cfg(feature = "wind")]
     _app.add_plugins(sc_wind::client);
 }

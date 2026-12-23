@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 85;
+pub const VERSION: u32 = 86;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -10,6 +10,33 @@ pub const VIEW_RADIUS: i32 = 5;
 pub const MAX_VIEW_RADIUS: i32 = 29;
 pub const DEDICATED_VIEW_RADIUS: i32 = 17;
 pub type PlayerId = u64;
+
+/// One observed surface column. An absent entry represents an empty column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedMapSurface {
+    pub block_value: u32,
+    pub height: u16,
+    pub climate: u8,
+    pub cover: u8,
+    pub light: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedMapChunk {
+    pub key: [i32; 2],
+    pub columns: Vec<Option<SharedMapSurface>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedMapPlayer {
+    pub id: PlayerId,
+    pub x: f32,
+    pub z: f32,
+    pub skin: String,
+}
 
 /// Complete replacement of transient state, keyed by registered option id.
 pub type ExtensionSnapshot = std::collections::BTreeMap<String, serde_json::Value>;
@@ -196,6 +223,7 @@ pub enum WorldDropSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum ClientMessage {
+    ShareMapChunks(Vec<SharedMapChunk>),
     InspectServer {
         version: u32,
     },
@@ -469,6 +497,8 @@ pub struct TrailView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
+    SharedMapChunks(Vec<SharedMapChunk>),
+    SharedMapPlayers(Vec<SharedMapPlayer>),
     ServerInfo(crate::server_management::Status),
     ManagementResult(Result<crate::server_management::ManagementReply, String>),
     MovingBlocks {

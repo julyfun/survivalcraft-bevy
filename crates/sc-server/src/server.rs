@@ -587,6 +587,9 @@ impl StateSync {
 }
 
 struct Peer {
+    shared_sent: std::collections::HashSet<[i32; 2]>,
+    shared_upload: Option<Instant>,
+    shared_update: Instant,
     known_moving: Option<u64>,
     io: ServerIo,
     id: Option<PlayerId>,
@@ -618,6 +621,7 @@ fn ordered_command(message: &ClientMessage) -> bool {
     matches!(
         message,
         ClientMessage::Command { .. }
+            | ClientMessage::ShareMapChunks(_)
             | ClientMessage::ViewRadius { .. }
             | ClientMessage::HorizonRequest { .. }
             | ClientMessage::ResyncChunk { .. }
@@ -643,6 +647,9 @@ impl Peer {
         };
         let view_radius = VIEW_RADIUS.min(view_radius_limit);
         Self {
+            shared_sent: Default::default(),
+            shared_upload: None,
+            shared_update: Instant::now(),
             known_moving: None,
             io,
             id: None,
@@ -1039,6 +1046,7 @@ impl TerrainBatch {
 
 #[derive(Resource)]
 pub struct Runtime {
+    shared_map: HashMap<[i32; 2], SharedMapChunk>,
     pub core: Core,
     listener: Option<TcpListener>,
     peers: Vec<Peer>,
@@ -1123,6 +1131,7 @@ impl Runtime {
         world_lock: Option<WorldLock>,
     ) -> Self {
         Self {
+            shared_map: HashMap::new(),
             core,
             listener,
             peers: Vec::new(),
@@ -1297,6 +1306,7 @@ impl Runtime {
         let mut dead = Vec::new();
         let mut goodbyes = Vec::new();
         let mut commands = Vec::new();
+        let mut shared_changed = Vec::new();
         for i in 0..self.peers.len() {
             if dead.contains(&i) {
                 continue;
@@ -1455,6 +1465,20 @@ impl Runtime {
                             peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
                         }
                     }
+                    ClientMessage::ShareMapChunks(chunks) => {
+                        if peer.id.is_some() && self.core.rules().share_map && chunks.len() <= 8
+                            && peer.shared_upload.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+                            && chunks.iter().all(|c| c.columns.len() == 256 && c.columns.iter().flatten().all(|s| s.cover <= 1 && s.height < sc_core::WORLD_HEIGHT as u16 && s.light.is_none_or(|v| v <= 15)))
+                        {
+                            peer.shared_upload = Some(Instant::now());
+                            for chunk in chunks {
+                                if self.shared_map.len() < 4096 || self.shared_map.contains_key(&chunk.key) {
+                                    shared_changed.push(chunk.key);
+                                    self.shared_map.insert(chunk.key, chunk);
+                                }
+                            }
+                        }
+                    }
                     ClientMessage::ResyncChunk { key: chunk_key } => {
                         let k = IVec2::from_array(chunk_key);
                         peer.hidden.remove(&k);
@@ -1493,6 +1517,23 @@ impl Runtime {
                         break;
                     }
                 }
+            }
+        }
+        if self.core.rules().share_map {
+            let players: Vec<_> = self.peers.iter().filter_map(|peer| {
+                let id = peer.id?;
+                let player = self.core.player(id)?;
+                Some(SharedMapPlayer { id, x: player.view.position[0], z: player.view.position[2], skin: player.view.skin.to_string() })
+            }).collect();
+            for peer in &mut self.peers {
+                for key in &shared_changed { peer.shared_sent.remove(key); }
+                if peer.id.is_none() || peer.shared_update.elapsed() < Duration::from_secs(2) { continue; }
+                peer.shared_update = Instant::now();
+                let chunks: Vec<_> = self.shared_map.iter().filter(|(key, _)| !peer.shared_sent.contains(*key)).take(8).map(|(_, chunk)| chunk.clone()).collect();
+                if !chunks.is_empty() && peer.io.send(&ServerMessage::SharedMapChunks(chunks.clone())).is_ok() {
+                    peer.shared_sent.extend(chunks.iter().map(|chunk| chunk.key));
+                }
+                let _ = peer.io.send(&ServerMessage::SharedMapPlayers(players.clone()));
             }
         }
         commands.sort_by_key(|(id, seq, _, _, _)| (*id, *seq));
@@ -2801,6 +2842,37 @@ fn local_snapshot_peer() -> (tempfile::TempDir, Runtime, ClientIo, PlayerId) {
     let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
     let receiver = runtime.attach_local();
     (directory, runtime, receiver, id)
+}
+
+#[cfg(test)]
+#[test]
+fn share_map_obeys_rules_and_backfills_peers() {
+    let (_directory, mut runtime, mut sender, id) = local_snapshot_peer();
+    runtime.peers[0].id = Some(id);
+    let chunk = SharedMapChunk { key: [2, 3], columns: vec![None; 256] };
+    sender.send(&ClientMessage::ShareMapChunks(vec![chunk.clone()])).unwrap();
+    runtime.poll_io();
+    assert!(runtime.shared_map.is_empty());
+    assert!(!sender.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(_) | ServerMessage::SharedMapPlayers(_))));
+
+    let mut rules = runtime.core.rules();
+    rules.share_map = true;
+    runtime.core.simulation.set_world_rules(Some(rules));
+    let (other, _) = runtime.core.join("Other".into(), None).unwrap();
+    let mut receiver = runtime.attach_local();
+    runtime.peers[1].id = Some(other);
+    runtime.peers[1].shared_update = Instant::now() - Duration::from_secs(3);
+    sender.send(&ClientMessage::ShareMapChunks(vec![chunk.clone()])).unwrap();
+    runtime.poll_io();
+    assert_eq!(runtime.shared_map.get(&chunk.key), Some(&chunk));
+    assert!(receiver.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(chunks) if chunks.contains(&chunk))));
+
+    let (new_id, _) = runtime.core.join("New".into(), None).unwrap();
+    let mut new_receiver = runtime.attach_local();
+    runtime.peers[2].id = Some(new_id);
+    runtime.peers[2].shared_update = Instant::now() - Duration::from_secs(3);
+    runtime.poll_io();
+    assert!(new_receiver.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(chunks) if chunks.contains(&chunk))));
 }
 
 #[cfg(test)]

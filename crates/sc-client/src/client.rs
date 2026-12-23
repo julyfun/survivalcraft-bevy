@@ -95,6 +95,8 @@ pub struct Client {
     pub pause_deaths: Vec<sc_world::player_statistics::Death>,
     pause_statistics_request: u64,
     pub others: Vec<RemotePlayerView>,
+    pub shared_map_players: Vec<SharedMapPlayer>,
+    shared_map_chunks: Vec<SharedMapChunk>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
     creature_wire: sc_world::creature_wire::Receiver,
@@ -259,6 +261,8 @@ impl Client {
             pause_deaths: Vec::new(),
             pause_statistics_request: 0,
             others: Vec::new(),
+            shared_map_players: Vec::new(),
+            shared_map_chunks: Vec::new(),
             avatar: None,
             creatures: Vec::new(),
             creature_wire: Default::default(),
@@ -327,6 +331,8 @@ impl Client {
     /// save and joins while still holding the world lease.
     pub fn shutdown(&mut self) -> Result<(), String> {
         self.extensions.clear();
+        self.shared_map_players.clear();
+        self.shared_map_chunks.clear();
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         if let Some(io @ ClientIo::Web(_)) = &mut self.io {
             let _ = io.send(&ClientMessage::Goodbye);
@@ -908,6 +914,15 @@ impl Client {
     pub fn queue(&mut self, intent: Intent) {
         let _ = self.try_queue(intent);
     }
+    pub fn take_shared_map_chunks(&mut self) -> Vec<SharedMapChunk> {
+        std::mem::take(&mut self.shared_map_chunks)
+    }
+    pub fn send_shared_map_chunks(&mut self, chunks: Vec<SharedMapChunk>) -> Result<(), String> {
+        if self.connected && !chunks.is_empty() {
+            self.io.as_mut().ok_or("No active connection")?.send(&ClientMessage::ShareMapChunks(chunks))?;
+        }
+        Ok(())
+    }
     pub fn try_queue(&mut self, intent: Intent) -> bool {
         if intent.is_creative_command()
             && self.pending.iter().any(|queued| match (&intent, queued) {
@@ -1334,6 +1349,7 @@ pub fn receive(
         } else {
             break;
         };
+        let share_map = game.rules.share_map;
         let mut control_notice = |text: String| {
             if let Some(chat_log) = chat_log.as_deref_mut() {
                 chat_log.push_system(time.elapsed_secs_f64(), text.clone(), false);
@@ -1365,6 +1381,8 @@ pub fn receive(
                 }
             }
             ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
+            ServerMessage::SharedMapChunks(chunks) if share_map => client.shared_map_chunks.extend(chunks),
+            ServerMessage::SharedMapPlayers(players) if share_map => client.shared_map_players = players,
             ServerMessage::Horizon(id, reply) => {
                 client
                     .horizon
@@ -1381,6 +1399,8 @@ pub fn receive(
                 client.prediction = Default::default();
                 client.avatar = None;
                 client.others.clear();
+                client.shared_map_players.clear();
+                client.shared_map_chunks.clear();
                 client.creatures.clear();
                 client.creature_wire = Default::default();
                 client.entity_wire = Default::default();

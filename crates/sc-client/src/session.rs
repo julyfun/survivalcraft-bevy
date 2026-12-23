@@ -11,6 +11,7 @@ pub enum Page {
     Home,
     Pause,
     Craft,
+    WorldMap,
     Stats,
     Multiplayer,
     ManageServers,
@@ -224,6 +225,20 @@ impl Session {
     pub fn close_crafting(&mut self, client: &mut crate::client::Client) {
         self.resume();
         client.queue(protocol::Intent::CloseCrafting);
+    }
+
+    pub fn toggle_world_map(&mut self, client: &mut crate::client::Client) {
+        if self.page == Page::WorldMap {
+            self.resume();
+        } else {
+            if self.page.inventory_open() {
+                client.queue(protocol::Intent::CloseCrafting);
+            }
+            self.weapon_edit = None;
+            self.clothing_open = false;
+            self.page = Page::WorldMap;
+            self.playing = false;
+        }
     }
 
     pub fn resume(&mut self) {

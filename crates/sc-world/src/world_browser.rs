@@ -28,17 +28,19 @@ pub enum PlayerOption {
     Respawn,
     Mechanics,
     FriendlyFire,
+    ShareMap,
 }
 impl PlayerOption {
-    pub const ALL: [Self; 3] = [Self::Respawn, Self::Mechanics, Self::FriendlyFire];
+    pub const ALL: [Self; 4] = [Self::Respawn, Self::Mechanics, Self::FriendlyFire, Self::ShareMap];
     pub fn available(self, form: &Settings) -> bool {
-        self == Self::FriendlyFire || form.mode == 0
+        matches!(self, Self::FriendlyFire | Self::ShareMap) || form.mode == 0
     }
     pub fn value(self, form: &Settings) -> bool {
         match self {
             Self::Respawn => form.respawn,
             Self::Mechanics => form.mechanics,
             Self::FriendlyFire => form.friendly_fire,
+            Self::ShareMap => form.share_map,
         }
     }
     pub fn toggle(self, form: &mut Settings) -> bool {
@@ -49,6 +51,7 @@ impl PlayerOption {
             Self::Respawn => &mut form.respawn,
             Self::Mechanics => &mut form.mechanics,
             Self::FriendlyFire => &mut form.friendly_fire,
+            Self::ShareMap => &mut form.share_map,
         };
         *value = !*value;
         true
@@ -158,6 +161,8 @@ pub struct Settings {
     pub supernatural: bool,
     #[serde(rename = "IsFriendlyFireEnabled")]
     pub friendly_fire: bool,
+    #[serde(rename = "ShareMap", default)]
+    pub share_map: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::extensions::Capabilities,
     #[serde(rename = "JoinAccess", default, skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
@@ -214,6 +219,7 @@ impl Default for Settings {
             mechanics: true,
             supernatural: true,
             friendly_fire: true,
+            share_map: false,
             extensions: crate::extensions::defaults(),
             join_access: crate::server_management::JoinAccess::Allowed,
             max_players: crate::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
@@ -245,6 +251,7 @@ impl Settings {
             mechanics: rules.survival_mechanics,
             supernatural: rules.supernatural,
             friendly_fire: rules.friendly_fire,
+            share_map: rules.share_map,
             seasons: rules.changing_seasons,
             year_days: rules.year_days,
             year: rules.year,
@@ -281,6 +288,7 @@ impl Settings {
             survival_mechanics: self.mechanics,
             supernatural: self.supernatural,
             friendly_fire: self.friendly_fire,
+            share_map: self.share_map,
             changing_seasons: self.seasons,
             year_days: self.year_days,
             year: self.year,
@@ -447,6 +455,7 @@ impl Settings {
             && self.mechanics == other.mechanics
             && self.supernatural == other.supernatural
             && self.friendly_fire == other.friendly_fire
+            && self.share_map == other.share_map
             && self.extensions == other.extensions
             && self.join_access == other.join_access
             && self.max_players == other.max_players

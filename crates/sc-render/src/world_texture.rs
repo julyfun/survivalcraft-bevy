@@ -16,6 +16,11 @@ pub struct WorldAtlas {
     pub source_pixels: Vec<u8>,
     pub(crate) averages: std::sync::Arc<[Vec3]>,
 }
+impl WorldAtlas {
+    pub fn averages(&self) -> &[Vec3] {
+        &self.averages
+    }
+}
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Assets<Image>>) {
     let source = assets.load("imported/Textures/Blocks.png");
     // Let material preparation wait for the filtered texture. Publishing a

@@ -15,6 +15,7 @@ members = [
     "plugins/dawnlight",
     "plugins/complex",
     "plugins/wind",
+    "plugins/worldmap",
 ]
 resolver = "3"
 
@@ -90,9 +91,10 @@ path = "src/server_main.rs"
 required-features = ["server"]
 
 [features]
-default = ["client", "dawnlight", "complex"]
+default = ["client", "dawnlight", "complex", "worldmap"]
 dawnlight = ["client", "dep:sc-dawnlight"]
 complex = ["client", "dep:sc-complex"]
+worldmap = ["client", "dep:sc-worldmap"]
 wind = ["dep:sc-wind"]
 client = [
     "sc-wind?/client",
@@ -169,6 +171,7 @@ sc-ui-menu = { path = "crates/sc-ui-menu", optional = true }
 sc-validation = { path = "crates/sc-validation", optional = true }
 sc-dawnlight = { path = "plugins/dawnlight", optional = true }
 sc-complex = { path = "plugins/complex", optional = true }
+sc-worldmap = { path = "plugins/worldmap", optional = true }
 sc-wind = { path = "plugins/wind", optional = true }
 
 bevy = { workspace = true }

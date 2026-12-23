@@ -18,6 +18,8 @@ pub(super) fn value_key(option: PlayerOption, form: &Settings) -> &'static str {
         (PlayerOption::FriendlyFire, false) => "ui-option-disallowed",
         (PlayerOption::Mechanics, true) => "ui-option-enabled",
         (PlayerOption::Mechanics, false) => "ui-option-disabled",
+        (PlayerOption::ShareMap, false) => "ui-option-disabled",
+        (PlayerOption::ShareMap, true) => "ui-option-enabled",
         (_, true) => "ui-option-allowed",
     }
 }
@@ -26,6 +28,7 @@ fn label_key(option: PlayerOption) -> &'static str {
         PlayerOption::Respawn => "ui-option-respawn",
         PlayerOption::Mechanics => "ui-option-mechanics",
         PlayerOption::FriendlyFire => "ui-option-friendly-fire",
+        PlayerOption::ShareMap => "ui-option-share-map",
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +165,7 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
         PlayerOption::Respawn => "ui-option-respawn-description",
         PlayerOption::Mechanics => "ui-option-mechanics-description",
         PlayerOption::FriendlyFire => "ui-option-friendly-fire-description",
+        PlayerOption::ShareMap => "ui-option-share-map-description",
     }
 }
 
@@ -477,6 +481,7 @@ pub(super) fn draw(
             Action::Supernatural,
         );
         player_option(p, PlayerOption::FriendlyFire);
+        player_option(p, PlayerOption::ShareMap);
         for option in sc_world::extensions::options() {
             let on = option.enabled(&form.extensions);
             if option.enabled(&browser.capabilities)

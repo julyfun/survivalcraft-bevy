@@ -24,6 +24,12 @@ pub struct MoreActionSpec {
     pub icon: fn() -> Image,
 }
 
+pub struct LocalActionSpec {
+    pub action: &'static ActionSpec,
+    pub icon: &'static str,
+    pub activate: fn(&mut Session, &mut Client),
+}
+
 #[derive(Component, Clone, Copy)]
 pub enum MoreAction {
     Precipitation,
@@ -32,6 +38,7 @@ pub enum MoreAction {
     Time,
     Chat,
     Extension(&'static MoreActionSpec),
+    Local(&'static LocalActionSpec),
 }
 
 #[derive(Resource, Default)]
@@ -41,6 +48,14 @@ pub struct MoreMenu {
 }
 
 impl MoreMenu {
+    pub fn register_local(app: &mut App, spec: &'static LocalActionSpec) {
+        assert_eq!(spec.action.context, Context::Gameplay);
+        let world = app.world_mut();
+        if !world.resource::<Options>().keybindings.actions().any(|a| a.id == spec.action.id) {
+            world.resource_mut::<Options>().keybindings.register(spec.action);
+        }
+        world.get_resource_or_init::<Self>().extensions.push(MoreAction::Local(spec));
+    }
     pub fn register(app: &mut App, spec: &'static MoreActionSpec) {
         assert_eq!(spec.action.context, Context::Creative);
         let world = app.world_mut();
@@ -78,6 +93,7 @@ impl MoreAction {
             Self::Time => keybindings::TIME,
             Self::Chat => keybindings::CHAT,
             Self::Extension(spec) => spec.action,
+            Self::Local(spec) => spec.action,
         }
     }
 
@@ -87,13 +103,13 @@ impl MoreAction {
             Self::Fog => Intent::ToggleFog,
             Self::Lightning => Intent::SummonLightning,
             Self::Time => Intent::CycleTime,
-            Self::Chat => return None,
+            Self::Chat | Self::Local(_) => return None,
             Self::Extension(spec) => Intent::ExtensionCommand(spec.option.id.into()),
         })
     }
 
     fn visible(self, game: &Session) -> bool {
-        if matches!(self, Self::Chat) {
+        if matches!(self, Self::Chat | Self::Local(_)) {
             return more_visible(game);
         }
         creative_visible(game)
@@ -103,6 +119,7 @@ impl MoreAction {
                 Self::Time => game.environment.mode == 0,
                 Self::Chat => unreachable!(),
                 Self::Extension(spec) => spec.option.enabled(&game.rules.extensions),
+                Self::Local(_) => unreachable!(),
             }
     }
 
@@ -116,7 +133,7 @@ impl MoreAction {
             (Self::Lightning, true) => Rect::new(1., 389., 69., 453.),
             (Self::Time, false) => Rect::new(71., 389., 139., 453.),
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
-            (Self::Chat, _) | (Self::Extension(_), _) => return None,
+            (Self::Chat, _) | (Self::Extension(_), _) | (Self::Local(_), _) => return None,
         })
     }
 }
@@ -187,6 +204,7 @@ pub fn setup(
                             normal
                         }
                         MoreAction::Extension(spec) => images.add((spec.icon)()),
+                        MoreAction::Local(spec) => assets.load(spec.icon),
                         _ => atlas.clone(),
                     };
                     icon.insert(ImageNode {
@@ -213,7 +231,7 @@ pub fn setup(
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct MoreInput<'w> {
-    game: Res<'w, Session>,
+    game: ResMut<'w, Session>,
     client: ResMut<'w, Client>,
     editor: Option<Res<'w, crate::edit_ui::State>>,
     stats: Option<Res<'w, crate::vital_stats_ui::DialogState>>,
@@ -226,7 +244,9 @@ impl MoreInput<'_> {
         if self.game.page == Page::Pause || !action.visible(&self.game) || self.blocked() {
             return;
         }
-        if let Some(intent) = action.intent() {
+        if let MoreAction::Local(spec) = action {
+            (spec.activate)(&mut self.game, &mut self.client);
+        } else if let Some(intent) = action.intent() {
             self.client.queue(intent);
         } else if let Some(chat) = self.chat.as_deref_mut() {
             chat.request_open();
@@ -269,7 +289,7 @@ pub fn keyboard(
         return;
     }
     for action in actions(Some(&more)) {
-        if matches!(action, MoreAction::Chat) {
+        if matches!(action, MoreAction::Chat | MoreAction::Local(_)) {
             continue;
         }
         if options.keybindings.just_pressed(action.binding(), &keys) {

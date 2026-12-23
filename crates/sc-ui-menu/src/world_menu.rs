@@ -4377,7 +4377,7 @@ mod loading_tests {
                 + 2 * u8::from(form.mechanics)
                 + 4 * u8::from(form.friendly_fire);
             assert_eq!(actual, row["flags"].as_u64().unwrap() as u8, "{row}");
-            for (i, option) in PlayerOption::ALL.into_iter().enumerate() {
+            for (i, option) in [PlayerOption::Respawn, PlayerOption::Mechanics, PlayerOption::FriendlyFire].into_iter().enumerate() {
                 assert_eq!(
                     locale.text(options::value_key(option, &form)),
                     row["labels"][i].as_str().unwrap(),
