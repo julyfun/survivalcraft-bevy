@@ -5241,7 +5241,6 @@ dependencies = [
  "image",
  "sc-client",
  "sc-core",
- "sc-i18n",
  "sc-render",
  "sc-ui-hud",
  "sc-world",

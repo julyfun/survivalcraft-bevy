@@ -11,7 +11,6 @@ dev = ["bevy/dynamic_linking"]
 bevy.workspace = true
 sc-client = { path = "../../crates/sc-client" }
 sc-core = { path = "../../crates/sc-core" }
-sc-i18n = { path = "../../crates/sc-i18n" }
 sc-render = { path = "../../crates/sc-render" }
 sc-ui-hud = { path = "../../crates/sc-ui-hud" }
 sc-world = { path = "../../crates/sc-world" }

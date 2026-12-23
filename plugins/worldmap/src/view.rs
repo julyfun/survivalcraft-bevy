@@ -1,4 +1,4 @@
-use bevy::{asset::RenderAssetUsages, image::ImageSampler, input::{mouse::MouseWheel, touch::Touches}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, ui_widgets::{Activate, Button}};
+use bevy::{asset::RenderAssetUsages, image::ImageSampler, input::{mouse::MouseWheel, touch::Touches}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
 use sc_client::{client::Client, Page, Session};
 use sc_render::world_texture::WorldAtlas;
 use sc_world::{horizon, terrain::{self, Terrain}};
@@ -37,18 +37,15 @@ pub fn install(app: &mut App) {
     app.add_systems(Startup, setup).add_systems(Update, (update, update_ui, remote_avatars, input, draw).chain());
 }
 
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, locale: Res<sc_i18n::i18n::I18n>) {
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
     commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, world: None, open: false, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
-    commands.spawn((Panel, Node { position_type: PositionType::Absolute, width: Val::Percent(96.), height: Val::Percent(92.), left: Val::Percent(2.), top: Val::Percent(4.), flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.)), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::all(Val::Px(6.)), display: Display::None, ..default() }, BorderColor::all(Color::srgb_u8(72, 69, 54)), BackgroundColor(Color::srgb_u8(110, 106, 83)), ZIndex(100))).with_children(|p| {
-        p.spawn((Node { width: Val::Percent(100.), height: Val::Px(36.), justify_content: JustifyContent::SpaceBetween, ..default() },)).with_children(|p| {
-            p.spawn((Text::new(locale.text("ui-key-map")), TextFont { font_size: bevy::text::FontSize::Px(24.), ..default() }));
-            p.spawn((Button, Node { width: Val::Px(32.), height: Val::Px(32.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() }, BorderColor::all(Color::srgb_u8(72, 69, 54)), BackgroundColor(Color::srgb_u8(143, 137, 106)), Text::new("×"))).observe(|_: On<Activate>, mut game: ResMut<Session>| game.resume());
-        });
-        p.spawn((MapFrame, Node { width: Val::Percent(100.), flex_grow: 1., border: UiRect::all(Val::Px(4.)), overflow: Overflow::clip(), ..default() }, BorderColor { top: Color::srgb_u8(65, 62, 50), left: Color::srgb_u8(65, 62, 50), right: Color::srgb_u8(157, 150, 119), bottom: Color::srgb_u8(157, 150, 119) }, BackgroundColor(Color::BLACK))).with_children(|p| {
-            p.spawn((MapImage, ImageNode::new(handle), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }));
+    let Some(layout) = sc_ui_hud::crafting_ui::layout(2) else { return; };
+    commands.spawn((Panel, sc_ui_hud::ui::panel_motion::Motion::default(), Visibility::Hidden, sc_ui_hud::ui::INVENTORY_PANEL, Pickable::IGNORE, Node { min_width: Val::Px(0.), min_height: Val::Px(0.), ..sc_ui_hud::ui::inventory_panel_root() })).with_children(|p| {
+        p.spawn((MapFrame, Node { width: Val::Px(layout.panel[0]), height: Val::Px(layout.panel[1]), min_width: Val::Px(0.), min_height: Val::Px(0.), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::BLACK))).with_children(|p| {
+            p.spawn((MapImage, ImageNode { image: handle, image_mode: NodeImageMode::Stretch, ..default() }, Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), ..default() }));
             p.spawn((Avatar, ImageNode::default(), Node { position_type: PositionType::Absolute, width: Val::Px(24.), height: Val::Px(24.), ..default() }));
         });
     });
@@ -105,10 +102,10 @@ fn update(game: Res<Session>, client: Res<Client>, mut view: ResMut<MapView>, ca
 }
 
 type AvatarNodes<'w, 's> = Query<'w, 's, (&'static mut Node, &'static mut ImageNode), (With<Avatar>, Without<Panel>)>;
-fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, mut view: ResMut<MapView>, mut panels: Query<&mut Node, (With<Panel>, Without<Avatar>)>, mut avatars: AvatarNodes, image: Query<&ComputedNode, With<MapImage>>) {
+fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, mut view: ResMut<MapView>, mut panels: Query<&mut sc_ui_hud::ui::panel_motion::Motion, With<Panel>>, mut avatars: AvatarNodes, image: Query<&ComputedNode, With<MapImage>>) {
     let open = view.open;
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
-    for mut node in &mut panels { node.display = if open { Display::Flex } else { Display::None }; }
+    for mut motion in &mut panels { motion.open = open; }
     if let Ok(size) = image.single() {
         let size = size.size() * size.inverse_scale_factor();
         for (mut node, mut image) in &mut avatars {
@@ -121,20 +118,32 @@ fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, 
     }
 }
 
-fn input(mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, buttons: Res<ButtonInput<MouseButton>>, windows: Query<&Window>, touches: Res<Touches>, image: Query<&ComputedNode, With<MapImage>>) {
+fn input(mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, buttons: Res<ButtonInput<MouseButton>>, windows: Query<&Window>, touches: Res<Touches>, image: Query<(&ComputedNode, &UiGlobalTransform), With<MapImage>>) {
     if !view.open { wheel.clear(); view.drag = None; view.pinch = None; return; }
-    for event in wheel.read() { view.zoom = (view.zoom * (event.y * 0.15).exp()).clamp(0.0625, 16.); view.dirty = true; }
+    let (Ok(window), Ok((node, transform))) = (windows.single(), image.single()) else { return; };
+    let Some(inverse) = transform.try_inverse() else { return; };
+    let size = node.size();
+    let local = |point: Vec2| inverse.transform_point2(point * window.scale_factor());
+    let inside = |point: Vec2| local(point).abs().cmple(size / 2.).all();
+    let cursor = window.cursor_position();
+    for event in wheel.read() {
+        if cursor.is_some_and(inside) { view.zoom = (view.zoom * (event.y * 0.15).exp()).clamp(0.0625, 16.); view.dirty = true; }
+    }
     let fingers: Vec<_> = touches.iter().map(bevy::input::touch::Touch::position).collect();
     if fingers.len() >= 2 {
-        let distance = fingers[0].distance(fingers[1]);
-        if let Some(previous) = view.pinch && previous > 0. { view.zoom = (view.zoom * distance / previous).clamp(0.0625, 16.); view.dirty = true; }
-        view.pinch = Some(distance); view.drag = None;
+        if view.pinch.is_some() || (touches.iter_just_pressed().next().is_some() && (view.drag.is_some() || touches.iter_just_pressed().count() >= 2) && fingers.iter().take(2).all(|&p| inside(p))) {
+            let distance = local(fingers[0]).distance(local(fingers[1]));
+            if let Some(previous) = view.pinch && previous > 0. { view.zoom = (view.zoom * distance / previous).clamp(0.0625, 16.); view.dirty = true; }
+            view.pinch = Some(distance);
+        }
+        view.drag = None;
     } else {
         view.pinch = None;
-        let point = if fingers.len() == 1 { Some(fingers[0]) } else if buttons.pressed(MouseButton::Left) { windows.single().ok().and_then(Window::cursor_position) } else { None };
-        if let (Some(point), Some(previous), Ok(node)) = (point, view.drag, image.single()) {
-            let size = node.size() * node.inverse_scale_factor();
-            if size.x > 0. && size.y > 0. { let zoom = view.zoom; view.center -= (point - previous) * Vec2::new(W as f32, H as f32) / size / zoom; view.dirty = true; }
+        let point = if fingers.len() == 1 { Some(fingers[0]) } else if buttons.pressed(MouseButton::Left) { cursor } else { None };
+        let starting = if fingers.len() == 1 { touches.iter_just_pressed().next().is_some() } else { buttons.just_pressed(MouseButton::Left) };
+        let point = point.filter(|&p| view.drag.is_some() || (starting && inside(p))).map(local);
+        if let (Some(point), Some(previous)) = (point, view.drag) && size.x > 0. && size.y > 0. {
+            let zoom = view.zoom; view.center -= (point - previous) * Vec2::new(W as f32, H as f32) / size / zoom; view.dirty = true;
         }
         view.drag = point;
     }
