@@ -389,7 +389,7 @@ impl<'a> Surface<'a> {
         }
         for ((p, column), neighbor, dir) in [(a, b.1, dir), (b, a.1, dir + 2)] {
             for (low, mut high, s) in column.layers() {
-                for (bottom, top, _) in neighbor.layers() {
+                for (bottom, top, ns) in neighbor.layers() {
                     if top <= low {
                         break;
                     }
@@ -400,7 +400,11 @@ impl<'a> Surface<'a> {
                         faces.push(self.face(p, s, dir, top, high));
                     }
                     // The mask can remove either column after meshing.
-                    if boundary {
+                    if boundary
+                        && !(top == column_top(s)
+                            && sc_world::fluids::is_water((s.block_value & 1023) as u16)
+                            && sc_world::fluids::is_water((ns.block_value & 1023) as u16))
+                    {
                         let mut face = self.face(p, s, dir, bottom.max(low), top.min(high));
                         face.boundary = true;
                         faces.push(face);
@@ -1875,7 +1879,7 @@ mod tests {
                     directions |= 1 << dir;
                 }
             }
-            assert_eq!(directions, 15);
+            assert_eq!(directions, if id == 18 { 0 } else { 15 });
         }
     }
 
