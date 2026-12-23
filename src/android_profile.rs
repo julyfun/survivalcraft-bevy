@@ -142,7 +142,7 @@ fn log_gpu(time: Res<Time<Real>>, mut next: Local<f64>, diagnostics: Res<Diagnos
         .filter_map(|diagnostic| {
             let measurement = diagnostic.measurement()?;
             let path = diagnostic.path().to_string();
-            (measurement.time.elapsed().as_secs_f32() < 0.75 && path.ends_with("/elapsed_gpu"))
+            (measurement.time.elapsed().as_secs_f32() < performance_ui::GPU_SAMPLE_MAX_AGE_SECS && path.ends_with("/elapsed_gpu"))
                 .then_some((path, measurement.value))
         })
         .collect();

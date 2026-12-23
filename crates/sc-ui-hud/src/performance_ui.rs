@@ -18,6 +18,7 @@ mod memory;
 pub mod web;
 
 const CORNER_PADDING: &str = "     ";
+pub const GPU_SAMPLE_MAX_AGE_SECS: f32 = 2.5;
 
 #[derive(Resource, Default)]
 pub struct Timing {
@@ -54,7 +55,7 @@ pub fn sample_gpu_for_overlay(
 ) {
     settings.set_if_neq(bevy::render::diagnostic::RenderDiagnosticsSettings {
         enabled: options.performance,
-        min_interval: std::time::Duration::from_millis(100),
+        min_interval: std::time::Duration::from_secs(1),
     });
 }
 
@@ -191,11 +192,11 @@ pub fn gpu_time(diagnostics: &DiagnosticsStore) -> Option<f64> {
     gpu_total(
         &diagnostics
             .iter()
-            .filter(|d| {
-                d.measurement()
-                    .is_some_and(|m| m.time.elapsed().as_secs_f32() < 0.75)
+            .filter_map(|d| {
+                let m = d.measurement()?;
+                (m.time.elapsed().as_secs_f32() < GPU_SAMPLE_MAX_AGE_SECS)
+                    .then(|| (d.path().to_string(), m.value))
             })
-            .filter_map(|d| d.smoothed().map(|v| (d.path().to_string(), v)))
             .collect::<Vec<_>>(),
     )
 }
