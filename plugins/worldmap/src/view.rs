@@ -17,7 +17,7 @@ struct MapView {
     overlay_dirty: bool,
     seed_bg: Vec<u8>,
     seed_view: Option<(Vec2, f32, bool, bool)>,
-    visits_stamp: u64,
+    visits_revision: u64,
     world: Option<[u8; 16]>,
     drag: Option<Vec2>,
     pinch: Option<f32>,
@@ -44,7 +44,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, seed_bg: Vec::new(), seed_view: None, visits_stamp: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, seed_bg: Vec::new(), seed_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -161,17 +161,6 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
     }
 }
 
-fn visits_stamp(visits: [&sc_client::visits::Tiles; 2]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    visits.into_iter().enumerate().fold(0, |stamp, (source, tiles)| {
-        tiles.iter().fold(stamp, |stamp, (key, tile)| {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (source, key, tile.revision).hash(&mut hash);
-            stamp ^ hash.finish()
-        })
-    })
-}
-
 #[expect(clippy::too_many_arguments, reason = "worldmap draw reads world state, atlas, image asset, and profile flag")]
 fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>, mut profile: Local<Option<bool>>) {
     let Some(atlas) = atlas else { return; };
@@ -182,8 +171,8 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
         view.seed_bg.clear(); view.seed_view = None;
         view.geography = Some((terrain.seed, continent, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
-    let stamp = visits_stamp([&client.visits.current, &client.visits.visible]);
-    let overlay_dirty = view.overlay_dirty || cache.is_changed() || stamp != view.visits_stamp;
+    let visits_revision = client.visits.revision;
+    let overlay_dirty = view.overlay_dirty || cache.is_changed() || visits_revision != view.visits_revision;
     let shift = view.seed_view
         .filter(|&(_, zoom, seed, flat)| !view.seed_bg.is_empty() && zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
         .map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
@@ -204,7 +193,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     } else { 0 };
     data.copy_from_slice(&view.seed_bg);
     let tiles_drawn = render_overlay(&input, data);
-    view.visits_stamp = stamp;
+    view.visits_revision = visits_revision;
     view.overlay_dirty = false;
     if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., seed_calls, tiles_drawn); }
 }

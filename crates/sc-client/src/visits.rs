@@ -90,6 +90,8 @@ use worker::{Job, Worker};
 #[derive(Default)]
 pub struct Visits {
     pub(crate) changed: bool,
+    /// Incremented whenever `current` or `visible` is modified through `Visits`.
+    pub revision: u64,
     pub current: Tiles,
     pub(crate) warm: Tiles,
     remote: bool,
@@ -110,8 +112,16 @@ pub struct Visits {
 }
 
 impl Visits {
+    fn mark_changed(&mut self, changed: bool) {
+        if changed {
+            self.changed = true;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn observe(&mut self, k: IVec2, chunk: &Chunk) {
-        self.changed |= self.current.remove(&TileKey::at(k * 16, 1)).is_some();
+        let removed = self.current.remove(&TileKey::at(k * 16, 1)).is_some();
+        self.mark_changed(removed);
         if !chunk.complete() {
             self.resident.remove(&k);
             return;
@@ -160,7 +170,7 @@ impl Visits {
         self.resident.retain(|k, _| keep(k));
         let before = self.current.len();
         self.current.retain(|k, _| keep(&k.tile_xz));
-        self.changed |= self.current.len() != before;
+        self.mark_changed(self.current.len() != before);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -181,7 +191,7 @@ impl Visits {
         }
         self.catch_up = true;
         self.generation += 1;
-        self.changed = true;
+        self.mark_changed(true);
         self.current.clear();
         self.warm.clear();
         self.visible.clear();
@@ -200,7 +210,7 @@ impl Visits {
         if out.generation != self.generation {
             return;
         }
-        self.changed = true;
+        self.mark_changed(true);
         self.visible = out.visible;
         for (seq, tile) in out.leaves {
             if self.resident.get(&tile.key.tile_xz) == Some(&seq) {
