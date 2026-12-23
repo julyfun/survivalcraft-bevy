@@ -232,7 +232,7 @@ wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]
 opt-level = 1
-debug = "line-tables-only"
+debug = 0
 incremental = true
 
 [profile.dev.package."*"]
