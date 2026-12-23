@@ -13,6 +13,7 @@ struct MapView {
     zoom: f32,
     image: Handle<Image>,
     dirty: bool,
+    last_drawn: Option<(Vec2, f32, bool, bool)>,
     world: Option<[u8; 16]>,
     drag: Option<Vec2>,
     pinch: Option<f32>,
@@ -40,7 +41,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, last_drawn: None, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
     let Some(layout) = sc_ui_hud::crafting_ui::layout(2) else { return; };
     commands.spawn((Panel, sc_ui_hud::ui::panel_motion::Motion::default(), Visibility::Hidden, sc_ui_hud::ui::INVENTORY_PANEL, Pickable::IGNORE, Node { min_width: Val::Px(0.), min_height: Val::Px(0.), ..sc_ui_hud::ui::inventory_panel_root() })).with_children(|p| {
         p.spawn((MapFrame, Node { width: Val::Px(layout.panel[0]), height: Val::Px(layout.panel[1]), min_width: Val::Px(0.), min_height: Val::Px(0.), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::BLACK))).with_children(|p| {
@@ -95,7 +96,7 @@ fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapVi
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
     if open && (!panels.single().is_ok_and(|panel| panel.open) || view.world != Some(client.world_id)) {
-        view.center = pos; view.world = Some(client.world_id); view.dirty = true;
+        view.center = pos; view.world = Some(client.world_id); view.dirty = true; view.last_drawn = None;
     }
     if open && cache.is_changed() { view.dirty = true; }
 }
@@ -153,19 +154,25 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
 
 fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>) {
     let Some(atlas) = atlas else { return; };
-    if !game.map_open || (!view.dirty && !atlas.is_changed()) { return; }
-    let Some(mut image) = images.get_mut(&view.image) else { return; };
-    let Some(data) = image.data.as_mut() else { return; };
+    if !game.map_open || (!view.dirty && !atlas.is_changed() && !cache.is_changed() && view.last_drawn.is_some_and(|(_, _, seed, flat)| seed == client.seed_terrain_available && flat == terrain.flat)) { return; }
     let continent = terrain.continent();
     if view.geography.as_ref().is_none_or(|(seed, settings, _)| *seed != terrain.seed || *settings != continent) {
         view.seed_cache.clear();
+        view.last_drawn = None;
         view.geography = Some((terrain.seed, continent, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
+    let shift = view.last_drawn.filter(|(_, zoom, seed, flat)| *zoom == view.zoom && *seed == client.seed_terrain_available && *flat == terrain.flat && !cache.is_changed() && !atlas.is_changed()).map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
+    if shift == Some(IVec2::ZERO) { view.dirty = false; return; }
+    let shift = shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H);
+    let center = match (shift, view.last_drawn) { (Some(s), Some((center, _, _, _))) => center + s.as_vec2() / view.zoom, _ => view.center };
+    let Some(mut image) = images.get_mut(&view.image) else { return; };
+    let Some(data) = image.data.as_mut() else { return; };
     let view = &mut *view;
     let Some((_, _, geo)) = view.geography.as_ref() else { return; };
     let profile = std::env::var_os("SC_WORLDMAP_PROFILE").map(|_| bevy::platform::time::Instant::now());
-    let stats = render_map(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &atlas.source_pixels, averages: atlas.averages(), center: view.center, zoom: view.zoom }, data, &mut view.seed_cache);
-    if let Some(start) = profile { eprintln!("worldmap draw: zoom={:.3} ms={:.2} confirmed={} seed_calls={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls); }
+    let stats = render_region(RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom }, data, &mut view.seed_cache, shift);
+    view.last_drawn = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+    if let Some(start) = profile { eprintln!("worldmap draw: zoom={:.3} ms={:.2} confirmed={} seed_calls={} pixels={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.confirmed_pixels, stats.seed_calls, stats.pixels); }
     view.dirty = false;
 }
 
@@ -183,7 +190,7 @@ pub struct RenderInput<'a> {
 }
 
 #[derive(Default)]
-pub struct RenderStats { pub confirmed_pixels: usize, pub seed_calls: usize }
+pub struct RenderStats { pub confirmed_pixels: usize, pub seed_calls: usize, pub pixels: usize }
 
 #[derive(Default)]
 pub struct SeedCache {
@@ -194,6 +201,24 @@ impl SeedCache {
 }
 
 pub fn render_map(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache) -> RenderStats {
+    render_region(input, data, seed_cache, None)
+}
+
+fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache, shift: Option<IVec2>) -> RenderStats {
+    let (left, top, right, bottom) = if let Some(shift) = shift {
+        let left = (-shift.x).max(0) as u32;
+        let top = (-shift.y).max(0) as u32;
+        let right = (W as i32 - shift.x.max(0)) as u32;
+        let bottom = (H as i32 - shift.y.max(0)) as u32;
+        for row in 0..bottom - top {
+            let y = if shift.y >= 0 { top + row } else { bottom - 1 - row };
+            let src = (((y as i32 + shift.y) as u32 * W + (left as i32 + shift.x) as u32) * 4) as usize;
+            let dst = ((y * W + left) * 4) as usize;
+            data.copy_within(src..src + ((right - left) * 4) as usize, dst);
+        }
+        (left, top, right, bottom)
+    } else { (0, 0, 0, 0) };
+    let mut pixels = 0;
     let geo = input.geo;
     if seed_cache.samples.len() >= 262_144 { seed_cache.clear(); }
     let pixel_block = if input.zoom >= 1. { 1. } else if input.zoom >= 0.5 { 2. } else if input.zoom >= 0.25 { 4. } else { 8. };
@@ -202,7 +227,10 @@ pub fn render_map(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut Seed
     let mut confirmed = 0usize;
     let mut seed_calls = 0usize;
     let mut columns = std::collections::HashMap::new();
-    for y in 0..H { for x in 0..W {
+    for y in 0..H {
+        let (a, b) = if y >= top && y < bottom { (left, right) } else { (W, W) };
+        for x in (0..a).chain(b..W) {
+        pixels += 1;
         let p = input.center + (Vec2::new(x as f32, y as f32) - Vec2::new(W as f32, H as f32) / 2.) / input.zoom;
         let cell = p.floor().as_ivec2();
         let mut sample_cell = || {
@@ -242,5 +270,5 @@ pub fn render_map(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut Seed
         }
         let offset = ((y * W + x) * 4) as usize; data[offset..offset + 3].copy_from_slice(&rgb); data[offset + 3] = 255;
     }}
-    RenderStats { confirmed_pixels: confirmed, seed_calls }
+    RenderStats { confirmed_pixels: confirmed, seed_calls, pixels }
 }
