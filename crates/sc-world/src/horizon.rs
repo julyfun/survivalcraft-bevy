@@ -551,7 +551,7 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
     }
     let climate @ (temp, humidity) = geo.climate(x, z);
     let (block_value, cover) = if height < sea {
-        (18 | (16 << 14), Cover::None)
+        (18u32 | (16 << 14), Cover::None)
     } else {
         let high = height as i32;
         let sandy = generation::sandy(climate, ridge, || shore);
@@ -567,11 +567,11 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
         } else {
             Cover::None
         };
-        (ground, cover)
+        (u32::from(ground), cover)
     };
     Sample {
         height: height.max(sea) as u16,
-        block_value: u32::from(block_value),
+        block_value,
         climate: pack_climate(climate),
         cover,
     }
