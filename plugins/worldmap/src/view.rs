@@ -42,11 +42,15 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
     commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), dirty: true, last_drawn: None, world: None, drag: None, pinch: None, avatar_skin: String::new(), seed_cache: SeedCache::default(), geography: None });
-    let Some(layout) = sc_ui_hud::crafting_ui::layout(2) else { return; };
-    commands.spawn((Panel, sc_ui_hud::ui::panel_motion::Motion::default(), Visibility::Hidden, sc_ui_hud::ui::INVENTORY_PANEL, Pickable::IGNORE, Node { min_width: Val::Px(0.), min_height: Val::Px(0.), ..sc_ui_hud::ui::inventory_panel_root() })).with_children(|p| {
-        p.spawn((MapFrame, Node { width: Val::Px(layout.panel[0]), height: Val::Px(layout.panel[1]), min_width: Val::Px(0.), min_height: Val::Px(0.), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::BLACK))).with_children(|p| {
+    let mut root = sc_ui_hud::ui::inventory_panel_root();
+    root.padding.left = Val::Px(64.);
+    root.padding.right = Val::Px(64.);
+    commands.spawn((Panel, sc_ui_hud::ui::panel_motion::Motion::default(), Visibility::Hidden, sc_ui_hud::ui::INVENTORY_PANEL, Pickable::IGNORE, Node { min_width: Val::Px(0.), min_height: Val::Px(0.), ..root })).with_children(|p| {
+        p.spawn((Node { width: Val::Px(806.), max_width: Val::Percent(100.), max_height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), aspect_ratio: Some(806. / 518.), padding: UiRect::all(Val::Px(12.)), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() }, BorderColor::all(Color::srgb_u8(72, 69, 54)), BackgroundColor(Color::srgb_u8(110, 106, 83)))).with_children(|p| {
+        p.spawn((MapFrame, Node { width: Val::Percent(100.), height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), border: UiRect::all(Val::Px(4.)), overflow: Overflow::clip(), ..default() }, BorderColor { top: Color::srgb_u8(65, 62, 50), left: Color::srgb_u8(65, 62, 50), right: Color::srgb_u8(157, 150, 119), bottom: Color::srgb_u8(157, 150, 119) }, BackgroundColor(Color::BLACK))).with_children(|p| {
             p.spawn((MapImage, ImageNode { image: handle, image_mode: NodeImageMode::Stretch, ..default() }, Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), ..default() }));
             p.spawn((Avatar, ImageNode::default(), Node { position_type: PositionType::Absolute, width: Val::Px(24.), height: Val::Px(24.), ..default() }));
+        });
         });
     });
 }
@@ -221,8 +225,7 @@ fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedC
     let mut pixels = 0;
     let geo = input.geo;
     if seed_cache.samples.len() >= 262_144 { seed_cache.clear(); }
-    let pixel_block = if input.zoom >= 1. { 1. } else if input.zoom >= 0.5 { 2. } else if input.zoom >= 0.25 { 4. } else { 8. };
-    let grid = (pixel_block / input.zoom).ceil().max(1.) as i32;
+    let grid = (1. / input.zoom).ceil().max(1.) as i32;
     let width = (input.pixels.len() / 4).isqrt();
     let mut confirmed = 0usize;
     let mut seed_calls = 0usize;
@@ -251,11 +254,11 @@ fn render_region(input: RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedC
             let (t, h) = terrain::unpack_climate(sample.climate);
             let tint = terrain::tint_srgb(id, t, h, sample.height as i32, true);
             let light = known.and_then(|s| s.light).map_or(1., |n| (n as f32 / 15.).clamp(0.15, 1.));
-            let brightness = if known.is_some() { 1. } else { 0.84 } * light;
+            let brightness = if known.is_some() { 1. } else { 0.62 } * light;
             let average = input.averages.get(slot).map_or([0; 3], |color| [(color.x * 255.) as u8, (color.y * 255.) as u8, (color.z * 255.) as u8]);
             Some((slot, tint, brightness, average, known.is_some()))
         };
-        let column = if input.zoom >= 1. { *columns.entry(cell).or_insert_with(&mut sample_cell) } else { sample_cell() };
+        let column = if input.zoom > 1. { *columns.entry(cell).or_insert_with(&mut sample_cell) } else { sample_cell() };
         let mut rgb = [35u8, 35, 31];
         if let Some((slot, tint, brightness, mut base, known)) = column {
             confirmed += usize::from(known);

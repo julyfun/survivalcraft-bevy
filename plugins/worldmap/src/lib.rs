@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use sc_client::{Session, client::Client};
-use sc_world::{horizon::{Sample, Samples}, terrain::Terrain};
+use sc_world::{horizon::{Cover, Sample, Samples}, terrain::{Chunk, Terrain}};
 use std::collections::{HashMap, HashSet};
 pub mod view;
 
@@ -31,6 +31,35 @@ pub struct SurfaceCache {
 pub struct Surface {
     pub sample: Sample,
     pub light: Option<u8>,
+}
+
+fn partial_top(chunk: &Chunk, i: usize) -> Option<Sample> {
+    let (x, z) = ((i % 16) as i32, (i / 16) as i32);
+    for sy in (0..sc_core::WORLD_HEIGHT / 16).rev() {
+        if !chunk.known(sy * 16) { return None; }
+        for (dy, id) in chunk.section_column(sy, x, z).into_iter().enumerate().rev() {
+            if matches!(id, 0 | 61 | 197) || sc_world::raycast::cross(id) { continue; }
+            let y = sy * 16 + dy as i32;
+            return Some(Sample {
+                height: y as u16,
+                block_value: chunk.value(x, y, z),
+                climate: (chunk.climate[i].0 << 4) | chunk.climate[i].1,
+                cover: if y + 1 < sc_core::WORLD_HEIGHT && chunk.id(x, y + 1, z) == 61 { Cover::Snow } else { Cover::None },
+            });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn partial_surface_requires_known_space_above() {
+    let mut chunk = Chunk::empty();
+    chunk.set(0, 80, 0, 3);
+    chunk.hidden.push(2);
+    assert_eq!(partial_top(&chunk, 0).map(|sample| sample.height), Some(80));
+    chunk.hidden.push(10);
+    assert!(partial_top(&chunk, 0).is_none());
 }
 
 #[derive(Default)]
@@ -66,14 +95,18 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
         }
     }
     for (&key, chunk) in &terrain.chunks {
-        if !chunk.complete() { continue; }
         let version = (client.revision(key), chunk.light_revision);
         if cache.revisions.get(&key) == Some(&version) { continue; }
-        let samples = Samples::from_chunk(chunk);
-        cache.chunks.insert(key, Box::new(std::array::from_fn(|i| samples.top(i).map(|sample| {
-            let p = IVec3::new(key.x * 16 + (i % 16) as i32, (i32::from(sample.height) + 1).min(sc_core::WORLD_HEIGHT - 1), key.y * 16 + (i / 16) as i32);
-            Surface { sample, light: terrain.try_light_at(p) }
-        }))));
+        let samples = chunk.complete().then(|| Samples::from_chunk(chunk));
+        let previous = cache.chunks.get(&key);
+        let columns = std::array::from_fn(|i| {
+            let sample = if let Some(samples) = &samples { samples.top(i) } else { partial_top(chunk, i) };
+            sample.map(|sample| {
+                let p = IVec3::new(key.x * 16 + (i % 16) as i32, (i32::from(sample.height) + 1).min(sc_core::WORLD_HEIGHT - 1), key.y * 16 + (i / 16) as i32);
+                Surface { sample, light: terrain.try_light_at(p) }
+            }).or_else(|| (!chunk.complete()).then(|| previous.and_then(|columns| columns[i])).flatten())
+        });
+        cache.chunks.insert(key, Box::new(columns));
         cache.revisions.insert(key, version);
         if game.rules.share_map { upload.dirty_upload.insert(key); }
     }
