@@ -525,7 +525,7 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
         return Sample {
             height: height.max(sea) as u16,
             block_value: if height < sea {
-                settings.ocean_block
+                settings.ocean_block | (16 << 14)
             } else {
                 settings.terrain_block
             } as u32,
@@ -551,7 +551,7 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
     }
     let climate @ (temp, humidity) = geo.climate(x, z);
     let (block_value, cover) = if height < sea {
-        (18, Cover::None)
+        (18 | (16 << 14), Cover::None)
     } else {
         let high = height as i32;
         let sandy = generation::sandy(climate, ridge, || shore);
@@ -743,7 +743,7 @@ mod tests {
                     assert_eq!(fine.height as i32, top);
                     assert_eq!(fine.height, at(8).height);
                     let coarse = at(16);
-                    if fine.block_value == 18 {
+                    if fine.block_value & 1023 == 18 {
                         assert_eq!(fine.height, coarse.height);
                     }
                     filtered |= fine.height != coarse.height;

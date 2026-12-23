@@ -150,7 +150,8 @@ pub fn sync(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut reflection: ResMut<PlanarReflection>,
 ) {
-    let water_level = world.continent().ocean_level() as f32 + 1.;
+    let continent = world.continent();
+    let water_level = continent.ocean_level() as f32 + sc_world::fluids::FULL_SURFACE_HEIGHT;
     let active_inputs = (game.started && reflection.enabled(&options.graphics))
         .then(|| {
             let (tf, proj, _) = main_cameras.iter().next()?;

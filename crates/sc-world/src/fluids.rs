@@ -4,6 +4,8 @@ use crate::terrain::Terrain;
 use bevy::math::{IVec3, Vec2};
 use serde::{Deserialize, Serialize};
 
+pub const FULL_SURFACE_HEIGHT: f32 = 0.875;
+
 pub fn max_level(id: u16) -> Option<f32> {
     match id {
         18 | 226 | 229 | 232 | 233 => Some(7.),
@@ -19,7 +21,7 @@ pub fn level_height(value: u32) -> Option<f32> {
     Some(height_at_level((value >> 14) & 15, max))
 }
 fn height_at_level(level: u32, max: f32) -> f32 {
-    0.875 * (1. - level as f32 / max).clamp(0., 1.)
+    FULL_SURFACE_HEIGHT * (1. - level as f32 / max).clamp(0., 1.)
 }
 pub fn interaction_boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     let id = (value & 1023) as u16;

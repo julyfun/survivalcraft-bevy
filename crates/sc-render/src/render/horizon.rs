@@ -255,7 +255,9 @@ fn column_top(s: Sample) -> f32 {
     f32::from(s.height)
         + match s.cover {
             Cover::Snow => 1.125,
-            Cover::None => sc_world::fluids::level_height(s.block_value).unwrap_or(1.),
+            Cover::None if (s.block_value >> 14) & 16 != 0 =>
+                sc_world::fluids::level_height(s.block_value).unwrap_or(1.),
+            Cover::None => 1.,
         }
 }
 impl Column<'_> {
@@ -1844,7 +1846,9 @@ mod tests {
         for (near, id, top) in [(64, 18, 79.875), (448, 7, 80.)] {
             let ring = sources(true, false).rings(Vec2::new(-23., 7.), near)[0];
             let (_, mesh) = ring.build(&sampler, &mut Scratch::default(), |_, _| {
-                Some(Column::Single(layer(79, id)))
+                let mut sample = layer(79, id);
+                if id == 18 { sample.block_value |= 16 << 14; }
+                Some(Column::Single(sample))
             });
             assert!(mesh.positions[..4].iter().all(|p| p[1] == top));
             let mut directions = 0;

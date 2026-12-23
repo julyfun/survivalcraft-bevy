@@ -92,7 +92,7 @@ fn value_noise(p: vec2<f32>) -> f32 {
     return mix(mix(v.x, v.y, t.x), mix(v.z, v.w, t.x), t.y);
 }
 
-fn shade(in: Surface) -> vec4<f32> {
+fn shade(in: Surface, fog: bool) -> vec4<f32> {
     let p = (in.world_position.xz + in.world_position.y * vec2<f32>(0.47, -0.71)) / 6.0;
     let footprint = fwidth(p);
     @if(VERTEX_UVS_A) let dx = dpdx(in.world_position);
@@ -137,11 +137,12 @@ fn shade(in: Surface) -> vec4<f32> {
     }
     let gray = dot(in.color.rgb, vec3(0.2126, 0.7152, 0.0722));
     let color = vec4<f32>(mix(in.color.rgb, vec3(gray), 0.12 * air) * brightness, 1.0);
-    let fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position, 1.0);
+    var fogged = color;
+    if fog { fogged = world_fog::apply_srgb(world_fog::shared_fog, color, in.world_position, 1.0); }
     return vec4<f32>(world_fog::srgb_to_linear(fogged.rgb), 1.0);
 }
 
 @fragment
 fn fragment(in: Surface) -> @location(0) vec4<f32> {
-    return shade(in);
+    return shade(in, true);
 }
