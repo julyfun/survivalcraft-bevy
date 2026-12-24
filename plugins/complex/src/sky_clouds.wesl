@@ -21,5 +21,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         sky.fog_color.rgb,
         sky.parameters.x,
         globals.time,
+        in.position.xy,
     );
 }

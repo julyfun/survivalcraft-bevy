@@ -1,7 +1,9 @@
 // Shared world-space cloud field, directional lighting, water, and aerial perspective.
 
-const CLOUD_ALTITUDE: f32 = 600.0;
-const CLOUD_THICKNESS: f32 = 125.0;
+const CLOUD_BASE_Y: f32 = 520.0;
+const CLOUD_THICKNESS: f32 = 215.0;
+const CLOUD_SHADOW_Y: f32 = 595.0;
+const CLOUD_STEPS: u32 = 32u;
 
 fn unpack_sun(direction_to_light: vec3<f32>, illuminance_r: f32) -> vec4<f32> {
     let dir = normalize(direction_to_light);
@@ -21,72 +23,160 @@ fn hash_noise(p: vec2<f32>) -> f32 {
     return mix(mix(v.x, v.y, u.x), mix(v.z, v.w, u.x), u.y);
 }
 
+fn noise3(p: vec3<f32>) -> f32 {
+    let cell = bitcast<vec3<u32>>(vec3<i32>(floor(p)));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let kx = 0x9e3779b9u;
+    let ky = 0x85ebca6bu;
+    let kz = 0xc2b2ae35u;
+    let base = cell.x * kx + cell.y * ky + cell.z * kz;
+    let h0 = base + vec4<u32>(0u, kx, ky, kx + ky);
+    let h1 = h0 + vec4<u32>(kz);
+    let b0 = (h0 ^ (h0 >> vec4<u32>(16u))) * 0x7feb352du;
+    let b1 = (h1 ^ (h1 >> vec4<u32>(16u))) * 0x7feb352du;
+    let v0 = vec4<f32>(b0) * (2.0 / 4294967296.0) - 1.0;
+    let v1 = vec4<f32>(b1) * (2.0 / 4294967296.0) - 1.0;
+    let z_mix = mix(v0, v1, vec4<f32>(u.z));
+    return mix(mix(z_mix.x, z_mix.y, u.x), mix(z_mix.z, z_mix.w, u.x), u.y);
+}
+
 fn rotate_octave(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(p.x * 1.64 - p.y * 1.22, p.x * 1.22 + p.y * 1.64);
+}
+
+// Orthonormal 3D rotation scaled by 2.14 so multi-octave 3D FBM has zero axis-aligned artifacts.
+fn rotate_octave3(p: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        p.y * 0.80 + p.z * 0.60,
+       -p.x * 0.80 + p.y * 0.36 - p.z * 0.48,
+       -p.x * 0.60 - p.y * 0.48 + p.z * 0.64,
+    ) * 2.14;
 }
 
 fn cloud_wind(time: f32) -> vec2<f32> {
     return vec2<f32>(time * 7.0, time * 2.9);
 }
 
-// Smooth cumulus clusters (~480m scale) casting distinct shadows across valleys and bays.
-fn cloud_field_coarse(xz: vec2<f32>, time: f32) -> f32 {
-    var p = (xz - cloud_wind(time)) * 0.0019;
-    let n0 = hash_noise(p);
-    p = rotate_octave(p);
-    let n1 = hash_noise(p);
-    p = rotate_octave(p);
-    let n2 = hash_noise(p);
-    let fbm = n0 * 0.55 + n1 * 0.30 + n2 * 0.15;
-    return smoothstep(0.05, 0.41, fbm);
+fn cloud_hg(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-3);
+    return (1.0 - g2) / pow(denom, 1.5);
 }
 
-fn cloud_field_detail(xz: vec2<f32>, height_t: f32, time: f32) -> f32 {
-    var p = (xz - cloud_wind(time)) * 0.0019;
+fn cloud_ign(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Broad wind-warped weather envelope (~250m..1800m) shared by sky clouds, ground shadows, and light shafts.
+fn cloud_field_coarse(xz: vec2<f32>, time: f32) -> f32 {
+    var p = (xz - cloud_wind(time)) * 0.00080;
     let n0 = hash_noise(p);
-    p = rotate_octave(p);
+    p = rotate_octave(p + vec2<f32>(n0 * 0.26, -n0 * 0.19));
     let n1 = hash_noise(p);
-    p = rotate_octave(p);
+    p = rotate_octave(p + vec2<f32>(n1 * 0.19, n0 * 0.16));
     let n2 = hash_noise(p);
     p = rotate_octave(p);
     let n3 = hash_noise(p);
-    p = rotate_octave(p);
-    let n4 = hash_noise(p);
-    let fbm = n0 * 0.50 + n1 * 0.26 + n2 * 0.13 + n3 * 0.07 + n4 * 0.04;
-    let profile = smoothstep(0.0, 0.24, height_t) * (1.0 - smoothstep(0.44, 1.0, height_t));
-    let threshold = mix(0.30, 0.09, profile);
-    return smoothstep(threshold, threshold + 0.28, fbm) * profile * 1.48;
+    let fbm = n0 * 0.44 + n1 * 0.28 + n2 * 0.17 + n3 * 0.11;
+    return smoothstep(-0.14, 0.35, fbm);
+}
+
+// Unified 3D rotated billow + cauliflower-erosion cumulus density (x = density, y = macro weather).
+// Passing dt >= 50.0 evaluates the 2-octave mean-matched self-shadowing LOD; cached_weather >= 0.0 reuses 2D weather.
+fn cloud_density_3d(p: vec3<f32>, h_t: f32, dt: f32, cached_weather: f32, time: f32) -> vec2<f32> {
+    if h_t <= 0.0 || h_t >= 1.0 {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let weather = select(
+        cloud_field_coarse(p.xz - vec2<f32>(h_t * 38.0, h_t * 16.0), time),
+        cached_weather,
+        cached_weather >= 0.0,
+    );
+    if weather <= 0.01 {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let base_taper = smoothstep(0.0, 0.10, h_t);
+    let top_cap = 1.0 - smoothstep(0.24 + 0.66 * weather, 0.50 + 0.50 * weather, h_t);
+    let envelope = pow(weather, 0.80) * base_taper * top_cap;
+    if envelope <= 0.01 {
+        return vec2<f32>(0.0, weather);
+    }
+    let wind3 = vec3<f32>(time * 7.0, time * 0.45, time * 2.9);
+    var q = (p - wind3) * 0.0044;
+    let s0 = noise3(q);
+    // |s| forms rounded cumulus domes separated by sharp V-shaped zero-crossing creases (2x spatial frequency).
+    let b0 = mix(s0 * 0.5 + 0.5, saturate(abs(s0) * 1.62), 0.50);
+
+    let w1 = 1.0 - smoothstep(48.0, 105.0, dt);
+    var b1 = 0.45;
+    var s1 = 0.0;
+    if w1 > 0.01 {
+        q = rotate_octave3(q + vec3<f32>(s0 * 0.18, -s0 * 0.12, s0 * 0.15));
+        s1 = noise3(q);
+        b1 = mix(0.45, mix(s1 * 0.5 + 0.5, saturate(abs(s1) * 1.62), 0.52), w1);
+    }
+    let base_fbm = b0 * 0.58 + b1 * 0.42;
+
+    // Mean-matched 3D cauliflower puff detail (~0.40 mean), strictly band-limited to |noise3|'s doubled Nyquist frequency.
+    var puff_detail = 0.40;
+    let w2 = 1.0 - smoothstep(21.0, 46.0, dt);
+    if w2 > 0.01 {
+        q = rotate_octave3(q + vec3<f32>(s1 * 0.16, s0 * 0.11, -s1 * 0.14));
+        let s2 = noise3(q);
+        let c2 = saturate(abs(s2) * 1.68);
+        puff_detail = mix(0.40, c2, 0.48 * w2);
+
+        let w3 = 1.0 - smoothstep(9.5, 21.0, dt);
+        if w3 > 0.01 {
+            q = rotate_octave3(q);
+            let c3 = saturate(abs(noise3(q)) * 1.68);
+            let w4 = 1.0 - smoothstep(4.5, 9.5, dt);
+            var c4 = 0.40;
+            if w4 > 0.01 {
+                q = rotate_octave3(q);
+                c4 = mix(0.40, saturate(abs(noise3(q)) * 1.68), w4);
+            }
+            puff_detail = c2 * 0.48 + mix(0.40, c3, w3) * 0.33 + c4 * 0.19;
+        }
+    }
+
+    let base_shape = base_fbm - (mix(0.65, 0.21, envelope) + 0.06 * h_t);
+    // Carve frothy cauliflower crevices and lacy wisps along outer cloud shells while keeping thick cores solid.
+    let shell_mask = 1.0 - saturate(base_shape * 2.4);
+    let erosion = (1.0 - puff_detail) * mix(0.31, 0.21, h_t) * shell_mask;
+    let raw = max(base_shape + 0.09 - erosion, 0.0);
+    let soft_knee = 0.085 + min(dt, 90.0) * 0.0016;
+    return vec2<f32>(saturate((raw * raw / (raw + soft_knee)) * 3.25), weather);
 }
 
 // Transmittance of direct sunlight reaching terrain or water.
 fn cloud_transmittance(world: vec3<f32>, sun_dir: vec3<f32>, time: f32) -> f32 {
-    let dy = max(CLOUD_ALTITUDE - world.y, 40.0);
+    let dy = max(CLOUD_SHADOW_Y - world.y, 40.0);
     let proj_xz = world.xz + sun_dir.xz * (dy / max(sun_dir.y, 0.20));
     let density = cloud_field_coarse(proj_xz, time);
-    return 1.0 - 0.70 * density;
+    return 1.0 - 0.72 * density;
 }
 
 // High-contrast sunlit beam corridors (~24% area) for diagonal crepuscular light shafts.
 fn cloud_shaft_transmittance(world: vec3<f32>, sun_dir: vec3<f32>, time: f32) -> f32 {
-    let dy = max(CLOUD_ALTITUDE - world.y, 40.0);
+    let dy = max(CLOUD_SHADOW_Y - world.y, 40.0);
     let proj_xz = world.xz + sun_dir.xz * (dy / max(sun_dir.y, 0.20));
-    var p = (proj_xz - cloud_wind(time)) * 0.0019;
-    let n0 = hash_noise(p);
+    let density = cloud_field_coarse(proj_xz, time);
+    let gap_open = 1.0 - smoothstep(0.02, 0.36, density);
+    var p = (proj_xz - cloud_wind(time)) * 0.0028;
+    let r0 = hash_noise(p);
     p = rotate_octave(p);
-    let n1 = hash_noise(p);
-    p = rotate_octave(p);
-    let n2 = hash_noise(p);
-    p = rotate_octave(p);
-    let n3 = hash_noise(p);
-    let coarse = n0 * 0.55 + n1 * 0.30 + n2 * 0.15;
-    let gap_open = 1.0 - smoothstep(0.04, 0.24, coarse);
-    let ribbon = smoothstep(0.01, 0.42, n1 * 0.32 + n2 * 0.44 + n3 * 0.24);
+    let r1 = hash_noise(p);
+    let ribbon = smoothstep(-0.04, 0.40, r0 * 0.60 + r1 * 0.40);
     return gap_open * ribbon;
 }
 
 fn sun_color(sun_dir: vec3<f32>) -> vec3<f32> {
-    let low_sun = 1.0 - smoothstep(0.05, 0.48, sun_dir.y);
-    return mix(vec3<f32>(1.0, 0.94, 0.82), vec3<f32>(1.0, 0.55, 0.22), low_sun);
+    let mid_warm = 1.0 - smoothstep(0.22, 0.62, sun_dir.y);
+    let low_sun = 1.0 - smoothstep(0.04, 0.28, sun_dir.y);
+    let afternoon = mix(vec3<f32>(1.0, 0.94, 0.82), vec3<f32>(1.0, 0.85, 0.62), mid_warm);
+    return mix(afternoon, vec3<f32>(1.0, 0.55, 0.22), low_sun);
 }
 
 fn horizon_scatter_color(fog_linear: vec3<f32>, sun_dir: vec3<f32>, view_dir: vec3<f32>, sun_power: f32) -> vec3<f32> {
@@ -138,13 +228,20 @@ fn sky_gradient(
     let atmo = mix(upper, horizon, horizon_band);
 
     let alignment = max(dot(ray_dir, sun_dir), 0.0);
-    let mie = (pow(alignment, 14.0) * 0.045 + pow(alignment, 72.0) * 0.20)
-        * sun_power * smoothstep(-0.06, 0.10, sun_dir.y);
+    let sun_vis = sun_power * smoothstep(-0.06, 0.10, sun_dir.y);
+    let mie = (pow(alignment, 7.0) * 0.075 + pow(alignment, 38.0) * 0.26 + pow(alignment, 200.0) * 0.95) * sun_vis;
     let solar = sun_color(sun_dir) * mie;
     return mix(base_dome, atmo, day * (0.55 + 0.45 * sun_power)) + solar;
 }
 
-// Smooth noise-free 6-layer volumetric cumulus clouds with billowy 3D height drift.
+// Physical HDR solar disc rendered exclusively on the background sky dome so opaque clouds occlude it completely.
+fn sun_photosphere(ray_dir: vec3<f32>, sun_dir: vec3<f32>, sun_power: f32) -> vec3<f32> {
+    let alignment = max(dot(ray_dir, sun_dir), 0.0);
+    let disc = smoothstep(0.9988, 0.99965, alignment) * 7.5 * sun_power * smoothstep(-0.02, 0.06, sun_dir.y);
+    return sun_color(sun_dir) * disc;
+}
+
+// 3D volumetric cumulus raymarch with multi-range self-shadowing, dark cloud bases, and silver linings.
 fn render_clouds(
     eye: vec3<f32>,
     ray_dir: vec3<f32>,
@@ -153,47 +250,90 @@ fn render_clouds(
     fog_linear: vec3<f32>,
     sky_fog: f32,
     time: f32,
+    pixel_xy: vec2<f32>,
 ) -> vec4<f32> {
-    if ray_dir.y <= 0.024 {
+    if ray_dir.y <= 0.006 {
         return vec4<f32>(0.0);
     }
-    let anchor_y = clamp(eye.y, 62.0, CLOUD_ALTITUDE - 110.0);
-    let base_y = CLOUD_ALTITUDE - CLOUD_THICKNESS * 0.35;
-    let t_base = (base_y - anchor_y) / ray_dir.y;
-    if t_base <= 0.0 || t_base > 19000.0 {
+    let anchor_y = clamp(eye.y, 62.0, CLOUD_BASE_Y - 70.0);
+    let t_enter = (CLOUD_BASE_Y - anchor_y) / ray_dir.y;
+    if t_enter <= 0.0 || t_enter > 32000.0 {
         return vec4<f32>(0.0);
     }
-    let step_y = CLOUD_THICKNESS / 6.0;
-    let dt = step_y / max(ray_dir.y, 0.12);
+    let t_exit = (CLOUD_BASE_Y + CLOUD_THICKNESS - anchor_y) / ray_dir.y;
+    // Traverse the full cloud slab height out to ~12 km so distant cumulus banks keep their sunlit white crowns.
+    let march_len = min(t_exit - t_enter, 4300.0);
+    let steps = select(CLOUD_STEPS, 16u, eye.y < 62.0);
+    let inv_steps = 1.0 / f32(steps);
+    // Front-weighted quadratic step schedule + gentle distance jitter damping eliminates both contour bands and edge stipple.
+    let jitter_amp = mix(0.90, 0.55, smoothstep(3500.0, 14000.0, t_enter));
+    let jitter = (cloud_ign(pixel_xy) - 0.5) * jitter_amp + 0.5;
+
     let day = smoothstep(-0.06, 0.16, sun_dir.y);
-    let direct_color = sun_color(sun_dir) * (1.0 + 0.36 * sun_power) * day;
+    let s_col = sun_color(sun_dir);
+    let direct_color = s_col * (1.26 + 0.56 * sun_power) * day;
     let night_ambient = fog_linear * 0.85 + vec3<f32>(0.004, 0.007, 0.014);
-    let day_ambient = mix(fog_linear, vec3<f32>(0.48, 0.65, 0.86), 0.72);
-    let sky_fill = mix(night_ambient, day_ambient, day);
+    let horizon_bounce = horizon_scatter_color(fog_linear, sun_dir, ray_dir, sun_power);
+    let bottom_amb = mix(
+        mix(fog_linear, vec3<f32>(0.16, 0.21, 0.29), 0.70),
+        horizon_bounce,
+        0.22,
+    ) * mix(0.38, 0.62, sun_power);
+    let top_amb = mix(fog_linear, vec3<f32>(0.58, 0.72, 0.89), 0.72);
+
     let cos_theta = dot(ray_dir, sun_dir);
-    let silver = pow(saturate(cos_theta), 8.0) * 0.45 * sun_power * day;
+    let sun_fwd = saturate(cos_theta);
+    let silver_corona = (pow(sun_fwd, 7.0) * 0.95 + pow(sun_fwd, 28.0) * 1.65) * sun_power * day;
+    let hg_fwd = (min(cloud_hg(cos_theta, 0.76) * 0.22, 1.8) + cloud_hg(cos_theta, 0.35) * 0.25)
+        * sun_power * day;
+    let hg_back = cloud_hg(cos_theta, -0.30) * 0.24 * sun_power * day;
+    let phase = 0.52 + hg_fwd + hg_back;
+    let powder_view = 1.0 - sun_fwd * sun_fwd;
 
     var accum_rgb = vec3<f32>(0.0);
     var trans = 1.0;
-    for (var i = 0u; i < 6u; i++) {
-        let h_t = (f32(i) + 0.5) / 6.0;
-        let sample_y = base_y + h_t * CLOUD_THICKNESS;
-        let t = (sample_y - anchor_y) / ray_dir.y;
-        // Shift upper cloud turfs gently with height so stacked layers form rounded 3D domes instead of flat contours.
-        let dome_drift = vec2<f32>(h_t * 34.0, h_t * 21.0);
-        let p_xz = eye.xz + ray_dir.xz * t + dome_drift;
-        let d = cloud_field_detail(p_xz, h_t, time);
-        if d > 0.004 {
-            let sun_offset = sun_dir.xz * (42.0 / max(sun_dir.y, 0.22));
-            let occ = cloud_field_detail(p_xz + sun_offset, min(h_t + 0.24, 0.95), time);
-            let core_weight = smoothstep(0.08, 0.65, d);
-            let self_lit = mix(0.96, exp(-occ * 1.45) * (0.46 + 0.54 * h_t), core_weight);
-            let sample_col = sky_fill * mix(0.64, 0.95, h_t)
-                + direct_color * (self_lit * (0.42 + 0.55 * sun_power) + silver * exp(-occ));
-            let step_alpha = 1.0 - exp(-d * min(dt * 0.013, 0.95));
+    for (var i = 0u; i < steps; i++) {
+        let u = (f32(i) + jitter) * inv_steps;
+        let s = u * (0.36 + 0.64 * u);
+        let step_dt = march_len * inv_steps * (0.36 + 1.28 * u);
+        let t = t_enter + march_len * s;
+        let p = vec3<f32>(eye.x + ray_dir.x * t, anchor_y + ray_dir.y * t, eye.z + ray_dir.z * t);
+        let h_t = (p.y - CLOUD_BASE_Y) / CLOUD_THICKNESS;
+        let dw = cloud_density_3d(p, h_t, step_dt, -1.0, time);
+        let d = dw.x;
+        if d > 0.002 {
+            let p1 = p + sun_dir * 34.0;
+            let d1 = cloud_density_3d(p1, (p1.y - CLOUD_BASE_Y) / CLOUD_THICKNESS, 52.0, dw.y, time).x;
+            var d2 = 0.0;
+            var d3 = 0.0;
+            if trans >= 0.16 {
+                let p2 = p + sun_dir * 108.0;
+                d2 = cloud_density_3d(p2, (p2.y - CLOUD_BASE_Y) / CLOUD_THICKNESS, 52.0, -1.0, time).x;
+                let p3 = p + sun_dir * 235.0;
+                d3 = cloud_density_3d(p3, (p3.y - CLOUD_BASE_Y) / CLOUD_THICKNESS, 52.0, -1.0, time).x;
+            }
+
+            let tau = d1 * 1.12 + d2 * 1.40 + d3 * 1.20 + d * (1.0 - h_t) * 1.05;
+            let beer = exp(-tau * 2.05);
+            // Powder-sugar crease relief sculpts sunlit cauliflower puffs while vanishing toward the solar corona.
+            let powder = 1.0 - 0.44 * exp(-d * 4.5) * powder_view;
+            let multi = exp(-tau * 0.44) * 0.36 * smoothstep(0.05, 0.84, h_t);
+            let height_sun = mix(0.20, 1.0, smoothstep(0.04, 0.64, h_t));
+
+            let day_amb = mix(bottom_amb, top_amb, smoothstep(0.05, 0.82, h_t))
+                * (1.0 - 0.34 * saturate(tau * 0.40));
+            let ambient = mix(night_ambient, day_amb, day);
+            let direct = direct_color * (
+                (beer * powder * height_sun + multi) * phase * (0.40 + 0.60 * sun_power)
+                + silver_corona * exp(-tau * 0.95)
+            );
+            let sample_col = ambient + direct;
+
+            let step_alpha = 1.0 - exp(-d * min(step_dt, 62.0) * 0.040);
             accum_rgb += trans * sample_col * step_alpha;
             trans *= 1.0 - step_alpha;
-            if trans < 0.03 {
+            if trans < 0.006 {
+                trans = 0.0;
                 break;
             }
         }
@@ -202,14 +342,16 @@ fn render_clouds(
     if coverage <= 0.001 {
         return vec4<f32>(0.0);
     }
-    let horizon_fade = smoothstep(0.024, 0.14, ray_dir.y) * exp(-t_base * 0.00013);
-    let final_alpha = coverage * horizon_fade * (1.0 - saturate(sky_fog)) * 0.90;
+    let fog_w = saturate(sky_fog);
+    let horizon_fade = smoothstep(0.006, 0.036, ray_dir.y)
+        * (1.0 - smoothstep(22000.0, 32000.0, t_enter));
+    let final_alpha = coverage * horizon_fade * (1.0 - fog_w);
     if final_alpha <= 0.001 {
         return vec4<f32>(0.0);
     }
     let unpremul = accum_rgb / max(coverage, 1e-4);
-    let sky_bg = sky_gradient(fog_linear, fog_linear, ray_dir, sun_dir, sun_power);
-    let blended = mix(sky_bg, unpremul, smoothstep(0.035, 0.18, ray_dir.y) * exp(-t_base * 0.000075));
+    let sky_bg = mix(sky_gradient(fog_linear, fog_linear, ray_dir, sun_dir, sun_power), fog_linear, fog_w);
+    let blended = mix(sky_bg, unpremul, exp(-t_enter * 0.000075));
     return vec4<f32>(blended * final_alpha, final_alpha);
 }
 
@@ -349,18 +491,19 @@ fn shade_water_surface(
             mix(mid_sky_color(fog_linear, sun_dir, sun_power), zenith_sky_color(fog_linear, sun_dir, sun_power), smoothstep(0.08, 0.65, elev)),
             1.0 - exp(-elev * 15.0),
         );
-        if refl_ray.y > 0.03 {
-            let t_c = (CLOUD_ALTITUDE - max(world.y, 62.0)) / refl_ray.y;
-            if t_c > 0.0 && t_c < 18000.0 {
-                let c_cov = cloud_field_coarse(world.xz + refl_ray.xz * t_c, time)
-                    * smoothstep(0.03, 0.15, refl_ray.y)
-                    * exp(-t_c * 0.00014);
-                let c_col = mix(
-                    fog_linear * 0.85 + vec3<f32>(0.004, 0.007, 0.014),
-                    mix(fog_linear, vec3<f32>(0.72, 0.80, 0.92) + sun_color(sun_dir) * (0.35 * sun_power), 0.78),
-                    day,
+        if refl_ray.y > 0.02 {
+            let t_c = (CLOUD_SHADOW_Y - max(world.y, 62.0)) / refl_ray.y;
+            if t_c > 0.0 && t_c < 22000.0 {
+                let c_raw = cloud_field_coarse(world.xz + refl_ray.xz * t_c, time);
+                let c_cov = c_raw * smoothstep(0.02, 0.12, refl_ray.y) * exp(-t_c * 0.00011);
+                let rim = 1.0 - smoothstep(0.15, 0.72, c_raw);
+                let c_day = mix(
+                    mix(fog_linear, vec3<f32>(0.15, 0.20, 0.27), 0.65),
+                    vec3<f32>(0.80, 0.85, 0.92) + sun_color(sun_dir) * (0.45 * sun_power),
+                    0.30 + 0.70 * rim,
                 );
-                refl_sky = mix(refl_sky, c_col, c_cov * 0.48);
+                let c_col = mix(fog_linear * 0.85 + vec3<f32>(0.004, 0.007, 0.014), c_day, day);
+                refl_sky = mix(refl_sky, c_col, c_cov * 0.58);
             }
         }
     }

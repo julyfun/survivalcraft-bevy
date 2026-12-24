@@ -102,11 +102,15 @@ pub fn client(app: &mut App) {
             when,
         });
 
-    let (terrain, water, dome, clouds, horizon, volumetric) = {
+    let (terrain, water, dome, clouds, sun_hide, horizon, volumetric) = {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
         let atmosphere = shaders.add(Shader::from_wesl(
             include_str!("atmosphere.wesl"),
             "shaders/complex_atmosphere.wesl",
+        ));
+        let sun_hide = shaders.add(Shader::from_wesl(
+            "import bevy_pbr::render::forward_io::VertexOutput;\n@fragment fn fragment(_in: VertexOutput) -> @location(0) vec4<f32> { return vec4<f32>(0.0); }\n",
+            "shaders/complex_sky_sun.wesl",
         ));
         (
             add_dependent_shader(
@@ -133,6 +137,7 @@ pub fn client(app: &mut App) {
                 "shaders/complex_sky_clouds.wesl",
                 &atmosphere,
             ),
+            sun_hide,
             add_dependent_shader(
                 &mut shaders,
                 include_str!("horizon.wesl"),
@@ -187,6 +192,12 @@ pub fn client(app: &mut App) {
         enabled_value: COMPLEX.id,
         layer: 1,
         fragment: clouds,
+    });
+    sky.register(SkyOverride {
+        option: SHADERPACK,
+        enabled_value: COMPLEX.id,
+        layer: 3,
+        fragment: sun_hide,
     });
 
     app.world_mut()

@@ -331,6 +331,24 @@ fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
     });
 }
 
+fn conditional_rows(
+    parent: &mut ChildSpawnerCommands,
+    marker: impl Bundle,
+    children: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn((
+            marker,
+            Node {
+                width: Val::Percent(100.),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(option_rows::GAP),
+                ..default()
+            },
+        ))
+        .with_children(children);
+}
+
 fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
     let (min, max, step) = setting.range();
     let label = Label::Slider(setting);
@@ -454,45 +472,28 @@ fn setup(
                                     for (slot, label) in options.graphics.slots() {
                                         setting_button(p, Toggle::Graphics { slot, label });
                                         for page in options.graphics.pages_for(slot) {
-                                            p.spawn((
+                                            conditional_rows(
+                                                p,
                                                 GraphicsPageEntry(page.when),
-                                                Node {
-                                                    width: Val::Percent(100.),
-                                                    ..default()
+                                                |p| {
+                                                    setting_button(
+                                                        p,
+                                                        Toggle::GraphicsPage {
+                                                            id: page.id,
+                                                            label: page.label,
+                                                        },
+                                                    );
                                                 },
-                                            ))
-                                            .with_children(|p| {
-                                                setting_button(
-                                                    p,
-                                                    Toggle::GraphicsPage {
-                                                        id: page.id,
-                                                        label: page.label,
-                                                    },
-                                                );
-                                            });
+                                            );
                                         }
                                     }
                                     setting_button(p, Toggle::HorizonList(HorizonField::Distance));
                                     setting_button(p, Toggle::HorizonList(HorizonField::Quality));
-                                    p.spawn((
-                                        ServerRow,
-                                        Node {
-                                            width: Val::Percent(100.),
-                                            ..default()
-                                        },
-                                    ))
-                                    .with_children(|p| setting_button(p, Toggle::ServerHorizon));
+                                    conditional_rows(p, ServerRow, |p| {
+                                        setting_button(p, Toggle::ServerHorizon);
+                                    });
                                     setting_button(p, Toggle::SeedFill);
-                                    p.spawn((
-                                        HorizonDebugRows,
-                                        Node {
-                                            width: Val::Percent(100.),
-                                            flex_direction: FlexDirection::Column,
-                                            row_gap: Val::Px(14.),
-                                            ..default()
-                                        },
-                                    ))
-                                    .with_children(|p| {
+                                    conditional_rows(p, HorizonDebugRows, |p| {
                                         for setting in [
                                             Setting::HorizonHalf,
                                             Setting::HorizonBaseStep,
@@ -1239,4 +1240,53 @@ fn client_preferences_round_trip_without_changing_language_or_worlds() {
     );
     loaded.set_view_distance(ViewDistance::at(0)).unwrap();
     assert_eq!(loaded.view_distance.0, 32);
+}
+
+#[cfg(test)]
+#[test]
+fn conditional_graphics_row_wrappers_use_column_layout_so_centered_rows_align_on_wide_screens() {
+    use sc_client::options::{Choice, GraphicsPage, SHADERPACK, SHADERPACK_LABEL};
+
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    game.page = Page::Settings;
+    let mut options = Options::default();
+    options.graphics.register(
+        SHADERPACK,
+        SHADERPACK_LABEL,
+        Choice {
+            id: "complex",
+            label: "ui-shaderpack-complex",
+        },
+    );
+    options.graphics.register_page(GraphicsPage {
+        id: "complex",
+        label: "ui-complex-settings",
+        when: (SHADERPACK, "complex"),
+    });
+    options.graphics.cycle(SHADERPACK);
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<PointerCaptureMap>()
+        .insert_resource(options)
+        .insert_resource(game)
+        .insert_resource(sc_client::client::Client::dormant())
+        .insert_resource(sc_ui_hud::ui_layout::Settings::new(0.7))
+        .insert_resource(I18n::new(Some("en-US"), None).unwrap());
+    install(&mut app);
+    app.world_mut()
+        .spawn((Window::default(), PrimaryWindow));
+    app.update();
+
+    let world = app.world_mut();
+    let mut query = world.query_filtered::<&Node, RowNodes>();
+    let wrappers: Vec<_> = query.iter(world).collect();
+    assert_eq!(wrappers.len(), 3);
+    for node in wrappers {
+        assert_eq!(node.flex_direction, FlexDirection::Column);
+        assert_eq!(node.width, Val::Percent(100.));
+        assert_eq!(node.row_gap, Val::Px(option_rows::GAP));
+    }
 }

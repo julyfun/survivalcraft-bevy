@@ -19,7 +19,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         direction,
         sun,
         sun_power,
-    );
+    ) + complex_atmosphere::sun_photosphere(direction, sun, sun_power);
     var fog = sky.parameters.x;
     let horizon_col = complex_atmosphere::horizon_scatter_color(
         sky.fog_color.rgb,
