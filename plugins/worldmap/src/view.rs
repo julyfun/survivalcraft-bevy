@@ -16,6 +16,7 @@ struct MapView {
     image: Handle<Image>,
     overlay_dirty: bool,
     seed_bg: Vec<u8>,
+    last_view: Option<(Vec2, f32, bool, bool)>,
     seed_view: Option<(Vec2, f32, bool, bool)>,
     visits_revision: u64,
     world: Option<[u8; 16]>,
@@ -44,7 +45,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, seed_bg: Vec::new(), seed_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, seed_bg: Vec::new(), last_view: None, seed_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -104,7 +105,7 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
 fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapView>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
     if game.map_open && (!game.playing || !sc_ui_hud::survival_hud::available(&game)) { game.map_open = false; }
     if !game.started || view.world != Some(client.world_id) {
-        if view.world.is_some() { view.seed_bg.clear(); view.seed_view = None; }
+        if view.world.is_some() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; }
         view.world = None;
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
@@ -164,35 +165,44 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
 #[expect(clippy::too_many_arguments, reason = "worldmap draw reads world state, atlas, image asset, and profile flag")]
 fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>, mut profile: Local<Option<bool>>) {
     let Some(atlas) = atlas else { return; };
-    if atlas.is_changed() { view.seed_bg.clear(); view.seed_view = None; }
+    if atlas.is_changed() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; }
     if !game.map_open { return; }
     let continent = terrain.continent();
     if view.geography.as_ref().is_none_or(|(seed, settings, _)| *seed != terrain.seed || *settings != continent) {
-        view.seed_bg.clear(); view.seed_view = None;
+        view.seed_bg.clear(); view.last_view = None; view.seed_view = None;
         view.geography = Some((terrain.seed, continent, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
     let visits_revision = client.visits.revision;
     let overlay_dirty = view.overlay_dirty || cache.is_changed() || visits_revision != view.visits_revision;
-    let shift = view.seed_view
-        .filter(|&(_, zoom, seed, flat)| !view.seed_bg.is_empty() && zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
+    let view_shift = view.last_view
+        .filter(|&(_, zoom, seed, flat)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
         .map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
-    let seed_dirty = shift != Some(IVec2::ZERO);
-    if !seed_dirty && !overlay_dirty { return; }
-    let shift = shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H);
-    let center = match (shift, view.seed_view) { (Some(s), Some((prev, _, _, _))) => prev + s.as_vec2() / view.zoom, _ => view.center };
+    let view_dirty = view_shift != Some(IVec2::ZERO);
+    if !view_dirty && !overlay_dirty { return; }
+    let center = match (view_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H), view.last_view) {
+        (Some(s), Some((prev, _, _, _))) => prev + s.as_vec2() / view.zoom,
+        _ => view.center,
+    };
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
     let view = &mut *view;
     let Some((_, _, geo)) = view.geography.as_ref() else { return; };
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
     let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
-    let seed_calls = if seed_dirty {
-        let calls = render_seed_bg(&input, &mut view.seed_bg, shift);
-        view.seed_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+    let (tiles_drawn, remaining) = render_overlay(&input, data);
+    let seed_calls = if remaining > 0 {
+        let seed_shift = view.seed_view
+            .filter(|&(_, zoom, seed, flat)| !view.seed_bg.is_empty() && zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
+            .map(|(prev, _, _, _)| ((center - prev) * view.zoom).round().as_ivec2());
+        let calls = if seed_shift != Some(IVec2::ZERO) {
+            let calls = render_seed_bg(&input, &mut view.seed_bg, seed_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H));
+            view.seed_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+            calls
+        } else { 0 };
+        fill_empty_from_seed(data, &view.seed_bg);
         calls
     } else { 0 };
-    data.copy_from_slice(&view.seed_bg);
-    let tiles_drawn = render_overlay(&input, data);
+    view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
     view.visits_revision = visits_revision;
     view.overlay_dirty = false;
     if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., seed_calls, tiles_drawn); }
@@ -216,9 +226,19 @@ pub struct RenderInput<'a> {
 pub struct RenderStats { pub seed_calls: usize, pub tiles_drawn: usize }
 
 pub fn render_map(input: &RenderInput<'_>, data: &mut [u8], seed_bg: &mut Vec<u8>) -> RenderStats {
-    let seed_calls = if seed_bg.is_empty() { render_seed_bg(input, seed_bg, None) } else { 0 };
-    data.copy_from_slice(seed_bg);
-    RenderStats { seed_calls, tiles_drawn: render_overlay(input, data) }
+    let (tiles_drawn, remaining) = render_overlay(input, data);
+    let seed_calls = if remaining > 0 {
+        let calls = if seed_bg.is_empty() { render_seed_bg(input, seed_bg, None) } else { 0 };
+        fill_empty_from_seed(data, seed_bg);
+        calls
+    } else { 0 };
+    RenderStats { seed_calls, tiles_drawn }
+}
+
+fn fill_empty_from_seed(data: &mut [u8], seed_bg: &[u8]) {
+    for (dst, src) in data.chunks_exact_mut(4).zip(seed_bg.chunks_exact(4)) {
+        if dst[3] == 0 { dst.copy_from_slice(src); }
+    }
 }
 
 #[inline]
@@ -254,7 +274,7 @@ fn rgba_of(base: [u8; 3], tint: [u8; 3], brightness: f32) -> [u8; 4] {
     [(base[0] as f32 * tint[0] as f32 * scale).clamp(0., 255.) as u8, (base[1] as f32 * tint[1] as f32 * scale).clamp(0., 255.) as u8, (base[2] as f32 * tint[2] as f32 * scale).clamp(0., 255.) as u8, 255]
 }
 
-fn write_span(input: &RenderInput<'_>, data: &mut [u8], y: u32, xs: Range<u32>, shaded: (usize, [u8; 3], f32, [u8; 3]), atlas_width: usize) {
+fn write_span(input: &RenderInput<'_>, data: &mut [u8], y: u32, xs: Range<u32>, shaded: (usize, [u8; 3], f32, [u8; 3]), atlas_width: usize, mut remaining: Option<&mut usize>) {
     let (slot, tint, brightness, base) = shaded;
     if input.zoom >= 2. && atlas_width >= 16 {
         let tile = atlas_width / 16;
@@ -262,16 +282,27 @@ fn write_span(input: &RenderInput<'_>, data: &mut [u8], y: u32, xs: Range<u32>, 
         let row_base = (slot / 16 * tile + (((py - py.floor()) * tile as f32) as usize).min(tile - 1)) * atlas_width * 4;
         let slot_x = slot % 16 * tile;
         for x in xs {
+            let offset = ((y * W + x) * 4) as usize;
+            if let Some(rem) = remaining.as_deref_mut() {
+                if data[offset + 3] != 0 { continue; }
+                *rem -= 1;
+            }
             let px = world_coord(x, input.center.x, W, input.zoom);
             let tx = slot_x + (((px - px.floor()) * tile as f32) as usize).min(tile - 1);
             let mut color = base;
             if let Some(texel) = input.pixels.get(row_base + tx * 4..row_base + tx * 4 + 3) { color.copy_from_slice(texel); }
-            let offset = ((y * W + x) * 4) as usize;
             data[offset..offset + 4].copy_from_slice(&rgba_of(color, tint, brightness));
         }
     } else {
         let rgba = rgba_of(base, tint, brightness);
-        for x in xs { let offset = ((y * W + x) * 4) as usize; data[offset..offset + 4].copy_from_slice(&rgba); }
+        for x in xs {
+            let offset = ((y * W + x) * 4) as usize;
+            if let Some(rem) = remaining.as_deref_mut() {
+                if data[offset + 3] != 0 { continue; }
+                *rem -= 1;
+            }
+            data[offset..offset + 4].copy_from_slice(&rgba);
+        }
     }
 }
 
@@ -311,9 +342,9 @@ fn render_seed_bg(input: &RenderInput<'_>, seed_bg: &mut Vec<u8>, shift: Option<
                 let shaded = shade(input, horizon::sample(input.geo, input.flat, IVec2::new(cx, cz)), None, false);
                 for y in ys.clone() {
                     if y >= top && y < bottom {
-                        if xs.start < left { write_span(input, seed_bg, y, xs.start..xs.end.min(left), shaded, atlas_width); }
-                        if xs.end > right { write_span(input, seed_bg, y, xs.start.max(right)..xs.end, shaded, atlas_width); }
-                    } else { write_span(input, seed_bg, y, xs.clone(), shaded, atlas_width); }
+                        if xs.start < left { write_span(input, seed_bg, y, xs.start..xs.end.min(left), shaded, atlas_width, None); }
+                        if xs.end > right { write_span(input, seed_bg, y, xs.start.max(right)..xs.end, shaded, atlas_width, None); }
+                    } else { write_span(input, seed_bg, y, xs.clone(), shaded, atlas_width, None); }
                 }
             }
         }
@@ -350,16 +381,21 @@ fn tile_bounds(input: &RenderInput<'_>, origin: IVec2, step: i32) -> Option<(Ran
     (!xs.is_empty() && !ys.is_empty()).then_some((xs, ys))
 }
 
-fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, step: i32, (xs, ys): (Range<u32>, Range<u32>), atlas_width: usize, mut surface_at: impl FnMut(usize) -> Option<crate::Surface>) {
+#[expect(clippy::too_many_arguments, reason = "tile rasterizer takes bounds, atlas width, remaining pixel count, and surface lookup")]
+fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, step: i32, (xs, ys): (Range<u32>, Range<u32>), atlas_width: usize, remaining: &mut usize, mut surface_at: impl FnMut(usize) -> Option<crate::Surface>) {
+    if *remaining == 0 { return; }
     if input.zoom * step as f32 <= 1. {
         for y in ys {
             let gz = (world_coord(y, input.center.y, H, input.zoom).floor() as i32 - origin.y).div_euclid(step);
             for x in xs.clone() {
+                let offset = ((y * W + x) * 4) as usize;
+                if data[offset + 3] != 0 { continue; }
                 let gx = (world_coord(x, input.center.x, W, input.zoom).floor() as i32 - origin.x).div_euclid(step);
                 if let Some(surface) = surface_at((gx + 16 * gz) as usize) {
                     let (_, tint, brightness, base) = shade(input, surface.sample, surface.light, true);
-                    let offset = ((y * W + x) * 4) as usize;
                     data[offset..offset + 4].copy_from_slice(&rgba_of(base, tint, brightness));
+                    *remaining -= 1;
+                    if *remaining == 0 { return; }
                 }
             }
         }
@@ -374,31 +410,46 @@ fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, st
             for gx in gx0..=gx1 {
                 let Some(surface) = surface_at((gx + 16 * gz) as usize) else { continue; };
                 let cxs = pixel_span(origin.x + gx * step, origin.x + (gx + 1) * step, input.center.x, W, input.zoom);
-                if cxs.is_empty() { continue; }
+                if cxs.is_empty() || !cys.clone().any(|y| cxs.clone().any(|x| data[((y * W + x) * 4 + 3) as usize] == 0)) { continue; }
                 let shaded = shade(input, surface.sample, surface.light, true);
-                for y in cys.clone() { write_span(input, data, y, cxs.clone(), shaded, atlas_width); }
+                for y in cys.clone() { write_span(input, data, y, cxs.clone(), shaded, atlas_width, Some(remaining)); }
+                if *remaining == 0 { return; }
             }
         }
     }
 }
 
-fn draw_visit(input: &RenderInput<'_>, data: &mut [u8], tile: &horizon::Tile, bounds: (Range<u32>, Range<u32>), atlas_width: usize) {
-    draw_tile_clipped(input, data, tile.key.origin(), i32::from(tile.key.step), bounds, atlas_width, |i| tile.samples.top(i).map(|sample| crate::Surface { sample, light: None }));
+fn draw_visit(input: &RenderInput<'_>, data: &mut [u8], tile: &horizon::Tile, bounds: (Range<u32>, Range<u32>), atlas_width: usize, remaining: &mut usize) {
+    draw_tile_clipped(input, data, tile.key.origin(), i32::from(tile.key.step), bounds, atlas_width, remaining, |i| tile.samples.top(i).map(|sample| crate::Surface { sample, light: None }));
 }
 
-fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> usize {
+fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize) {
+    data.fill(0);
+    let mut remaining = (W * H) as usize;
     let atlas_width = (input.pixels.len() / 4).isqrt();
-    let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)).map(|bounds| (tile, bounds))).collect();
-    visible.sort_unstable_by_key(|(tile, _)| std::cmp::Reverse(tile.key.step));
-    let mut tiles_drawn = visible.len();
-    for (tile, bounds) in visible { draw_visit(input, data, tile, bounds, atlas_width); }
-    for tile in input.current.values() {
-        if let Some(bounds) = tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)) { draw_visit(input, data, tile, bounds, atlas_width); tiles_drawn += 1; }
-    }
+    let mut tiles_drawn = 0;
     for (&key, columns) in input.chunks {
-        if let Some(bounds) = tile_bounds(input, key * 16, 1) { draw_tile_clipped(input, data, key * 16, 1, bounds, atlas_width, |i| columns[i]); tiles_drawn += 1; }
+        if let Some(bounds) = tile_bounds(input, key * 16, 1) {
+            draw_tile_clipped(input, data, key * 16, 1, bounds, atlas_width, &mut remaining, |i| columns[i]);
+            tiles_drawn += 1;
+            if remaining == 0 { return (tiles_drawn, 0); }
+        }
     }
-    tiles_drawn
+    for tile in input.current.values() {
+        if let Some(bounds) = tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)) {
+            draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
+            tiles_drawn += 1;
+            if remaining == 0 { return (tiles_drawn, 0); }
+        }
+    }
+    let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)).map(|bounds| (tile, bounds))).collect();
+    visible.sort_unstable_by_key(|(tile, _)| tile.key.step);
+    for (tile, bounds) in visible {
+        draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
+        tiles_drawn += 1;
+        if remaining == 0 { break; }
+    }
+    (tiles_drawn, remaining)
 }
 
 #[cfg(test)]
