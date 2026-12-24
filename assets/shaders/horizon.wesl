@@ -100,8 +100,7 @@ fn shade(in: Surface, fog: bool) -> vec4<f32> {
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
     if reflection::is_mirror_view(view.world_position.y) &&
-        (in.world_position.y < reflection::reflection_data.params.x - 0.05 ||
-         ((code & 1u) == 0u && dir == 4u && abs(in.world_position.y - reflection::reflection_data.params.x) < 1.25)) {
+        in.world_position.y < reflection::reflection_data.params.x + select(-0.05, 1.25, (code & 1u) == 0u) {
         discard;
     }
     let offset = inward(dir);
