@@ -19,17 +19,25 @@ pub(super) struct Remote {
     pending: HashMap<u64, Pending>,
     verified: Tiles,
     changed: bool,
+    revision: u64,
     wake: Option<Instant>,
     retry: HashMap<TileKey, Instant>,
     starts: VecDeque<Instant>,
 }
 
 impl Remote {
+    fn mark_changed(&mut self, changed: bool) {
+        if changed {
+            self.changed = true;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
     pub(super) fn reset(&mut self) {
         self.window.clear();
         self.pending.clear();
-        self.changed |= !self.verified.is_empty();
+        let had = !self.verified.is_empty();
         self.verified.clear();
+        self.mark_changed(had);
         self.wake = None;
         self.retry.clear();
     }
@@ -48,7 +56,7 @@ impl Remote {
             let wanted: HashSet<_> = keys.iter().copied().collect();
             let before = self.verified.len();
             self.verified.retain(|key, _| wanted.contains(key));
-            self.changed |= self.verified.len() != before;
+            self.mark_changed(self.verified.len() != before);
             self.retry.retain(|key, _| wanted.contains(key));
             self.pending.retain(|&id, p| {
                 if wanted.contains(&p.key) {
@@ -122,7 +130,8 @@ impl Remote {
         let tile = match reply {
             Reply::Busy => return,
             Reply::Missing => {
-                self.changed |= self.verified.remove(&key).is_some();
+                let removed = self.verified.remove(&key).is_some();
+                self.mark_changed(removed);
                 self.retry.insert(key, now + Duration::from_secs(10));
                 return;
             }
@@ -168,10 +177,11 @@ impl Remote {
         };
         if let Some(tile) = tile {
             let rev = tile.revision;
-            self.changed |= self
+            let updated = self
                 .verified
                 .insert(key, tile)
                 .is_none_or(|old| old.revision != rev);
+            self.mark_changed(updated);
             self.retry.insert(key, now + Duration::from_secs(30));
         }
     }
@@ -194,6 +204,10 @@ impl Client {
 
     pub fn server_tiles(&self) -> &Tiles {
         &self.horizon.verified
+    }
+
+    pub fn server_tiles_revision(&self) -> u64 {
+        self.horizon.revision
     }
 }
 
@@ -226,8 +240,10 @@ mod tests {
         assert!(remote.verified.is_empty());
         remote.receive(1, part(2, data.len()), &mut visits, now);
         assert_eq!(remote.verified[&key].samples, samples);
+        assert_eq!(remote.revision, 1);
         assert!(visits.visible.is_empty() && visits.current.is_empty());
         remote.reset();
+        assert_eq!(remote.revision, 2);
         let Some(ClientMessage::HorizonRequest { requests, .. }) =
             remote.request(&[key], &visits.warm, true, now)
         else {
@@ -237,16 +253,21 @@ mod tests {
         assert!(remote.verified.is_empty());
         remote.receive(2, Reply::Unchanged, &mut visits, now);
         assert!(remote.verified.contains_key(&key));
+        assert_eq!(remote.revision, 3);
         assert!(remote.request(&[key], &visits.warm, true, now).is_none());
         assert!(remote.wake.is_some());
         remote.request(&[key], &visits.warm, true, now + Duration::from_secs(31));
+        remote.receive(3, Reply::Unchanged, &mut visits, now + Duration::from_secs(31));
+        assert_eq!(remote.revision, 3);
+        remote.request(&[key], &visits.warm, true, now + Duration::from_secs(62));
         let Some(ClientMessage::HorizonRequest { cancel, .. }) =
-            remote.request(&[], &visits.warm, false, now + Duration::from_secs(31))
+            remote.request(&[], &visits.warm, false, now + Duration::from_secs(62))
         else {
             panic!()
         };
-        assert_eq!(cancel, [3]);
-        remote.receive(3, part(0, data.len()), &mut visits, now);
+        assert_eq!(cancel, [4]);
+        assert_eq!(remote.revision, 4);
+        remote.receive(4, part(0, data.len()), &mut visits, now);
         assert!(remote.verified.is_empty());
     }
     #[test]

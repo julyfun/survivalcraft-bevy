@@ -55,7 +55,7 @@ struct MapView {
     chunks_covered_all: bool,
     seed_cache: SeedCache,
     last_view: Option<(Vec2, f32, bool, bool, u8)>,
-    visits_revision: u64,
+    tile_revisions: (u64, u64),
     world: Option<[u8; 16]>,
     drag: Option<Vec2>,
     pinch: Option<f32>,
@@ -90,7 +90,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, chunks_covered_all: false, seed_cache: SeedCache::default(), last_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, chunks_covered_all: false, seed_cache: SeedCache::default(), last_view: None, tile_revisions: (0, 0), world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -241,20 +241,20 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     };
     if in_view_chunks { view.overlay_dirty = true; }
     if !cache.dirty_chunks.is_empty() { cache.dirty_chunks.clear(); }
-    let visits_revision = client.visits.revision;
-    let overlay_dirty = view.overlay_dirty || (!view.chunks_covered_all && visits_revision != view.visits_revision);
+    let tile_revisions = (client.visits.revision, client.server_tiles_revision());
+    let overlay_dirty = view.overlay_dirty || (!view.chunks_covered_all && tile_revisions != view.tile_revisions);
     if !view_dirty && !overlay_dirty { return; }
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
     let view = &mut *view;
     let Some((_, _, _, geo)) = view.geography.as_ref() else { return; };
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
-    let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, sky_light, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
+    let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, sky_light, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, server: client.server_tiles(), visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
     let shift = shift.filter(|_| !overlay_dirty);
     let (stats, exposed_chunks_only) = render_frame(&input, data, &mut view.seed_cache, shift);
     view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat, sky_light));
     view.chunks_covered_all = exposed_chunks_only && (shift.is_none() || view.chunks_covered_all);
-    view.visits_revision = visits_revision;
+    view.tile_revisions = tile_revisions;
     view.overlay_dirty = false;
     if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.seed_calls, stats.tiles_drawn); }
 }
@@ -267,6 +267,7 @@ pub struct RenderInput<'a> {
     pub tiles: &'a [u8; 1024],
     pub chunks: &'a std::collections::HashMap<IVec2, Box<[Option<crate::Surface>; 256]>>,
     pub current: &'a sc_client::visits::Tiles,
+    pub server: &'a sc_client::visits::Tiles,
     pub visible: &'a sc_client::visits::Tiles,
     pub pixels: &'a [u8],
     pub averages: &'a [Vec3],
@@ -532,9 +533,12 @@ fn render_overlay(input: &RenderInput<'_>, data: &mut [u8], keep: (u32, u32, u32
             if remaining == 0 { return (tiles_drawn, 0, false); }
         }
     }
-    let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep).map(|bounds| (tile, bounds))).collect();
-    visible.sort_unstable_by_key(|(tile, _)| tile.key.step);
-    for (tile, bounds) in visible {
+    let mut tiles: Vec<_> = input.server.values().map(|tile| (tile, 0u8))
+        .chain(input.visible.values().map(|tile| (tile, 1u8)))
+        .filter_map(|(tile, prio)| tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep).map(|bounds| (tile, prio, bounds)))
+        .collect();
+    tiles.sort_unstable_by_key(|(tile, prio, _)| (tile.key.step, *prio));
+    for (tile, _, bounds) in tiles {
         draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
         tiles_drawn += 1;
         if remaining == 0 { break; }
@@ -548,20 +552,25 @@ fn overlay_priority_and_seed_cache_work() {
     use std::sync::Arc;
     let geo = sc_core::noise::Geography::new(7, Default::default());
     let mut tiles = [0u8; 1024];
-    tiles[2] = 2; tiles[3] = 3; tiles[4] = 4;
+    tiles[2] = 2; tiles[3] = 3; tiles[4] = 4; tiles[5] = 5;
     let averages: Vec<_> = (0..256).map(|i| Vec3::new(i as f32 / 10., 0.5, 0.25)).collect();
     let mut chunk = sc_world::terrain::Chunk::empty();
     chunk.set(15, 50, 15, 3);
     let key = horizon::TileKey::at(IVec2::splat(-1), 1);
     let visible = HashMap::from([(key, Arc::new(horizon::Tile { key, revision: 1, samples: horizon::Samples::from_chunk(&chunk) }))]);
+    chunk.set(15, 55, 15, 5);
+    let server_fine = HashMap::from([(key, Arc::new(horizon::Tile { key, revision: 2, samples: horizon::Samples::from_chunk(&chunk) }))]);
+    let coarse_key = horizon::TileKey::at(IVec2::splat(-1), 2);
+    let server_coarse = HashMap::from([(coarse_key, Arc::new(horizon::Tile { key: coarse_key, revision: 2, samples: horizon::Samples::from_chunk(&chunk) }))]);
     chunk.set(15, 60, 15, 4);
-    let current = HashMap::from([(key, Arc::new(horizon::Tile { key, revision: 2, samples: horizon::Samples::from_chunk(&chunk) }))]);
+    let current = HashMap::from([(key, Arc::new(horizon::Tile { key, revision: 3, samples: horizon::Samples::from_chunk(&chunk) }))]);
     let mut cols = Box::new([None; 256]);
     cols[255] = Some(crate::Surface { sample: horizon::Sample { block_value: 2, height: 70, climate: 0, cover: horizon::Cover::None }, light: Some(15) });
     let chunks = HashMap::from([(IVec2::splat(-1), cols)]);
     let mut cache = SeedCache::default();
+    let empty = HashMap::new();
     for zoom in [0.37, 1.73, 3.5] {
-        let input = RenderInput { geo: &geo, flat: false, seed_available: true, sky_light: 15, tiles: &tiles, chunks: &chunks, current: &current, visible: &visible, pixels: &[], averages: &averages, center: Vec2::splat(-0.5), zoom };
+        let input = RenderInput { geo: &geo, flat: false, seed_available: true, sky_light: 15, tiles: &tiles, chunks: &chunks, current: &current, server: &empty, visible: &visible, pixels: &[], averages: &averages, center: Vec2::splat(-0.5), zoom };
         let mut out = vec![0; (W * H * 4) as usize];
         let (px, py) = (pixel_span(-1, 0, input.center.x, W, zoom), pixel_span(-1, 0, input.center.y, H, zoom));
         let sample_px = |buf: &[u8]| buf[((py.start * W + px.start) * 4) as usize..][..4].to_vec();
@@ -579,16 +588,21 @@ fn overlay_priority_and_seed_cache_work() {
         let no_chunks = RenderInput { chunks: &HashMap::new(), ..input };
         render_map(&no_chunks, &mut out, &mut cache);
         let current_rgba = sample_px(&out);
-        let visible_only = RenderInput { current: &HashMap::new(), ..no_chunks };
+        let visible_only = RenderInput { current: &empty, ..no_chunks };
         render_map(&visible_only, &mut out, &mut cache);
         let visible_rgba = sample_px(&out);
+        render_map(&RenderInput { server: &server_fine, ..visible_only }, &mut out, &mut cache);
+        let server_rgba = sample_px(&out);
+        render_map(&RenderInput { server: &server_coarse, ..visible_only }, &mut out, &mut cache);
+        assert_eq!(sample_px(&out), visible_rgba);
         let mut dark = vec![0; (W * H * 4) as usize];
         let dark_stats = render_map(&RenderInput { sky_light: 3, ..visible_only }, &mut dark, &mut cache);
         assert_eq!(dark_stats.seed_calls, 0);
         assert!(sample_px(&dark)[..3].iter().zip(&visible_rgba[..3]).all(|(d, b)| d < b));
         if zoom != 3.5 { assert!(dark[..3].iter().zip(&out[..3]).any(|(d, b)| d < b)); }
         assert_ne!(chunk_rgba, current_rgba);
-        assert_ne!(current_rgba, visible_rgba);
+        assert_ne!(current_rgba, server_rgba);
+        assert_ne!(server_rgba, visible_rgba);
         assert_eq!(chunk_rgba, rgba_of(shade(&input, chunks[&IVec2::splat(-1)][255].unwrap().sample, 15).3, [255; 3], 1.));
     }
 }
