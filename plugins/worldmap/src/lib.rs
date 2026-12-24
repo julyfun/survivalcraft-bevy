@@ -117,12 +117,23 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
             if terrain.chunks.contains_key(&key) || upload.dirty_upload.contains(&key) { continue; }
             let columns = std::array::from_fn(|i| chunk.columns[i].as_ref().and_then(|s| {
                 let cover = match s.cover { 0 => sc_world::horizon::Cover::None, 1 => sc_world::horizon::Cover::Snow, _ => return None };
-                Some(Surface { sample: Sample { block_value: s.block_value, height: s.height, climate: s.climate, cover }, light: s.light })
+                Some(Surface { sample: Sample { block_value: s.block_value, height: s.height, climate: s.climate, cover }, light: None })
             }));
             cache.chunks.insert(key, Box::new(columns));
             cache.revisions.remove(&key);
             if game.map_open { cache.dirty_chunks.push(key); }
         }
+    }
+    if cache.revisions.keys().any(|k| !terrain.chunks.contains_key(k)) {
+        let cache = &mut *cache;
+        cache.revisions.retain(|k, _| {
+            if terrain.chunks.contains_key(k) { return true; }
+            if let Some(columns) = cache.chunks.get_mut(k) {
+                for slot in columns.iter_mut().flatten() { slot.light = None; }
+                if game.map_open { cache.dirty_chunks.push(*k); }
+            }
+            false
+        });
     }
     let start = bevy::platform::time::Instant::now();
     for (&key, chunk) in &terrain.chunks {

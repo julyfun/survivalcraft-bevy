@@ -8,7 +8,7 @@ use crate::SurfaceCache;
 const W: u32 = 512;
 const H: u32 = 320;
 const SEED_TILE: i32 = 32;
-const SEED_TILE_BYTES: usize = (SEED_TILE * SEED_TILE * 4) as usize;
+const SEED_TILE_BYTES: usize = (SEED_TILE * SEED_TILE * 3) as usize;
 const SEED_CACHE_MAX_TILES: usize = 4096;
 const EMPTY_RGBA: [u8; 4] = [35, 35, 31, 255];
 
@@ -54,7 +54,7 @@ struct MapView {
     overlay_dirty: bool,
     chunks_covered_all: bool,
     seed_cache: SeedCache,
-    last_view: Option<(Vec2, f32, bool, bool)>,
+    last_view: Option<(Vec2, f32, bool, bool, u8)>,
     visits_revision: u64,
     world: Option<[u8; 16]>,
     drag: Option<Vec2>,
@@ -222,13 +222,14 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
         view.invalidate();
         view.geography = Some((terrain.seed, continent, terrain.flat, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
+    let sky_light = sc_world::lighting::sky(terrain.environment.sky, terrain.environment.moon);
     let view_shift = view.last_view
-        .filter(|&(_, zoom, seed, flat)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
-        .map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
+        .filter(|&(_, zoom, seed, flat, sky)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat && sky == sky_light)
+        .map(|(center, _, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
     let view_dirty = view_shift != Some(IVec2::ZERO);
     let shift = view_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H);
     let center = match (shift, view.last_view) {
-        (Some(s), Some((prev, _, _, _))) => prev + s.as_vec2() / view.zoom,
+        (Some(s), Some((prev, _, _, _, _))) => prev + s.as_vec2() / view.zoom,
         _ => view.center,
     };
     let in_view_chunks = !view.overlay_dirty && !cache.dirty_chunks.is_empty() && {
@@ -238,7 +239,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
         let cz1 = (world_coord(H - 1, center.y, H, view.zoom).floor() as i32).div_euclid(16);
         cache.dirty_chunks.iter().any(|k| (cx0..=cx1).contains(&k.x) && (cz0..=cz1).contains(&k.y))
     };
-    view.overlay_dirty |= in_view_chunks;
+    if in_view_chunks { view.overlay_dirty = true; }
     if !cache.dirty_chunks.is_empty() { cache.dirty_chunks.clear(); }
     let visits_revision = client.visits.revision;
     let overlay_dirty = view.overlay_dirty || (!view.chunks_covered_all && visits_revision != view.visits_revision);
@@ -248,10 +249,10 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let view = &mut *view;
     let Some((_, _, _, geo)) = view.geography.as_ref() else { return; };
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
-    let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
+    let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, sky_light, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
     let shift = shift.filter(|_| !overlay_dirty);
     let (stats, exposed_chunks_only) = render_frame(&input, data, &mut view.seed_cache, shift);
-    view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+    view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat, sky_light));
     view.chunks_covered_all = exposed_chunks_only && (shift.is_none() || view.chunks_covered_all);
     view.visits_revision = visits_revision;
     view.overlay_dirty = false;
@@ -262,6 +263,7 @@ pub struct RenderInput<'a> {
     pub geo: &'a sc_core::noise::Geography,
     pub flat: bool,
     pub seed_available: bool,
+    pub sky_light: u8,
     pub tiles: &'a [u8; 1024],
     pub chunks: &'a std::collections::HashMap<IVec2, Box<[Option<crate::Surface>; 256]>>,
     pub current: &'a sc_client::visits::Tiles,
@@ -328,20 +330,30 @@ fn pixel_span(lo: i32, hi: i32, center: f32, dim: u32, zoom: f32) -> Range<u32> 
     a..b
 }
 
-fn shade(input: &RenderInput<'_>, sample: horizon::Sample, light: Option<u8>, known: bool) -> (usize, [u8; 3], f32, [u8; 3]) {
+#[inline]
+fn light_factor(level: u8) -> f32 {
+    (level as f32 / 15.).clamp(0.15, 1.)
+}
+
+fn shade(input: &RenderInput<'_>, sample: horizon::Sample, light: u8) -> (usize, [u8; 3], f32, [u8; 3]) {
     let top = sample.top_value();
     let slot = sc_render::render::face_slot(input.tiles, top, 4) as usize;
     let (t, h) = terrain::unpack_climate(sample.climate);
     let tint = terrain::tint_srgb((top & 1023) as u16, t, h, sample.height as i32, true);
-    let brightness = if known { 1. } else { 0.62 } * light.map_or(1., |n| (n as f32 / 15.).clamp(0.15, 1.));
     let base = input.averages.get(slot).map_or([0; 3], |c| [(c.x * 255.) as u8, (c.y * 255.) as u8, (c.z * 255.) as u8]);
-    (slot, tint, brightness, base)
+    (slot, tint, light_factor(light), base)
+}
+
+#[inline]
+fn rgb_of(base: [u8; 3], tint: [u8; 3], brightness: f32) -> [u8; 3] {
+    let scale = brightness / 255.;
+    [(base[0] as f32 * tint[0] as f32 * scale).clamp(0., 255.) as u8, (base[1] as f32 * tint[1] as f32 * scale).clamp(0., 255.) as u8, (base[2] as f32 * tint[2] as f32 * scale).clamp(0., 255.) as u8]
 }
 
 #[inline]
 fn rgba_of(base: [u8; 3], tint: [u8; 3], brightness: f32) -> [u8; 4] {
-    let scale = brightness / 255.;
-    [(base[0] as f32 * tint[0] as f32 * scale).clamp(0., 255.) as u8, (base[1] as f32 * tint[1] as f32 * scale).clamp(0., 255.) as u8, (base[2] as f32 * tint[2] as f32 * scale).clamp(0., 255.) as u8, 255]
+    let [r, g, b] = rgb_of(base, tint, brightness);
+    [r, g, b, 255]
 }
 
 fn write_span(input: &RenderInput<'_>, data: &mut [u8], y: u32, xs: Range<u32>, shaded: (usize, [u8; 3], f32, [u8; 3]), atlas_width: usize, remaining: &mut usize) {
@@ -383,15 +395,16 @@ fn generate_seed_tile(input: &RenderInput<'_>, tile_xz: IVec2, step: i32) -> Box
         let cz = origin.y + lz * step;
         for lx in 0..SEED_TILE {
             let cx = origin.x + lx * step;
-            let (_, tint, brightness, base) = shade(input, horizon::sample(input.geo, input.flat, IVec2::new(cx, cz)), None, false);
-            let o = ((lz * SEED_TILE + lx) * 4) as usize;
-            buf[o..o + 4].copy_from_slice(&rgba_of(base, tint, brightness));
+            let (_, tint, _, base) = shade(input, horizon::sample(input.geo, input.flat, IVec2::new(cx, cz)), 15);
+            let o = ((lz * SEED_TILE + lx) * 3) as usize;
+            buf[o..o + 3].copy_from_slice(&rgb_of(base, tint, 1.));
         }
     }
     buf
 }
 
 fn blit_seed_tile(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, step: i32, (xs, ys): (Range<u32>, Range<u32>), tile: &[u8]) {
+    let scale = (0.62 * light_factor(input.sky_light) * 256.).round() as u32;
     for y in ys {
         let lz = (world_coord(y, input.center.y, H, input.zoom).floor() as i32 - origin.y).div_euclid(step).clamp(0, SEED_TILE - 1) as usize;
         let row = lz * SEED_TILE as usize;
@@ -399,8 +412,11 @@ fn blit_seed_tile(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, step:
             let o = ((y * W + x) * 4) as usize;
             if data[o + 3] != 0 { continue; }
             let lx = (world_coord(x, input.center.x, W, input.zoom).floor() as i32 - origin.x).div_euclid(step).clamp(0, SEED_TILE - 1) as usize;
-            let src = (row + lx) * 4;
-            data[o..o + 4].copy_from_slice(&tile[src..src + 4]);
+            let src = (row + lx) * 3;
+            data[o] = ((u32::from(tile[src]) * scale) >> 8) as u8;
+            data[o + 1] = ((u32::from(tile[src + 1]) * scale) >> 8) as u8;
+            data[o + 2] = ((u32::from(tile[src + 2]) * scale) >> 8) as u8;
+            data[o + 3] = 255;
         }
     }
 }
@@ -467,7 +483,7 @@ fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, st
                 if data[offset + 3] != 0 { continue; }
                 let gx = (world_coord(x, input.center.x, W, input.zoom).floor() as i32 - origin.x).div_euclid(step);
                 if let Some(surface) = surface_at((gx + 16 * gz) as usize) {
-                    let (_, tint, brightness, base) = shade(input, surface.sample, surface.light, true);
+                    let (_, tint, brightness, base) = shade(input, surface.sample, surface.light.unwrap_or(input.sky_light));
                     data[offset..offset + 4].copy_from_slice(&rgba_of(base, tint, brightness));
                     *remaining -= 1;
                     if *remaining == 0 { return; }
@@ -486,7 +502,7 @@ fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, st
                 let Some(surface) = surface_at((gx + 16 * gz) as usize) else { continue; };
                 let cxs = pixel_span(origin.x + gx * step, origin.x + (gx + 1) * step, input.center.x, W, input.zoom);
                 if cxs.is_empty() || !cys.clone().any(|y| cxs.clone().any(|x| data[((y * W + x) * 4 + 3) as usize] == 0)) { continue; }
-                let shaded = shade(input, surface.sample, surface.light, true);
+                let shaded = shade(input, surface.sample, surface.light.unwrap_or(input.sky_light));
                 for y in cys.clone() { write_span(input, data, y, cxs.clone(), shaded, atlas_width, remaining); }
                 if *remaining == 0 { return; }
             }
@@ -545,7 +561,7 @@ fn overlay_priority_and_seed_cache_work() {
     let chunks = HashMap::from([(IVec2::splat(-1), cols)]);
     let mut cache = SeedCache::default();
     for zoom in [0.37, 1.73, 3.5] {
-        let input = RenderInput { geo: &geo, flat: false, seed_available: true, tiles: &tiles, chunks: &chunks, current: &current, visible: &visible, pixels: &[], averages: &averages, center: Vec2::splat(-0.5), zoom };
+        let input = RenderInput { geo: &geo, flat: false, seed_available: true, sky_light: 15, tiles: &tiles, chunks: &chunks, current: &current, visible: &visible, pixels: &[], averages: &averages, center: Vec2::splat(-0.5), zoom };
         let mut out = vec![0; (W * H * 4) as usize];
         let (px, py) = (pixel_span(-1, 0, input.center.x, W, zoom), pixel_span(-1, 0, input.center.y, H, zoom));
         let sample_px = |buf: &[u8]| buf[((py.start * W + px.start) * 4) as usize..][..4].to_vec();
@@ -563,10 +579,16 @@ fn overlay_priority_and_seed_cache_work() {
         let no_chunks = RenderInput { chunks: &HashMap::new(), ..input };
         render_map(&no_chunks, &mut out, &mut cache);
         let current_rgba = sample_px(&out);
-        render_map(&RenderInput { current: &HashMap::new(), ..no_chunks }, &mut out, &mut cache);
+        let visible_only = RenderInput { current: &HashMap::new(), ..no_chunks };
+        render_map(&visible_only, &mut out, &mut cache);
         let visible_rgba = sample_px(&out);
+        let mut dark = vec![0; (W * H * 4) as usize];
+        let dark_stats = render_map(&RenderInput { sky_light: 3, ..visible_only }, &mut dark, &mut cache);
+        assert_eq!(dark_stats.seed_calls, 0);
+        assert!(sample_px(&dark)[..3].iter().zip(&visible_rgba[..3]).all(|(d, b)| d < b));
+        if zoom != 3.5 { assert!(dark[..3].iter().zip(&out[..3]).any(|(d, b)| d < b)); }
         assert_ne!(chunk_rgba, current_rgba);
         assert_ne!(current_rgba, visible_rgba);
-        assert_eq!(chunk_rgba, rgba_of(shade(&input, chunks[&IVec2::splat(-1)][255].unwrap().sample, Some(15), true).3, [255; 3], 1.));
+        assert_eq!(chunk_rgba, rgba_of(shade(&input, chunks[&IVec2::splat(-1)][255].unwrap().sample, 15).3, [255; 3], 1.));
     }
 }
