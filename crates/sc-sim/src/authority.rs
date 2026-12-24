@@ -826,11 +826,10 @@ impl Core {
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
             let time = core.simulation.time();
-            // In a dry browser world, weather alone doesn't need the previous
-            // session's terrain cache. Stream those chunks normally on demand.
-            let restore_weather_chunks = time.weather.enabled
-                && (!cfg!(all(target_arch = "wasm32", feature = "web-preview"))
-                    || time.weather.precipitation_started(time.elapsed));
+            // Dry weather alone doesn't need the previous session's terrain cache;
+            // stream those chunks normally on demand.
+            let restore_weather_chunks =
+                time.weather.enabled && time.weather.precipitation_started(time.elapsed);
             if restore_weather_chunks
                 || core.simulation.moving_active().next().is_some()
                 || core.simulation.spread_state().has_work()
