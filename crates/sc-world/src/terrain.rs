@@ -489,33 +489,92 @@ impl Terrain {
         chosen
     }
     pub fn ensure(&mut self, k: IVec2) {
-        if self.chunks.contains_key(&k) {
+        if self.replica || self.chunks.contains_key(&k) {
             return;
         }
+        let storage = self
+            .storage
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (chunk, error) = build_chunk(
+            &self.geo,
+            self.seed,
+            self.flat,
+            self.source.as_ref(),
+            storage,
+            k,
+        );
+        if let Some(error) = error {
+            self.storage_error.get_or_insert(error);
+        }
+        self.chunks.insert(k, chunk);
+        self.light_dirty.insert(k, 0..sc_core::WORLD_HEIGHT);
+    }
+
+    pub fn ensure_many(&mut self, keys: &[IVec2]) {
         if self.replica {
             return;
         }
-        let imported = self
-            .source
-            .as_ref()
-            .and_then(|source| match source.chunk(k) {
-                Ok(c) => c,
-                Err(e) => {
-                    error!("Failed to read original chunk {k:?}: {e}");
-                    None
-                }
-            });
-        let mut chunk = imported.unwrap_or_else(|| self.generate(k));
-        if let Err(error) = self
-            .storage_mut()
-            .visit_edits(k, |x, y, z, v| chunk.set_value(x, y, z, v))
-        {
-            self.storage_error
-                .get_or_insert_with(|| format!("Cannot load terrain chunk {k}: {error}"));
+        let mut seen = HashSet::new();
+        let missing: Vec<_> = keys
+            .iter()
+            .copied()
+            .filter(|&k| !self.chunks.contains_key(&k) && seen.insert(k))
+            .collect();
+        if missing.is_empty() {
+            return;
         }
-        chunk.compact();
-        self.chunks.insert(k, chunk);
-        self.light_dirty.insert(k, 0..sc_core::WORLD_HEIGHT);
+        let (geo, seed, flat, source) = (&self.geo, self.seed, self.flat, self.source.as_ref());
+        let storage: &crate::region_store::Store = self
+            .storage
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let workers = if source.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(missing.len())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                1
+            }
+        } else {
+            1
+        };
+        let built: Vec<_> = if workers > 1 {
+            let chunk_size = missing.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for slice in missing.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        slice
+                            .iter()
+                            .map(|&k| (k, build_chunk(geo, seed, flat, None, storage, k)))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
+            })
+        } else {
+            missing
+                .iter()
+                .map(|&k| (k, build_chunk(geo, seed, flat, source, storage, k)))
+                .collect()
+        };
+        self.chunks.reserve(built.len());
+        self.light_dirty.reserve(built.len());
+        for (k, (chunk, error)) in built {
+            if let Some(error) = error {
+                self.storage_error.get_or_insert(error);
+            }
+            self.chunks.insert(k, chunk);
+            self.light_dirty.insert(k, 0..sc_core::WORLD_HEIGHT);
+        }
     }
     pub fn storage(&self) -> std::sync::MutexGuard<'_, crate::region_store::Store> {
         self.storage
@@ -526,13 +585,6 @@ impl Terrain {
         self.storage
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-    fn generate(&self, k: IVec2) -> Chunk {
-        if self.flat {
-            crate::generation::flat(&self.geo, k)
-        } else {
-            crate::generation::continent(&self.geo, self.seed, k)
-        }
     }
     pub fn get(&self, p: IVec3) -> u16 {
         if !sc_core::is_valid_y(p.y) {
@@ -675,6 +727,36 @@ impl Terrain {
         crate::raycast::cast(self, start, dir, crate::raycast::Mode::Interaction, 6.)
     }
 }
+fn build_chunk(
+    geo: &Geography,
+    seed: u32,
+    flat: bool,
+    source: Option<&crate::regions::SourceWorld>,
+    storage: &crate::region_store::Store,
+    k: IVec2,
+) -> (Chunk, Option<String>) {
+    let imported = source.and_then(|source| match source.chunk(k) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("Failed to read original chunk {k:?}: {e}");
+            None
+        }
+    });
+    let mut chunk = imported.unwrap_or_else(|| {
+        if flat {
+            crate::generation::flat(geo, k)
+        } else {
+            crate::generation::continent(geo, seed, k)
+        }
+    });
+    let error = storage
+        .visit_edits(k, |x, y, z, v| chunk.set_value(x, y, z, v))
+        .err()
+        .map(|error| format!("Cannot load terrain chunk {k}: {error}"));
+    chunk.compact();
+    (chunk, error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,5 +863,35 @@ mod tests {
         );
         assert_eq!(world.get(IVec3::new(-1, 64, 0)), 8);
         assert_eq!(world.get(IVec3::new(-1, 63, 0)), 2);
+    }
+
+    #[test]
+    fn ensure_many_matches_sequential_ensure() {
+        let mut seq = Terrain::new(12145, false);
+        let mut par = Terrain::new(12145, false);
+        let keys = [
+            IVec2::new(-2, 1),
+            IVec2::new(0, 0),
+            IVec2::new(-2, 1),
+            IVec2::new(3, -1),
+            IVec2::new(1, 2),
+        ];
+        seq.edit(IVec3::new(0, 70, 0), 42);
+        par.edit(IVec3::new(0, 70, 0), 42);
+        seq.chunks.clear();
+        par.chunks.clear();
+        seq.light_dirty.clear();
+        par.light_dirty.clear();
+        for &k in &keys {
+            seq.ensure(k);
+        }
+        par.ensure_many(&keys);
+        assert_eq!(par.chunks.len(), seq.chunks.len());
+        assert_eq!(par.light_dirty, seq.light_dirty);
+        for (&k, expected) in &seq.chunks {
+            let actual = &par.chunks[&k];
+            assert_eq!(actual.climate, expected.climate);
+            assert!((0..65536).all(|i| actual.cells.value(i) == expected.cells.value(i)));
+        }
     }
 }

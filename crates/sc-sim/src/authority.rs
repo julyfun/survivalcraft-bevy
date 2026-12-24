@@ -842,22 +842,29 @@ impl Core {
                 || !core.simulation.deferred_blasts().is_empty()
                 || core.simulation.has_meters()
             {
-                let mut verified = BTreeSet::new();
+                let mut chunks = Vec::with_capacity(saved.loaded_chunks.len());
                 for [x, z] in saved.loaded_chunks {
                     if x.unsigned_abs() > 62500 || z.unsigned_abs() > 62500 {
                         return Err("Invalid saved loaded chunk".into());
                     }
-                    let chunk = IVec2::new(x, z);
-                    if preload_chunks {
-                        core.simulation.terrain_mut().ensure(chunk);
-                    } else if !core.simulation.terrain().chunks.contains_key(&chunk)
-                        && verified.insert((x, z))
-                    {
-                        core.simulation
-                            .terrain()
-                            .storage()
-                            .verify_chunk(chunk)
-                            .map_err(|error| format!("Cannot load terrain chunk {chunk}: {error}"))?;
+                    chunks.push(IVec2::new(x, z));
+                }
+                if preload_chunks {
+                    core.simulation.terrain_mut().ensure_many(&chunks);
+                } else {
+                    let mut verified = BTreeSet::new();
+                    for chunk in chunks {
+                        if !core.simulation.terrain().chunks.contains_key(&chunk)
+                            && verified.insert(chunk.to_array())
+                        {
+                            core.simulation
+                                .terrain()
+                                .storage()
+                                .verify_chunk(chunk)
+                                .map_err(|error| {
+                                    format!("Cannot load terrain chunk {chunk}: {error}")
+                                })?;
+                        }
                     }
                 }
             }
