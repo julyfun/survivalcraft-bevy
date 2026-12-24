@@ -221,11 +221,12 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
         .filter(|&(_, zoom, seed, flat)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
         .map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
     let view_dirty = view_shift != Some(IVec2::ZERO);
-    let center = match (view_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H), view.last_view) {
+    let shift = view_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H);
+    let center = match (shift, view.last_view) {
         (Some(s), Some((prev, _, _, _))) => prev + s.as_vec2() / view.zoom,
         _ => view.center,
     };
-    let in_view_chunks = !view_dirty && !view.overlay_dirty && !cache.dirty_chunks.is_empty() && {
+    let in_view_chunks = !view.overlay_dirty && !cache.dirty_chunks.is_empty() && {
         let cx0 = (world_coord(0, center.x, W, view.zoom).floor() as i32).div_euclid(16);
         let cx1 = (world_coord(W - 1, center.x, W, view.zoom).floor() as i32).div_euclid(16);
         let cz0 = (world_coord(0, center.y, H, view.zoom).floor() as i32).div_euclid(16);
@@ -243,13 +244,13 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let Some((_, _, _, geo)) = view.geography.as_ref() else { return; };
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
     let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
-    let (tiles_drawn, remaining, chunks_covered_all) = render_overlay(&input, data);
-    let seed_calls = if remaining > 0 { fill_seed_tiles(&input, data, &mut view.seed_cache) } else { 0 };
+    let shift = shift.filter(|_| !overlay_dirty);
+    let (stats, exposed_chunks_only) = render_frame(&input, data, &mut view.seed_cache, shift);
     view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
-    view.chunks_covered_all = chunks_covered_all;
+    view.chunks_covered_all = exposed_chunks_only && (shift.is_none() || view.chunks_covered_all);
     view.visits_revision = visits_revision;
     view.overlay_dirty = false;
-    if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., seed_calls, tiles_drawn); }
+    if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., stats.seed_calls, stats.tiles_drawn); }
 }
 
 pub struct RenderInput<'a> {
@@ -270,9 +271,39 @@ pub struct RenderInput<'a> {
 pub struct RenderStats { pub seed_calls: usize, pub tiles_drawn: usize }
 
 pub fn render_map(input: &RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache) -> RenderStats {
-    let (tiles_drawn, remaining, _) = render_overlay(input, data);
-    let seed_calls = if remaining > 0 { fill_seed_tiles(input, data, seed_cache) } else { 0 };
-    RenderStats { seed_calls, tiles_drawn }
+    render_frame(input, data, seed_cache, None).0
+}
+
+fn prepare_frame(data: &mut [u8], shift: Option<IVec2>) -> ((u32, u32, u32, u32), usize) {
+    let Some(shift) = shift else {
+        data.fill(0);
+        return ((0, 0, 0, 0), (W * H) as usize);
+    };
+    let (left, top) = ((-shift.x).max(0) as u32, (-shift.y).max(0) as u32);
+    let (right, bottom) = ((W as i32 - shift.x.max(0)) as u32, (H as i32 - shift.y.max(0)) as u32);
+    for row in 0..bottom - top {
+        let y = if shift.y >= 0 { top + row } else { bottom - 1 - row };
+        let src = (((y as i32 + shift.y) as u32 * W + (left as i32 + shift.x) as u32) * 4) as usize;
+        let dst = ((y * W + left) * 4) as usize;
+        data.copy_within(src..src + ((right - left) * 4) as usize, dst);
+    }
+    for y in 0..H {
+        let row = (y * W * 4) as usize;
+        if y < top || y >= bottom {
+            data[row..row + (W * 4) as usize].fill(0);
+        } else {
+            data[row..row + (left * 4) as usize].fill(0);
+            data[row + (right * 4) as usize..row + (W * 4) as usize].fill(0);
+        }
+    }
+    ((left, top, right, bottom), (W * H - (right - left) * (bottom - top)) as usize)
+}
+
+fn render_frame(input: &RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache, shift: Option<IVec2>) -> (RenderStats, bool) {
+    let (keep, remaining) = prepare_frame(data, shift);
+    let (tiles_drawn, remaining, chunks_covered_all) = render_overlay(input, data, keep, remaining);
+    let seed_calls = if remaining > 0 { fill_seed_tiles(input, data, seed_cache, keep) } else { 0 };
+    (RenderStats { seed_calls, tiles_drawn }, chunks_covered_all)
 }
 
 #[inline]
@@ -369,7 +400,7 @@ fn blit_seed_tile(input: &RenderInput<'_>, data: &mut [u8], origin: IVec2, step:
     }
 }
 
-fn fill_seed_tiles(input: &RenderInput<'_>, data: &mut [u8], cache: &mut SeedCache) -> usize {
+fn fill_seed_tiles(input: &RenderInput<'_>, data: &mut [u8], cache: &mut SeedCache, keep: (u32, u32, u32, u32)) -> usize {
     if !input.seed_available {
         for px in data.chunks_exact_mut(4) {
             if px[3] == 0 { px.copy_from_slice(&EMPTY_RGBA); }
@@ -388,7 +419,7 @@ fn fill_seed_tiles(input: &RenderInput<'_>, data: &mut [u8], cache: &mut SeedCac
         for tx in tx0..=tx1 {
             let tile_xz = IVec2::new(tx, tz);
             let origin = tile_xz * span;
-            let Some(bounds) = tile_bounds(input, origin, span) else { continue; };
+            let Some(bounds) = tile_bounds(input, origin, span, keep) else { continue; };
             if !bounds.1.clone().any(|y| bounds.0.clone().any(|x| data[((y * W + x) * 4 + 3) as usize] == 0)) { continue; }
             if let Some(tile) = cache.touch((tile_xz, lod)) {
                 blit_seed_tile(input, data, origin, step, bounds, tile);
@@ -414,10 +445,10 @@ fn fill_seed_tiles(input: &RenderInput<'_>, data: &mut [u8], cache: &mut SeedCac
     seed_calls
 }
 
-fn tile_bounds(input: &RenderInput<'_>, origin: IVec2, span: i32) -> Option<(Range<u32>, Range<u32>)> {
+fn tile_bounds(input: &RenderInput<'_>, origin: IVec2, span: i32, (left, top, right, bottom): (u32, u32, u32, u32)) -> Option<(Range<u32>, Range<u32>)> {
     let xs = pixel_span(origin.x, origin.x + span, input.center.x, W, input.zoom);
     let ys = pixel_span(origin.y, origin.y + span, input.center.y, H, input.zoom);
-    (!xs.is_empty() && !ys.is_empty()).then_some((xs, ys))
+    (!xs.is_empty() && !ys.is_empty() && !(xs.start >= left && xs.end <= right && ys.start >= top && ys.end <= bottom)).then_some((xs, ys))
 }
 
 #[expect(clippy::too_many_arguments, reason = "tile rasterizer takes bounds, atlas width, remaining pixel count, and surface lookup")]
@@ -462,26 +493,25 @@ fn draw_visit(input: &RenderInput<'_>, data: &mut [u8], tile: &horizon::Tile, bo
     draw_tile_clipped(input, data, tile.key.origin(), i32::from(tile.key.step), bounds, atlas_width, remaining, |i| tile.samples.top(i).map(|sample| crate::Surface { sample, light: None }));
 }
 
-fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize, bool) {
-    data.fill(0);
-    let mut remaining = (W * H) as usize;
+fn render_overlay(input: &RenderInput<'_>, data: &mut [u8], keep: (u32, u32, u32, u32), mut remaining: usize) -> (usize, usize, bool) {
+    if remaining == 0 { return (0, 0, true); }
     let atlas_width = (input.pixels.len() / 4).isqrt();
     let mut tiles_drawn = 0;
     for (&key, columns) in input.chunks {
-        if let Some(bounds) = tile_bounds(input, key * 16, 16) {
+        if let Some(bounds) = tile_bounds(input, key * 16, 16, keep) {
             draw_tile_clipped(input, data, key * 16, 1, bounds, atlas_width, &mut remaining, |i| columns[i]);
             tiles_drawn += 1;
             if remaining == 0 { return (tiles_drawn, 0, true); }
         }
     }
     for tile in input.current.values() {
-        if let Some(bounds) = tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step)) {
+        if let Some(bounds) = tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep) {
             draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
             tiles_drawn += 1;
             if remaining == 0 { return (tiles_drawn, 0, false); }
         }
     }
-    let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step)).map(|bounds| (tile, bounds))).collect();
+    let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep).map(|bounds| (tile, bounds))).collect();
     visible.sort_unstable_by_key(|(tile, _)| tile.key.step);
     for (tile, bounds) in visible {
         draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
@@ -519,6 +549,11 @@ fn overlay_priority_and_seed_cache_work() {
         let second = render_map(&input, &mut out, &mut cache);
         assert_eq!(first.seed_calls > 0, zoom != 3.5);
         assert_eq!(second.seed_calls, 0);
+        let shift = IVec2::new(3, -2);
+        let mut shifted = vec![0; (W * H * 4) as usize];
+        render_frame(&RenderInput { center: input.center - shift.as_vec2() / zoom, ..input }, &mut shifted, &mut cache, None);
+        render_frame(&input, &mut shifted, &mut cache, Some(shift));
+        assert_eq!(out, shifted, "diagonal shift mismatch at zoom={zoom}");
         let chunk_rgba = sample_px(&out);
         let no_chunks = RenderInput { chunks: &HashMap::new(), ..input };
         render_map(&no_chunks, &mut out, &mut cache);
