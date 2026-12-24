@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use sc_client::{Session, client::Client};
-use sc_world::{horizon::{Cover, Sample, Samples}, terrain::{Chunk, Terrain}};
+use sc_world::{horizon::{Cover, Sample}, terrain::{Chunk, Terrain}};
 use std::collections::{HashMap, HashSet};
 pub mod view;
 
@@ -33,12 +33,32 @@ pub struct Surface {
     pub light: Option<u8>,
 }
 
-fn partial_top(chunk: &Chunk, i: usize) -> Option<Sample> {
+const OBSERVE_BUDGET_SECS: f32 = 0.0015;
+
+fn occupies(id: u16) -> bool {
+    !matches!(id, 0 | 61 | 197) && !sc_world::raycast::cross(id)
+}
+
+fn chunk_light(chunk: &Chunk, x: i32, height: u16, z: i32) -> Option<u8> {
+    let y = (i32::from(height) + 1).min(sc_core::WORLD_HEIGHT - 1);
+    if !chunk.known(y) { return None; }
+    chunk.light.as_ref().map(|l| l.get(x as usize, y, z as usize))
+}
+
+fn occupied_mask(chunk: &Chunk) -> u16 {
+    let sections = sc_core::WORLD_HEIGHT / 16;
+    let known_top = (0..sections).rev().find(|&sy| !chunk.known(sy * 16)).map_or(0, |sy| sy + 1);
+    chunk.matching_sections(occupies).filter(|&sy| sy >= known_top).fold(0u16, |m, sy| m | (1 << sy))
+}
+
+fn top_sample(chunk: &Chunk, mask: u16, i: usize) -> Option<Sample> {
     let (x, z) = ((i % 16) as i32, (i / 16) as i32);
-    for sy in (0..sc_core::WORLD_HEIGHT / 16).rev() {
-        if !chunk.known(sy * 16) { return None; }
+    let mut bits = mask;
+    while bits != 0 {
+        let sy = (15 - bits.leading_zeros()) as i32;
+        bits &= !(1 << sy);
         for (dy, id) in chunk.section_column(sy, x, z).into_iter().enumerate().rev() {
-            if matches!(id, 0 | 61 | 197) || sc_world::raycast::cross(id) { continue; }
+            if !occupies(id) { continue; }
             let y = sy * 16 + dy as i32;
             return Some(Sample {
                 height: y as u16,
@@ -53,13 +73,19 @@ fn partial_top(chunk: &Chunk, i: usize) -> Option<Sample> {
 
 #[cfg(test)]
 #[test]
-fn partial_surface_requires_known_space_above() {
+fn top_sample_requires_known_space_above_and_matches_horizon() {
     let mut chunk = Chunk::empty();
     chunk.set(0, 80, 0, 3);
+    chunk.set(1, 255, 0, 8);
+    chunk.set(2, 60, 0, 8);
+    chunk.set(2, 61, 0, 61);
+    let mask = occupied_mask(&chunk);
+    let horizon = sc_world::horizon::Samples::from_chunk(&chunk);
+    for i in 0..256 { assert_eq!(top_sample(&chunk, mask, i), horizon.top(i)); }
     chunk.hidden.push(2);
-    assert_eq!(partial_top(&chunk, 0).map(|sample| sample.height), Some(80));
+    assert_eq!(top_sample(&chunk, occupied_mask(&chunk), 0).map(|s| s.height), Some(80));
     chunk.hidden.push(10);
-    assert!(partial_top(&chunk, 0).is_none());
+    assert!(top_sample(&chunk, occupied_mask(&chunk), 0).is_none());
 }
 
 #[derive(Default)]
@@ -94,21 +120,34 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
             cache.revisions.remove(&key);
         }
     }
+    let start = bevy::platform::time::Instant::now();
     for (&key, chunk) in &terrain.chunks {
         let version = (client.revision(key), chunk.light_revision);
-        if cache.revisions.get(&key) == Some(&version) { continue; }
-        let samples = chunk.complete().then(|| Samples::from_chunk(chunk));
-        let previous = cache.chunks.get(&key);
-        let columns = std::array::from_fn(|i| {
-            let sample = if let Some(samples) = &samples { samples.top(i) } else { partial_top(chunk, i) };
-            sample.map(|sample| {
-                let p = IVec3::new(key.x * 16 + (i % 16) as i32, (i32::from(sample.height) + 1).min(sc_core::WORLD_HEIGHT - 1), key.y * 16 + (i / 16) as i32);
-                Surface { sample, light: terrain.try_light_at(p) }
-            }).or_else(|| (!chunk.complete()).then(|| previous.and_then(|columns| columns[i])).flatten())
-        });
-        cache.chunks.insert(key, Box::new(columns));
+        let prev_version = cache.revisions.get(&key).copied();
+        if prev_version == Some(version) { continue; }
+        if prev_version.is_some_and(|(rev, _)| rev == version.0)
+            && let Some(columns) = cache.chunks.get_mut(&key)
+        {
+            for (i, slot) in columns.iter_mut().enumerate() {
+                if let Some(surface) = slot {
+                    surface.light = chunk_light(chunk, (i % 16) as i32, surface.sample.height, (i / 16) as i32);
+                }
+            }
+        } else {
+            let mask = occupied_mask(chunk);
+            let previous = cache.chunks.get(&key);
+            let complete = chunk.complete();
+            let columns = std::array::from_fn(|i| {
+                top_sample(chunk, mask, i).map(|sample| Surface {
+                    sample,
+                    light: chunk_light(chunk, (i % 16) as i32, sample.height, (i / 16) as i32),
+                }).or_else(|| (!complete).then(|| previous.and_then(|c| c[i])).flatten())
+            });
+            cache.chunks.insert(key, Box::new(columns));
+        }
         cache.revisions.insert(key, version);
         if game.rules.share_map { upload.dirty_upload.insert(key); }
+        if start.elapsed().as_secs_f32() >= OBSERVE_BUDGET_SECS { break; }
     }
     if game.rules.share_map && client.connected && !upload.dirty_upload.is_empty() && time.elapsed_secs_f64() - upload.last_upload >= 2.5 {
         let keys: Vec<_> = upload.dirty_upload.iter().copied().take(8).collect();
