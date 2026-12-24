@@ -98,7 +98,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         p.spawn((Node { width: Val::Px(806.), max_width: Val::Percent(100.), max_height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), aspect_ratio: Some(806. / 518.), padding: UiRect::all(Val::Px(12.)), border: UiRect::all(Val::Px(3.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() }, BorderColor::all(Color::srgb_u8(72, 69, 54)), BackgroundColor(Color::srgb_u8(110, 106, 83)))).with_children(|p| {
         p.spawn((MapFrame, Node { width: Val::Percent(100.), height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), border: UiRect::all(Val::Px(4.)), overflow: Overflow::clip(), ..default() }, BorderColor { top: Color::srgb_u8(65, 62, 50), left: Color::srgb_u8(65, 62, 50), right: Color::srgb_u8(157, 150, 119), bottom: Color::srgb_u8(157, 150, 119) }, BackgroundColor(Color::BLACK))).with_children(|p| {
             p.spawn((MapImage, ImageNode { image: handle, image_mode: NodeImageMode::Stretch, ..default() }, Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), min_width: Val::Px(0.), min_height: Val::Px(0.), ..default() }));
-            p.spawn((Avatar, ImageNode::default(), Node { position_type: PositionType::Absolute, width: Val::Px(24.), height: Val::Px(24.), ..default() }));
+            p.spawn((Avatar, ImageNode::default(), Node { display: Display::None, position_type: PositionType::Absolute, width: Val::Px(24.), height: Val::Px(24.), ..default() }));
         });
         });
     });
@@ -109,15 +109,16 @@ struct MapNodes<'w, 's> {
     frame: Query<'w, 's, Entity, With<MapFrame>>,
     image: Query<'w, 's, &'static ComputedNode, With<MapImage>>,
 }
-fn position_avatar(node: &mut Node, position: Vec2, size: Vec2, view: &MapView, open: bool) {
-    if !open {
+fn position_avatar(mut node: impl std::ops::DerefMut<Target = Node>, position: Vec2, size: Vec2, view: &MapView, open: bool) {
+    let Some(point) = open
+        .then(|| (position - view.center) * view.zoom * size / Vec2::new(W as f32, H as f32) + size / 2.)
+        .filter(|p| p.x >= 12. && p.y >= 12. && p.x < size.x - 12. && p.y < size.y - 12.)
+    else {
         if node.display != Display::None { node.display = Display::None; }
         return;
-    }
-    let point = (position - view.center) * view.zoom * size / Vec2::new(W as f32, H as f32) + size / 2.;
-    let display = if point.x >= 12. && point.y >= 12. && point.x < size.x - 12. && point.y < size.y - 12. { Display::Flex } else { Display::None };
+    };
     let (left, top) = (Val::Px(point.x - 12.), Val::Px(point.y - 12.));
-    if node.display != display { node.display = display; }
+    if node.display != Display::Flex { node.display = Display::Flex; }
     if node.left != left { node.left = left; }
     if node.top != top { node.top = top; }
 }
@@ -125,10 +126,10 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
     let Ok(frame) = nodes.frame.single() else { return; };
     let Ok(image) = nodes.image.single() else { return; };
     let size = image.size() * image.inverse_scale_factor();
-    for (entity, mut marker, mut node, mut image) in &mut avatars {
+    for (entity, mut marker, node, mut image) in &mut avatars {
         let player = client.shared_map_players.iter().find(|p| p.id == marker.id && p.id != client.id && game.rules.share_map);
         let Some(player) = player else { commands.entity(entity).despawn(); continue; };
-        position_avatar(&mut node, Vec2::new(player.x, player.z), size, &view, game.map_open);
+        position_avatar(node, Vec2::new(player.x, player.z), size, &view, game.map_open);
         if marker.skin != player.skin {
             *image = sc_ui_hud::ui::frontend::avatar_head(sc_ui_hud::ui::frontend::avatar_head_texture(&assets, &player.skin), 24.).0;
             marker.skin.clone_from(&player.skin);
@@ -149,8 +150,8 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
 
 fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapView>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
     if game.map_open && (!game.playing || !sc_ui_hud::survival_hud::available(&game)) { game.map_open = false; }
-    if !game.started || view.world != Some(client.world_id) {
-        if view.world.is_some() { view.invalidate(); }
+    if (!game.started || view.world != Some(client.world_id)) && view.world.is_some() {
+        view.invalidate();
         view.world = None;
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
@@ -166,8 +167,8 @@ fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, 
     for mut motion in &mut panels { if motion.open != open { motion.open = open; } }
     if let Ok(size) = image.single() {
         let size = size.size() * size.inverse_scale_factor();
-        for (mut node, mut image) in &mut avatars {
-            position_avatar(&mut node, pos, size, &view, open);
+        for (node, mut image) in &mut avatars {
+            position_avatar(node, pos, size, &view, open);
             if open && (view.avatar_skin != game.player_skin || image.image == Handle::default()) {
                 *image = sc_ui_hud::ui::frontend::avatar_head(sc_ui_hud::ui::frontend::avatar_head_texture(&assets, &game.player_skin), 24.).0;
                 view.avatar_skin.clone_from(&game.player_skin);
@@ -177,7 +178,11 @@ fn update_ui(game: Res<Session>, client: Res<Client>, assets: Res<AssetServer>, 
 }
 
 fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader<MouseWheel>, buttons: Res<ButtonInput<MouseButton>>, windows: Query<&Window>, touches: Res<Touches>, image: Query<(&ComputedNode, &UiGlobalTransform), With<MapImage>>) {
-    if !game.map_open { wheel.clear(); view.drag = None; view.pinch = None; return; }
+    if !game.map_open {
+        wheel.clear();
+        if view.drag.is_some() || view.pinch.is_some() { view.drag = None; view.pinch = None; }
+        return;
+    }
     let (Ok(window), Ok((node, transform))) = (windows.single(), image.single()) else { return; };
     let Some(inverse) = transform.try_inverse() else { return; };
     let size = node.size();
