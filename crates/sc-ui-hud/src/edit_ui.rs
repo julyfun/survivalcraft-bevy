@@ -151,6 +151,7 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
 }
 pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
     c.spawn((
+        sc_client::bridge::WorldScoped,
         Panel,
         crate::ui::panel_motion::Motion::dialog(),
         Visibility::Hidden,

@@ -34,6 +34,7 @@ fn node(x: f32, y: f32, width: f32, height: f32) -> Node {
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,

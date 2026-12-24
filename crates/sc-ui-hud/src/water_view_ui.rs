@@ -66,6 +66,7 @@ pub fn setup(
 ) {
     if audit.render {
         commands.spawn((
+            sc_client::bridge::WorldScoped,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.),
@@ -88,6 +89,7 @@ pub fn setup(
             .load("imported/Textures/SplashOverlay.png"),
     });
     commands.spawn((
+        sc_client::bridge::WorldScoped,
         Panel,
         MaterialNode(material),
         Node {

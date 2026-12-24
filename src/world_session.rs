@@ -12,7 +12,9 @@ fn despawn<T: Component>(world: &mut World) {
         .iter(world)
         .collect();
     for entity in entities {
-        world.despawn(entity);
+        if world.get_entity(entity).is_ok() {
+            world.despawn(entity);
+        }
     }
 }
 fn reset<T: Resource + Default>(world: &mut World) {
@@ -47,11 +49,8 @@ pub fn clear(world: &mut World) {
     }
     despawn::<sc_client::Player>(world);
     despawn::<sc_client::Sun>(world);
-    let mut atlas_cameras =
-        world.query_filtered::<&mut Camera, With<sc_render::fire_atlas::AtlasCamera>>();
-    for mut camera in atlas_cameras.iter_mut(world) {
-        camera.is_active = false;
-    }
+    despawn::<sc_client::bridge::WorldScoped>(world);
+    reset::<sc_client::bridge::PresentationStage>(world);
     sc_render::weather_view::clear(world);
     sc_render::weather_splash_view::clear(world);
     sc_render::thermometer_view::clear(world);
@@ -114,6 +113,7 @@ pub fn clear(world: &mut World) {
     reset::<sc_ui_hud::liquid_fog_ui::Presentation>(world);
     reset::<sc_ui_hud::inventory_ui::Gesture>(world);
     reset::<sc_ui_hud::creative_ui::CategoryDialog>(world);
+    reset::<sc_ui_hud::vital_stats_ui::DialogState>(world);
     reset::<sc_ui_hud::edit_ui::State>(world);
     if let Some(mut lightning) = world.get_resource_mut::<sc_render::lightning_view::Presentation>() {
         lightning.reset();

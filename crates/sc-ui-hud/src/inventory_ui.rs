@@ -160,14 +160,20 @@ fn placed(left: f32, top: f32) -> Node {
 #[derive(Resource)]
 pub struct CraftArrows(Vec<(u8, Handle<Image>)>);
 
-pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+pub fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    existing: Option<Res<CraftArrows>>,
+) {
     commands.init_resource::<Gesture>();
-    commands.insert_resource(CraftArrows(
-        crate::crafting_ui::layouts()
-            .iter()
-            .map(|v| (v.size, images.add(crate::crafting_ui::arrow(v))))
-            .collect(),
-    ));
+    if existing.is_none() {
+        commands.insert_resource(CraftArrows(
+            crate::crafting_ui::layouts()
+                .iter()
+                .map(|v| (v.size, images.add(crate::crafting_ui::arrow(v))))
+                .collect(),
+        ));
+    }
 }
 
 pub fn mount(
@@ -198,6 +204,7 @@ pub fn mount(
     };
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             if visible {
                 crate::ui::panel_motion::Motion::opening()
@@ -1061,6 +1068,7 @@ pub fn setup_drag(mut commands: Commands) {
     commands.init_resource::<DragDiagnostics>();
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             DragRoot,
             Visibility::Hidden,
             ZIndex(120),
@@ -1110,6 +1118,7 @@ pub fn setup_drag(mut commands: Commands) {
         });
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             DragTarget,
             Visibility::Hidden,
             ZIndex(119),

@@ -201,7 +201,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 pub fn setup_world(mut commands: Commands) {
     pause::setup(&mut commands);
     commands
-        .spawn((screen_root(), Hud, Visibility::Hidden, Pickable::IGNORE))
+        .spawn((sc_client::bridge::WorldScoped, screen_root(), Hud, Visibility::Hidden, Pickable::IGNORE))
         .with_children(|p| {
             p.spawn(crosshair());
             p.spawn(Node {

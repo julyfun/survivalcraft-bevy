@@ -40,6 +40,7 @@ pub struct Presentation {
     visual: u64,
     random: Random,
     mesh: Handle<Mesh>,
+    material: Handle<SkyMaterial>,
     pending: Vec<Pending>,
 }
 pub fn mesh(vertices: &[sc_core::Vertex]) -> Mesh {
@@ -76,28 +77,37 @@ pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
+    existing: Option<Res<Presentation>>,
 ) {
-    let handle = meshes.add(mesh(&[]));
+    let (mesh_handle, material) = if let Some(display) = existing {
+        (display.mesh.clone(), display.material.clone())
+    } else {
+        let handle = meshes.add(mesh(&[]));
+        let material = materials.add(crate::sky_material::material(None, AlphaMode::Add));
+        commands.insert_resource(Presentation {
+            vertices: 0,
+            sounds: 0,
+            received: 0,
+            audio_sink_observed: false,
+            last_sound: None,
+            last: 0,
+            visual: 0,
+            random: Random::new(1),
+            mesh: handle.clone(),
+            material: material.clone(),
+            pending: Vec::new(),
+        });
+        (handle, material)
+    };
     commands.spawn((
+        sc_client::bridge::WorldScoped,
         Bolt,
-        Mesh3d(handle.clone()),
-        MeshMaterial3d(materials.add(crate::sky_material::material(None, AlphaMode::Add))),
+        Mesh3d(mesh_handle),
+        MeshMaterial3d(material),
         Transform::default(),
-        Visibility::Visible,
+        Visibility::Hidden,
         bevy::camera::visibility::NoFrustumCulling,
     ));
-    commands.insert_resource(Presentation {
-        vertices: 0,
-        sounds: 0,
-        received: 0,
-        audio_sink_observed: false,
-        last_sound: None,
-        last: 0,
-        visual: 0,
-        random: Random::new(1),
-        mesh: handle,
-        pending: Vec::new(),
-    });
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {

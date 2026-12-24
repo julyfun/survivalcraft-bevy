@@ -155,6 +155,7 @@ pub fn setup(
     let atlas = assets.load("imported/Atlases/AtlasTexture.png");
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             MoreContents,
             Name::new("Creative more controls"),
             Node {

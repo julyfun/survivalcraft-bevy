@@ -140,6 +140,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     ] {
         let right = matches!(panel, Panel::More | Panel::Flight | Panel::Action);
         let mut button = commands.spawn((
+            sc_client::bridge::WorldScoped,
             panel,
             Button,
             Node {
@@ -225,6 +226,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     // belong to each widget; the complete measured row is centered together.
     let row = commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             VitalRow,
             Node {
                 position_type: PositionType::Absolute,

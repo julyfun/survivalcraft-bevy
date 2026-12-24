@@ -95,6 +95,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.init_resource::<Controls>();
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,

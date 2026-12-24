@@ -29,6 +29,7 @@ pub fn notice(reason: Notice, locale: &I18n) -> String {
 }
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
+        sc_client::bridge::WorldScoped,
         Sights,
         Node {
             position_type: PositionType::Absolute,

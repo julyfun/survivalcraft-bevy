@@ -465,11 +465,12 @@ pub fn update(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut previous: Local<Option<(u32, u8, u32)>>,
+    mut previous: Local<Option<(Entity, u32, u8, u32)>>,
     camera: Single<(&Transform, &Player), (Without<Hand>, Without<Held>)>,
     mut hand: Single<(&mut Transform, &mut Visibility), With<Hand>>,
     mut held: Single<
         (
+            Entity,
             &mut Transform,
             &mut Visibility,
             &mut Mesh3d,
@@ -532,21 +533,21 @@ pub fn update(
         let key = baked.map_or(v, |m| m.value);
         let light = world.display_light_at(camera.translation.floor().as_ivec3());
         let brightness = crate::render::dark_area_brightness().to_bits();
-        if previous.is_none_or(|(old_key, _, _)| old_key != key) {
+        if previous.is_none_or(|(old_entity, old_key, _, _)| old_entity != held.0 || old_key != key) {
             let texture = baked.map_or("Textures/Blocks.png", |m| {
                 m.texture(crate::draw_models::Mode::First)
             });
-            *held.3 = MeshMaterial3d(
+            *held.4 = MeshMaterial3d(
                 fog_materials.add(held_material(assets.load(format!("imported/{texture}")))),
             );
         }
-        if *previous != Some((key, light, brightness)) {
+        if *previous != Some((held.0, key, light, brightness)) {
             let mut mesh = held_mesh(v, crate::draw_models::Mode::First, &catalog);
             crate::item_lighting::shade(&mut mesh, key, light);
-            *held.2 = Mesh3d(meshes.add(mesh));
-            *previous = Some((key, light, brightness));
+            *held.3 = Mesh3d(meshes.add(mesh));
+            *previous = Some((held.0, key, light, brightness));
         }
-        *held.1 = Visibility::Visible;
+        *held.2 = Visibility::Visible;
         let aim = client
             .aim
             .as_ref()
@@ -580,9 +581,9 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
-        *held.0 = lag * local;
+        *held.1 = lag * local;
     } else {
-        *held.1 = Visibility::Hidden;
+        *held.2 = Visibility::Hidden;
     }
     if let Some((cell, progress)) = game
         .mining
@@ -629,14 +630,25 @@ pub fn update(
 }
 
 pub fn clear(world: &mut World) {
-    let Some(entity) = world.get_resource_mut::<MiningOverlay>().map(|mut overlay| {
+    let Some((entity, warmup)) = world.get_resource_mut::<MiningOverlay>().map(|mut overlay| {
         overlay.target = None;
-        overlay.entity
+        #[cfg(not(target_arch = "wasm32"))]
+        let warmup = overlay.warmup.take();
+        #[cfg(target_arch = "wasm32")]
+        let warmup: Option<[Entity; 3]> = None;
+        (overlay.entity, warmup)
     }) else {
         return;
     };
     if let Ok(mut entity) = world.get_entity_mut(entity) {
         entity.insert((Visibility::Hidden, Mesh3d::default()));
+    }
+    if let Some(entities) = warmup {
+        for entity in entities {
+            if world.get_entity(entity).is_ok() {
+                world.despawn(entity);
+            }
+        }
     }
 }
 

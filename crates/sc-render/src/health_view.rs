@@ -18,6 +18,7 @@ pub struct Details;
 pub fn setup(mut commands: Commands) {
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Message,
             Node {
                 position_type: PositionType::Absolute,

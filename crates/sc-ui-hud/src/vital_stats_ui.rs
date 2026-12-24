@@ -241,14 +241,25 @@ pub struct BarAtlas {
     linear: Handle<Image>,
 }
 
-pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Assets<Image>>) {
-    let atlas = images.reserve_handle();
-    commands.insert_resource(BarAtlas {
-        source: assets.load("imported/Atlases/AtlasTexture.png"),
-        linear: atlas.clone(),
-    });
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    images: Res<Assets<Image>>,
+    existing: Option<Res<BarAtlas>>,
+) {
+    let atlas = if let Some(existing) = existing {
+        existing.linear.clone()
+    } else {
+        let atlas = images.reserve_handle();
+        commands.insert_resource(BarAtlas {
+            source: assets.load("imported/Atlases/AtlasTexture.png"),
+            linear: atlas.clone(),
+        });
+        atlas
+    };
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,
@@ -362,6 +373,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
         });
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             DialogRoot,
             Visibility::Hidden,
             ZIndex(100),

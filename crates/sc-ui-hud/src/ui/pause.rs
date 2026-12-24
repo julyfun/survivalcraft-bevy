@@ -13,7 +13,12 @@ use sc_world::{
 };
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, update.after(super::refresh));
+    app.add_systems(
+        Update,
+        update
+            .after(super::refresh)
+            .run_if(sc_client::bridge::world_active),
+    );
 }
 
 #[derive(Component)]
@@ -442,6 +447,7 @@ fn statistics(
 pub(super) fn setup(commands: &mut Commands) {
     let menu = commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Menu,
             PauseMenu,
             Motion::dialog(),
@@ -510,6 +516,7 @@ pub(super) fn setup(commands: &mut Commands) {
         })
         .id();
     commands.spawn((
+        sc_client::bridge::WorldScoped,
         Backdrop(menu),
         screen_root(),
         GlobalZIndex(49),
@@ -578,13 +585,13 @@ fn update(
     mut client: ResMut<Client>,
     mut scroll: Single<(Entity, &mut ScrollPosition), With<PauseScroll>>,
     mut status: Single<(&mut Text, &mut Node), With<ConnectionStatus>>,
-    mut previous: Local<Option<(bool, bool, usize)>>,
+    mut previous: Local<Option<(Entity, bool, bool, usize)>>,
 ) {
     if !game.started || !matches!(game.page, Page::Pause | Page::Settings) {
         *previous = None;
         return;
     }
-    if previous.is_none_or(|(connected, _, _)| !connected && client.connected) {
+    if previous.is_none_or(|(entity, connected, _, _)| entity != scroll.0 || (!connected && client.connected)) {
         client.load_pause_statistics();
         scroll.1.y = 0.;
     }
@@ -601,6 +608,7 @@ fn update(
         sc_i18n::native_fonts::set_text(text, &game.notice);
     }
     let state = (
+        scroll.0,
         client.connected,
         client.pause_statistics.is_some(),
         client.pause_deaths.len(),

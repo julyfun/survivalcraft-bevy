@@ -203,6 +203,7 @@ pub fn read(
 pub fn setup(mut commands: Commands, layout: Res<crate::ui_layout::Settings>) {
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Zone::View,
             Node {
                 position_type: PositionType::Absolute,
@@ -226,6 +227,7 @@ pub fn setup(mut commands: Commands, layout: Res<crate::ui_layout::Settings>) {
         };
         commands
             .spawn((
+                sc_client::bridge::WorldScoped,
                 zone,
                 Node {
                     position_type: PositionType::Absolute,

@@ -741,7 +741,7 @@ pub fn update(
                 .or_insert_with(|| assets.load(format!("imported/{path}")));
         }
     }
-    if display.target.is_none() {
+    if open && display.target.is_none() {
         let mut target_image = Image::new_target_texture(
             PORTRAIT_SIZE.x,
             PORTRAIT_SIZE.y,

@@ -378,11 +378,11 @@ pub(super) fn install(
                 sync_world_camera,
                 ApplyDeferred,
                 (
-                    world_texture::setup,
+                    world_texture::setup.run_if(not(resource_exists::<world_texture::WorldAtlas>)),
                     ApplyDeferred,
                     (
                         (
-                            render::setup,
+                            render::setup.run_if(not(resource_exists::<render::Landscape>)),
                             ui::setup_world,
                             inventory_ui::setup_drag,
                             survival_hud::setup,
@@ -404,7 +404,8 @@ pub(super) fn install(
                             weapon_view::setup,
                             edit_ui::setup,
                             weapon_ui::setup,
-                            first_person::setup,
+                            first_person::setup
+                                .run_if(not(resource_exists::<first_person::MiningOverlay>)),
                         ),
                     ),
                     ApplyDeferred,

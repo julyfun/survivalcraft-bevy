@@ -178,6 +178,7 @@ fn use_native_dialog(options: Option<&Options>) -> bool {
 pub fn setup(mut commands: Commands) {
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             ChatBackdrop,
             Node {
                 position_type: PositionType::Absolute,
@@ -192,6 +193,7 @@ pub fn setup(mut commands: Commands) {
         .observe(backdrop_click);
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Node {
                 position_type: PositionType::Absolute,

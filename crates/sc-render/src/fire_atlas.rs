@@ -30,15 +30,19 @@ pub struct Atlas {
     particles: Vec<Particle>,
     random: Random,
     generate: f32,
+    target: Handle<Image>,
+    material: Handle<StandardMaterial>,
     meshes: Vec<Handle<Mesh>>,
 }
 impl Atlas {
-    fn new(seed: u32) -> Self {
+    fn new(seed: u32, target: Handle<Image>, material: Handle<StandardMaterial>, meshes: Vec<Handle<Mesh>>) -> Self {
         Self {
             particles: vec![Particle::default(); 200],
             random: Random::new(seed),
             generate: 0.,
-            meshes: Vec::new(),
+            target,
+            material,
+            meshes,
         }
     }
     fn step(&mut self, dt: f32) {
@@ -100,6 +104,20 @@ fn quad(slot: usize) -> Mesh {
 }
 #[derive(Component)]
 pub struct AtlasCamera;
+fn sprite_state(index: usize, p: &Particle, meshes: &[Handle<Mesh>]) -> (Transform, Visibility, Mesh3d) {
+    if !p.active {
+        return (Transform::default(), Visibility::Hidden, Mesh3d(meshes[0].clone()));
+    }
+    (
+        Transform {
+            translation: Vec3::new(p.position[0] - 16., 48. - p.position[1], index as f32 * 0.001),
+            scale: Vec3::new(if p.flip_x { -p.size } else { p.size }, if p.flip_y { -p.size } else { p.size }, 1.),
+            ..default()
+        },
+        Visibility::Visible,
+        Mesh3d(meshes[p.slot.min(11)].clone()),
+    )
+}
 pub fn setup(
     commands: &mut Commands,
     assets: &AssetServer,
@@ -120,84 +138,81 @@ pub fn setup(
         cull_mode: None,
         ..default()
     });
-    let mut atlas = Atlas::new(9217);
-    atlas.meshes = (0..12).map(|i| meshes.add(quad(i))).collect();
-    for i in 0..200 {
-        commands.spawn((
-            Sprite(i),
-            Mesh3d(atlas.meshes[0].clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::default(),
-            Visibility::Hidden,
-            RenderLayers::layer(ATLAS_LAYER),
-        ));
-    }
-    commands.spawn((
-        Camera3d::default(),
-        Camera {
-            order: -2,
-            is_active: false,
-            clear_color: Color::NONE.into(),
-            ..default()
-        },
-        AtlasCamera,
-        RenderTarget::Image(target.clone().into()),
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::Fixed {
-                width: 32.,
-                height: 96.,
-            },
-            ..OrthographicProjection::default_3d()
-        }),
-        Transform::from_xyz(0., 0., 100.).looking_at(Vec3::ZERO, Vec3::Y),
-        Tonemapping::None,
-        DebandDither::Disabled,
-        Msaa::Off,
-        RenderLayers::layer(ATLAS_LAYER),
-    ));
-    commands.insert_resource(atlas);
+    let quad_meshes = (0..12).map(|i| meshes.add(quad(i))).collect();
+    commands.insert_resource(Atlas::new(9217, target.clone(), material, quad_meshes));
     target
 }
 pub fn update(
+    mut commands: Commands,
     mut atlas: ResMut<Atlas>,
     time: Res<Time>,
     game: Res<Session>,
     landscape: Res<crate::render::Landscape>,
-    mut camera: Single<&mut Camera, With<AtlasCamera>>,
-    mut sprites: Query<(&Sprite, &mut Transform, &mut Visibility, &mut Mesh3d)>,
+    cameras: Query<Entity, With<AtlasCamera>>,
+    mut sprites: Query<(Entity, &Sprite, &mut Transform, &mut Visibility, &mut Mesh3d)>,
 ) {
     if game.world_view_animating() {
         atlas.step(time.delta_secs().min(1.));
     }
-    let active = landscape.has_fire();
-    camera
-        .reborrow()
-        .map_unchanged(|camera| &mut camera.is_active)
-        .set_if_neq(active);
-    if !active {
+    if !landscape.has_fire() {
+        for entity in &cameras {
+            commands.entity(entity).despawn();
+        }
+        for (entity, ..) in &sprites {
+            commands.entity(entity).despawn();
+        }
         return;
     }
-    for (id, mut transform, mut visibility, mut mesh) in &mut sprites {
+    if cameras.is_empty() {
+        commands.spawn((
+            sc_client::bridge::WorldScoped,
+            Camera3d::default(),
+            Camera {
+                order: -2,
+                clear_color: Color::NONE.into(),
+                ..default()
+            },
+            AtlasCamera,
+            RenderTarget::Image(atlas.target.clone().into()),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: 32.,
+                    height: 96.,
+                },
+                ..OrthographicProjection::default_3d()
+            }),
+            Transform::from_xyz(0., 0., 100.).looking_at(Vec3::ZERO, Vec3::Y),
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Msaa::Off,
+            RenderLayers::layer(ATLAS_LAYER),
+        ));
+    }
+    if sprites.is_empty() {
+        for (i, p) in atlas.particles.iter().enumerate() {
+            let (transform, visibility, mesh) = sprite_state(i, p, &atlas.meshes);
+            commands.spawn((
+                sc_client::bridge::WorldScoped,
+                Sprite(i),
+                mesh,
+                MeshMaterial3d(atlas.material.clone()),
+                transform,
+                visibility,
+                RenderLayers::layer(ATLAS_LAYER),
+            ));
+        }
+        return;
+    }
+    for (_, id, mut transform, mut visibility, mut mesh) in &mut sprites {
         let p = &atlas.particles[id.0];
-        visibility.set_if_neq(if p.active {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        });
         if !p.active {
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        transform.translation = Vec3::new(
-            p.position[0] - 16.,
-            48. - p.position[1],
-            id.0 as f32 * 0.001,
-        );
-        transform.scale = Vec3::new(
-            if p.flip_x { -p.size } else { p.size },
-            if p.flip_y { -p.size } else { p.size },
-            1.,
-        );
-        *mesh = Mesh3d(atlas.meshes[p.slot.min(11)].clone());
+        let (next_transform, next_visibility, next_mesh) = sprite_state(id.0, p, &atlas.meshes);
+        visibility.set_if_neq(next_visibility);
+        *transform = next_transform;
+        *mesh = next_mesh;
     }
 }
 #[derive(Serialize)]
@@ -226,7 +241,7 @@ pub fn verify() -> Result<Report, String> {
     .read_to_string(&mut raw)
     .map_err(|e| e.to_string())?;
     let reference: Reference = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let mut atlas = Atlas::new(42);
+    let mut atlas = Atlas::new(42, Handle::default(), Handle::default(), Vec::new());
     let mut report = Report {
         frames: 0,
         particle_states: 0,

@@ -96,6 +96,9 @@ pub struct WorldSessionHooks {
     pub reenter: fn(&mut World, crate::client::Client, crate::client::Welcome, bool),
 }
 
+#[derive(Component)]
+pub struct WorldScoped;
+
 #[derive(Resource, Default)]
 pub struct PresentationStage {
     pub world_ready: bool,

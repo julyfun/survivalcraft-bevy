@@ -106,12 +106,31 @@ fn texture(assets: &AssetServer, name: &str, wrap: bool) -> Handle<Image> {
         })
         .load(format!("imported/Textures/{name}.png"))
 }
+fn spawn_layers(commands: &mut Commands, display: &Presentation) {
+    for (i, (m, mat)) in display.meshes.iter().zip(&display.materials).enumerate() {
+        commands.spawn((
+            sc_client::bridge::WorldScoped,
+            Mesh3d(m.clone()),
+            MeshMaterial3d(mat.clone()),
+            SkyLayer(i as u8),
+            Visibility::Hidden,
+            Transform::default(),
+        ));
+    }
+}
 pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
+    existing: Option<ResMut<Presentation>>,
 ) {
+    if let Some(mut display) = existing {
+        display.frame = None;
+        display.cache = None;
+        spawn_layers(&mut commands, &display);
+        return;
+    }
     let moons = std::array::from_fn(|i| texture(&assets, &format!("Moon{}", i + 1), false));
     let mut display = Presentation {
         frame: None,
@@ -148,16 +167,10 @@ pub fn setup(
         } else {
             mesh(&[], &[])
         });
-        commands.spawn((
-            Mesh3d(m.clone()),
-            MeshMaterial3d(mat.clone()),
-            SkyLayer(i as u8),
-            Visibility::Hidden,
-            Transform::default(),
-        ));
         display.meshes.push(m);
         display.materials.push(mat);
     }
+    spawn_layers(&mut commands, &display);
     commands.insert_resource(display);
 }
 type SkyLayerQuery = (

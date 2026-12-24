@@ -74,6 +74,7 @@ pub fn setup(
 ) {
     if audit.enabled && !audit.natural {
         commands.spawn((
+            sc_client::bridge::WorldScoped,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.),
@@ -100,6 +101,7 @@ pub fn setup(
             .load("imported/Textures/IceOverlay.png"),
     });
     commands.spawn((
+        sc_client::bridge::WorldScoped,
         Panel {
             size: [1, 1],
             warmup_frames: 0,

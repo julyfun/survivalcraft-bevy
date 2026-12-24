@@ -11,6 +11,7 @@ pub struct Panel;
 pub fn setup(mut commands: Commands) {
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,

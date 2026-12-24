@@ -93,6 +93,7 @@ pub fn notice(reason: Notice, locale: &sc_i18n::i18n::I18n) -> String {
 pub fn setup(mut commands: Commands) {
     for floating in [false, true] {
         let mut label = commands.spawn((
+            sc_client::bridge::WorldScoped,
             Line(floating),
             crate::ui::text("", if floating { 32. } else { 18. }),
             Node {

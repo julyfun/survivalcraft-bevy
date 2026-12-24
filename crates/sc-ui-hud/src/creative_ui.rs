@@ -82,6 +82,7 @@ pub fn mount(
     }
     commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             Panel,
             Motion::opening(),
             Visibility::Hidden,
@@ -153,7 +154,7 @@ pub fn mount(
             });
         });
     commands
-        .spawn((DialogRoot, ZIndex(45), frontend::screen(), Pickable::IGNORE))
+        .spawn((sc_client::bridge::WorldScoped, DialogRoot, ZIndex(45), frontend::screen(), Pickable::IGNORE))
         .with_children(|p| {
             let root = p.target_entity();
             let dialog = frontend::list_dialog(

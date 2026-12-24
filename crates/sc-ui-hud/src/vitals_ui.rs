@@ -158,6 +158,7 @@ pub fn setup(
     let parent = row.iter().next();
     let bar = commands
         .spawn((
+            sc_client::bridge::WorldScoped,
             TemperatureBar,
             ImageNode::new(assets.load("imported/Atlases/AtlasTexture.png")),
             if parent.is_some() {
@@ -211,18 +212,23 @@ pub fn update(
     game: Res<Session>,
     time: Res<Time<Real>>,
     mut flash: Local<Flash>,
-    mut filtered_atlas: Local<bool>,
+    mut filtered_atlas: Local<Option<Handle<Image>>>,
     mut images: ResMut<Assets<Image>>,
     mut bar: Single<(&mut ImageNode, &mut Visibility), With<TemperatureBar>>,
 ) {
     let (ref mut image, ref mut visible) = *bar;
     // The original widget uses linear filtering. Nearest sampling can skip
     // the one-texel tick marks when the HUD is drawn at a fractional scale.
-    if !*filtered_atlas && let Some(atlas) = images.get(&image.image) {
+    if let Some(filtered) = &*filtered_atlas {
+        if image.image != *filtered {
+            image.image = filtered.clone();
+        }
+    } else if let Some(atlas) = images.get(&image.image) {
         let mut atlas = atlas.clone();
         atlas.sampler = bevy::image::ImageSampler::linear();
-        image.image = images.add(atlas);
-        *filtered_atlas = true;
+        let handle = images.add(atlas);
+        image.image = handle.clone();
+        *filtered_atlas = Some(handle);
     }
     let rect = region(game.vitals.bar).ok();
     visible.set_if_neq(
