@@ -1,7 +1,4 @@
-import bevy_pbr::render::{
-    mesh_view_bindings::{lights, view},
-    shadows::fetch_directional_shadow,
-};
+import bevy_pbr::render::mesh_view_bindings::view;
 import constants::MATERIAL_BIND_GROUP;
 import package::shaders::{world_fog, reflection};
 
@@ -15,36 +12,17 @@ fn vertex(v: world_fog::TerrainVertex) -> world_fog::TerrainSurface {
 
 @fragment
 fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
+    let tex = textureSampleBias(atlas, atlas_sampler, in.uv, view.mip_bias);
     // Discard underwater terrain and kelp only while rendering the mirrored camera (placed below sea level).
     if reflection::is_mirror_view(view.world_position.y) && in.world.y < reflection::reflection_data.params.x - 0.05 {
         discard;
     }
-    let tex = textureSampleBias(atlas, atlas_sampler, in.uv, view.mip_bias);
     @if(MAY_DISCARD) {
         if in.color.a * tex.a < alpha_cutoff { discard; }
     }
 
     let air = world_fog::terrain_fog(in);
-    let light = world_fog::linear_to_srgb(in.color.rgb);
-    var lit = light * world_fog::linear_to_srgb(tex.rgb);
-    // Uniform across draw calls; only samples when a shadow-casting directional light is active.
-    let face_cross = cross(dpdy(in.world), dpdx(in.world));
-    let face_len = length(face_cross);
-    if face_len > 1e-6 {
-        let face_normal = face_cross / face_len;
-        let view_z = dot(view.world_from_view[2].xyz, in.world - view.world_position.xyz);
-        for (var i = 0u; i < lights.n_directional_lights; i++) {
-            let sun = lights.directional_lights[i];
-            if (sun.flags & 1u) != 0u && sun.direction_to_light.y > 0.0 && dot(face_normal, sun.direction_to_light) > 0.0 {
-                let shadow = fetch_directional_shadow(i, vec4<f32>(in.world, 1.0), face_normal, view_z, in.position.xy);
-                let day = smoothstep(0.0, 0.25, sun.direction_to_light.y);
-                let far_bound = sun.cascades[0].far_bound;
-                let coverage = 1.0 - smoothstep(far_bound * 0.7, far_bound, -view_z);
-                lit *= mix(1.0, mix(0.82, 1.0, shadow), day * coverage);
-                break;
-            }
-        }
-    }
+    let lit = world_fog::linear_to_srgb(in.color.rgb) * world_fog::linear_to_srgb(tex.rgb);
     var color = vec4<f32>(lit, 1.0);
     if air.haze.w > 0.0 {
         color = world_fog::apply_srgb(air, color, in.world, in.color.a);

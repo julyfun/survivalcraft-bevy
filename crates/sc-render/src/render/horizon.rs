@@ -852,26 +852,7 @@ impl ChunkMask {
     }
 }
 
-pub struct HorizonOverride {
-    pub option: &'static str,
-    pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
-    pub fragment: Handle<Shader>,
-}
-
-#[derive(Resource, Default)]
-pub struct HorizonOverrides {
-    registered: Vec<HorizonOverride>,
-}
-impl HorizonOverrides {
-    pub fn register(&mut self, entry: HorizonOverride) { self.registered.push(entry); }
-    pub fn selected(&self, graphics: &sc_client::options::GraphicsOptions) -> Option<&HorizonOverride> {
-        self.registered.iter().rev().find(|entry| {
-            entry.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
-                && graphics.selected(entry.option).id == entry.enabled_value
-        })
-    }
-}
+pub use super::layers::{FragmentOverride as HorizonOverride, HorizonOverrides};
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct HorizonKey {
@@ -1334,7 +1315,7 @@ pub fn update(
         };
         horizon.update_inputs(world.season(), atlas.is_changed(), settings);
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs(), &reflection);
-        let fragment = overrides.selected(&options.graphics).map(|entry| entry.fragment.clone());
+        let fragment = overrides.0.selected(&options.graphics);
         if materials.get(&horizon.material).is_some_and(|material| material.key.fragment != fragment)
             && let Some(mut material) = materials.get_mut(&horizon.material)
         {

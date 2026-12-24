@@ -20,10 +20,8 @@ pub struct SkyKey {
 pub struct SkyOverride {
     pub option: &'static str,
     pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
     pub layer: u8,
     pub fragment: Handle<Shader>,
-    pub strength: f32,
 }
 
 #[derive(Resource, Default)]
@@ -36,12 +34,7 @@ impl SkyOverrides {
     }
     pub fn selected(&self, layer: u8, graphics: &GraphicsOptions) -> Option<&SkyOverride> {
         self.registered.iter().rev().find(|entry| {
-            entry.layer == layer
-                && entry
-                    .requires
-                    .iter()
-                    .all(|(slot, value)| graphics.selected(slot).id == *value)
-                && graphics.selected(entry.option).id == entry.enabled_value
+            entry.layer == layer && graphics.selected(entry.option).id == entry.enabled_value
         })
     }
 }
@@ -62,6 +55,7 @@ pub struct SkyOverrideMaterial {
     #[uniform(2)]
     pub data: SkyUniform,
     pub alpha: AlphaMode,
+    pub depth_bias: f32,
     pub key: SkyKey,
 }
 impl From<&SkyOverrideMaterial> for SkyKey {
@@ -75,6 +69,9 @@ impl Material for SkyOverrideMaterial {
     }
     fn alpha_mode(&self) -> AlphaMode {
         self.alpha
+    }
+    fn depth_bias(&self) -> f32 {
+        self.depth_bias
     }
     fn enable_prepass() -> bool {
         false

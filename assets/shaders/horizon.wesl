@@ -92,7 +92,7 @@ fn value_noise(p: vec2<f32>) -> f32 {
     return mix(mix(v.x, v.y, t.x), mix(v.z, v.w, t.x), t.y);
 }
 
-fn shade(in: Surface, fog: bool) -> vec4<f32> {
+fn clip_and_detail(in: Surface, air: f32) -> f32 {
     let p = (in.world_position.xz + in.world_position.y * vec2<f32>(0.47, -0.71)) / 6.0;
     let footprint = fwidth(p);
     @if(VERTEX_UVS_A) let dx = dpdx(in.world_position);
@@ -116,23 +116,30 @@ fn shade(in: Surface, fog: bool) -> vec4<f32> {
         let neighbor = near_weight(in.world_position.xz - offset.xz, owner.y);
         if !world_fog::near_pixel(in.position.xy, neighbor) { discard; }
     }
-    let air = smoothstep(64.0, 896.0, distance(view.world_position.xyz, in.world_position));
-    var brightness = params.light_blend.x;
-    if dir < 4u {
-        // Lift the darker wall pair more, keeping tops and undersides unchanged.
-        brightness *= 1.0 + air * select(0.07, 0.20, (dir & 1u) != 0u);
-    }
+    var detail_gain = 1.0;
     if (code & 1u) != 0u {
-        @if(VERTEX_UVS_A) { brightness *= texture_detail(in, dir, dx, dy); }
+        @if(VERTEX_UVS_A) { detail_gain *= texture_detail(in, dir, dx, dy); }
         let width = max(footprint.x, footprint.y);
         let detail = 1.0 - smoothstep(0.25, 0.8, width);
         if detail > 0.0 {
-            brightness *= 1.0 + 0.06 * detail * value_noise(p);
+            detail_gain *= 1.0 + 0.06 * detail * value_noise(p);
         }
         let broad = air * (1.0 - smoothstep(0.25, 0.8, width / 6.0));
         if broad > 0.0 {
-            brightness *= 1.0 + 0.035 * broad * value_noise(p / 6.0);
+            detail_gain *= 1.0 + 0.035 * broad * value_noise(p / 6.0);
         }
+    }
+    return detail_gain;
+}
+
+fn shade(in: Surface, fog: bool) -> vec4<f32> {
+    let code = u32(in.color.a);
+    let dir = (code & 15u) >> 1u;
+    let air = smoothstep(64.0, 896.0, distance(view.world_position.xyz, in.world_position));
+    var brightness = params.light_blend.x * clip_and_detail(in, air);
+    if dir < 4u {
+        // Lift the darker wall pair more, keeping tops and undersides unchanged.
+        brightness *= 1.0 + air * select(0.07, 0.20, (dir & 1u) != 0u);
     }
     let gray = dot(in.color.rgb, vec3(0.2126, 0.7152, 0.0722));
     let color = vec4<f32>(mix(in.color.rgb, vec3(gray), 0.12 * air) * brightness, 1.0);

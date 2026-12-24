@@ -19,7 +19,7 @@ use bevy::{
     shader::ShaderRef,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use layers::{LayerId, SurfaceLayers, SurfaceRoutes, TerrainShaders};
+use layers::{HorizonOverrides, LayerId, SurfaceLayers, SurfaceRoutes, TerrainOverrides};
 use sc_client::client::Client;
 use sc_world::terrain::{Terrain, key};
 use std::{
@@ -47,13 +47,14 @@ const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
 
 pub fn install(app: &mut App) {
     app.init_resource::<SurfaceLayers>()
-        .init_resource::<horizon::HorizonOverrides>()
+        .init_resource::<TerrainOverrides>()
+        .init_resource::<HorizonOverrides>()
         .add_plugins(MaterialPlugin::<TerrainMaterial>::default());
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TerrainKey {
-    shaders: TerrainShaders,
+    fragment: Option<Handle<Shader>>,
     cull: Option<Face>,
 }
 
@@ -99,12 +100,8 @@ impl Material for TerrainMaterial {
         false
     }
 
-    fn prepass_vertex_shader() -> ShaderRef {
-        "shaders/terrain_shadow.wesl".into()
-    }
-
-    fn prepass_fragment_shader() -> ShaderRef {
-        "shaders/terrain_shadow.wesl".into()
+    fn enable_shadows() -> bool {
+        false
     }
 
     fn specialize(
@@ -113,16 +110,9 @@ impl Material for TerrainMaterial {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let TerrainKey { shaders, cull } = key.bind_group_data;
+        let TerrainKey { fragment, cull } = key.bind_group_data;
         descriptor.primitive.cull_mode = cull;
-        // Bevy also uses this pipeline for masked shadows with a fragment stage.
-        if descriptor.label.as_deref() == Some("prepass_pipeline") {
-            return Ok(());
-        }
-        if let TerrainShaders::Vertex(vertex) | TerrainShaders::Both { vertex, .. } = &shaders {
-            descriptor.vertex.shader = vertex.clone();
-        }
-        if let TerrainShaders::Fragment(fragment) | TerrainShaders::Both { fragment, .. } = shaders
+        if let Some(fragment) = fragment
             && let Some(stage) = &mut descriptor.fragment
         {
             stage.shader = fragment;
@@ -231,7 +221,7 @@ pub fn setup(
         &mut materials,
     );
     let mut handles = BTreeMap::new();
-    let mut add = |id, image, alpha, shaders, cull| {
+    let mut add = |id, image, alpha, fragment, cull| {
         let alpha_cutoff = match alpha {
             AlphaMode::Mask(cutoff) => cutoff,
             _ => 0.,
@@ -244,7 +234,7 @@ pub fn setup(
                 shared_fog: Handle::default(),
                 reflection_texture: reflection.fallback(),
                 shared_reflection: reflection.buffer(),
-                key: TerrainKey { shaders, cull },
+                key: TerrainKey { fragment, cull },
                 alpha,
             }),
         );
@@ -256,14 +246,14 @@ pub fn setup(
         (LayerId::Cutout, atlas.image.clone(), mask, back),
         (LayerId::Fire, fire_texture, mask, None),
     ] {
-        add(id, image, alpha, TerrainShaders::Original, cull);
+        add(id, image, alpha, None, cull);
     }
     for (id, layer) in layers.iter() {
         add(
             LayerId::Plugin(id),
             atlas.image.clone(),
             layer.alpha,
-            layer.shaders.clone(),
+            Some(layer.fragment.clone()),
             layer.cull,
         );
     }
@@ -1785,15 +1775,30 @@ impl MeshJobs {
 pub fn stream(
     mut commands: Commands,
     (mut client, time): (ResMut<Client>, Res<Time<Real>>),
-    (options, mut layers): (Res<sc_client::options::Options>, ResMut<SurfaceLayers>),
+    (options, mut layers, overrides): (
+        Res<sc_client::options::Options>,
+        ResMut<SurfaceLayers>,
+        Res<TerrainOverrides>,
+    ),
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut terrain_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<TerrainMaterial>>),
     mut displayed: Query<(&MeshTag, &Visibility, Option<&mut VertexLight>)>,
     #[cfg(all(target_os = "android", feature = "android-profile"))] mut last_radius: Local<
         Option<i32>,
     >,
 ) {
+    let fragment = overrides.0.selected(&options.graphics);
+    for layer in [LayerId::Opaque, LayerId::Cutout] {
+        if let Some(handle) = scene.materials.get(&layer)
+            && terrain_materials
+                .get(handle)
+                .is_some_and(|material| material.key.fragment != fragment)
+            && let Some(mut material) = terrain_materials.get_mut(handle)
+        {
+            material.key.fragment.clone_from(&fragment);
+        }
+    }
     let Some(center) = client.terrain_center() else {
         return;
     };
@@ -1934,13 +1939,6 @@ pub fn stream(
                             NoAutoAabb,
                             fade.clone(),
                         ))
-                        .insert_if(bevy::light::NotShadowCaster, || match layer {
-                            LayerId::Fire => true,
-                            LayerId::Plugin(id) => layers.iter().any(|(i, surface)| {
-                                i == id && surface.alpha == AlphaMode::Blend
-                            }),
-                            _ => false,
-                        })
                         .insert_if(
                             bevy::camera::visibility::RenderLayers::layer(
                                 crate::reflection::WATER_LAYER,

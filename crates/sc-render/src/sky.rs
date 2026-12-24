@@ -159,7 +159,7 @@ pub fn setup(
     .enumerate()
     {
         let mut material = sky_material::material(image, mode);
-        material.base.depth_bias = [0., -10000., -30000., -20000., -20000., -40000.][i];
+        material.base.depth_bias = [0., -16000., -30000., -20000., -20000., -40000.][i];
         let mat = materials.add(material);
         let m = meshes.add(if i == 5 {
             let (v, indices) = crate::stars::geometry();
@@ -178,6 +178,7 @@ type SkyLayerQuery = (
     &'static SkyLayer,
     &'static mut Transform,
     &'static mut Visibility,
+    &'static mut Mesh3d,
     Has<MeshMaterial3d<SkyOverrideMaterial>>,
 );
 type SunLightQuery = (&'static mut DirectionalLight, &'static mut Transform);
@@ -203,14 +204,14 @@ pub fn update(
 ) {
     if !game.started && qa.0.is_none() {
         if display.frame.take().is_some() {
-            for (_, _, _, mut visibility, _) in &mut layers {
+            for (_, _, _, mut visibility, _, _) in &mut layers {
                 visibility.set_if_neq(Visibility::Hidden);
             }
         }
         return;
     }
     if !air.height_enabled && qa.0.is_none() {
-        for (_, _, _, mut visibility, _) in &mut layers {
+        for (_, _, _, mut visibility, _, _) in &mut layers {
             visibility.set_if_neq(Visibility::Hidden);
         }
         return;
@@ -219,7 +220,7 @@ pub fn update(
     let cached = qa.0.is_none()
         && !qa.is_changed()
         && display.cache.is_some_and(|old| old.backdrop == backdrop)
-        && layers.iter().any(|(_, _, _, v, _)| *v != Visibility::Hidden)
+        && layers.iter().any(|(_, _, _, v, _, _)| *v != Visibility::Hidden)
         && display.frame.as_ref().is_some_and(|previous| {
             Some(previous.input) == air.input
                 && previous.game_time == game.game_time
@@ -257,9 +258,13 @@ pub fn update(
     let Some(dome) = materials.get(&display.materials[0]) else {
         return;
     };
+    let rain = display.frame.as_ref().map_or(0., |f| f.input.rain);
+    let eye = display
+        .frame
+        .as_ref()
+        .map_or(Vec3::ZERO, |f| Vec3::from_array(f.input.eye));
     let sun_dir = dome.extension.sun_dir.truncate();
     if sun_dir != Vec3::ZERO {
-        let rain = display.frame.as_ref().map_or(0., |f| f.input.rain);
         let rotation = Transform::from_translation(sun_dir)
             .looking_at(Vec3::ZERO, Vec3::Y)
             .rotation;
@@ -269,22 +274,31 @@ pub fn update(
             transform.rotation = rotation;
         }
     }
-    for (entity, layer, _, _, has_override) in &layers {
+    for (entity, layer, mut transform, _, mut layer_mesh, has_override) in &mut layers {
         let i = layer.0 as usize;
         if let Some(entry) = overrides.selected(layer.0, &options.graphics) {
+            if layer.0 == 1 {
+                if layer_mesh.0 != display.meshes[0] {
+                    layer_mesh.0 = display.meshes[0].clone();
+                }
+                transform.set_if_neq(
+                    Transform::from_translation(eye).with_scale(Vec3::splat(backdrop / 1800.)),
+                );
+            }
             let Some(material) = materials.get(&display.materials[i]) else {
                 continue;
             };
             let data = SkyUniform {
                 fog_color: dome.extension.fog_color,
                 parameters: dome.extension.parameters,
-                sun_dir: dome.extension.sun_dir.truncate().extend(entry.strength),
+                sun_dir: sun_dir.extend(1. - rain),
             };
             let handle = display.override_materials[i].get_or_insert_with(|| {
                 override_assets.add(SkyOverrideMaterial {
                     texture: material.base.base_color_texture.clone(),
                     data,
                     alpha: material.base.alpha_mode,
+                    depth_bias: material.base.depth_bias,
                     key: sky_material::SkyKey {
                         fragment: entry.fragment.clone(),
                     },
@@ -305,11 +319,19 @@ pub fn update(
                     .remove::<MeshMaterial3d<SkyMaterial>>()
                     .insert(MeshMaterial3d(handle.clone()));
             }
-        } else if has_override {
-            commands
-                .entity(entity)
-                .remove::<MeshMaterial3d<SkyOverrideMaterial>>()
-                .insert(MeshMaterial3d(display.materials[i].clone()));
+        } else {
+            if layer.0 == 1 {
+                if layer_mesh.0 != display.meshes[1] {
+                    layer_mesh.0 = display.meshes[1].clone();
+                }
+                transform.set_if_neq(Transform::IDENTITY);
+            }
+            if has_override {
+                commands
+                    .entity(entity)
+                    .remove::<MeshMaterial3d<SkyOverrideMaterial>>()
+                    .insert(MeshMaterial3d(display.materials[i].clone()));
+            }
         }
     }
 }
@@ -408,7 +430,7 @@ fn update_frame(
         cache.backdrop = backdrop;
     }
     // Keep sky geometry behind distant terrain while preserving angular size.
-    for (_, layer, mut transform, mut visibility, _) in layers {
+    for (_, layer, mut transform, mut visibility, _, _) in layers {
         if layer.0 == 1 {
             visibility.set_if_neq(if frame.sky_fog >= 1. {
                 Visibility::Hidden

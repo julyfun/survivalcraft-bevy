@@ -1,6 +1,6 @@
 use bevy::{prelude::*, render::render_resource::Face};
 use sc_client::options::{Choice, Options, SHADERPACK, SHADERPACK_LABEL};
-use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers, TerrainShaders};
+use sc_render::render::layers::{Geometry, SurfaceLayer, SurfaceLayers};
 
 pub const DAWNLIGHT: Choice = Choice {
     id: "dawnlight",
@@ -29,10 +29,9 @@ pub fn client(app: &mut App) {
         .register(SurfaceLayer {
             option: SHADERPACK,
             enabled_value: DAWNLIGHT.id,
-            requires: &[],
             geometry: Geometry::Fluid,
             matches: sc_world::fluids::is_water,
-            shaders: TerrainShaders::Fragment(shader),
+            fragment: shader,
             alpha: AlphaMode::Blend,
             cull: Some(Face::Back),
         });

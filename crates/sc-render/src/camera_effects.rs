@@ -1,64 +1,82 @@
 use bevy::{
     camera::Hdr,
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
+    render::view::ColorGrading,
 };
 use sc_client::options::{GraphicsOptions, Options};
 
 pub struct CameraEffect {
     pub option: &'static str,
     pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
     pub tonemapping: Tonemapping,
+    pub color_grading: ColorGrading,
     pub bloom_intensity: f32,
-}
-
-pub struct ShadowRule {
-    pub option: &'static str,
-    pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
 }
 
 #[derive(Resource, Default)]
 pub struct CameraEffects {
     registered: Vec<CameraEffect>,
-    shadows: Vec<ShadowRule>,
 }
 impl CameraEffects {
-    pub fn register(&mut self, effect: CameraEffect) { self.registered.push(effect); }
-    pub fn register_shadow(&mut self, rule: ShadowRule) { self.shadows.push(rule); }
-    pub fn selected(&self, graphics: &GraphicsOptions) -> Option<&CameraEffect> {
-        self.registered.iter().rev().find(|effect| {
-            effect.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
-                && graphics.selected(effect.option).id == effect.enabled_value
-        })
+    pub fn register(&mut self, effect: CameraEffect) {
+        self.registered.push(effect);
     }
-    pub fn shadows_enabled(&self, graphics: &GraphicsOptions) -> bool {
-        self.shadows.iter().any(|rule| {
-            rule.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
-                && graphics.selected(rule.option).id == rule.enabled_value
-        })
+    pub fn selected(&self, graphics: &GraphicsOptions) -> Option<&CameraEffect> {
+        self.registered
+            .iter()
+            .rev()
+            .find(|effect| graphics.selected(effect.option).id == effect.enabled_value)
     }
 }
 
-type WorldCamera = (Entity, Has<Hdr>, Option<&'static Tonemapping>, Option<&'static Bloom>);
-type WorldCameraFilter = (With<sc_client::Player>, Without<crate::first_person::FirstPersonCamera>);
+type WorldCamera = (
+    Entity,
+    Has<Hdr>,
+    Option<&'static Tonemapping>,
+    Option<&'static DebandDither>,
+    Option<&'static ColorGrading>,
+    Option<&'static Bloom>,
+);
+type WorldCameraFilter = (
+    With<sc_client::Player>,
+    Without<crate::first_person::FirstPersonCamera>,
+    Without<crate::reflection::ReflectionCamera>,
+);
 
 pub fn apply_camera_effects(
     mut commands: Commands,
     effects: Res<CameraEffects>,
     options: Res<Options>,
     cameras: Query<WorldCamera, WorldCameraFilter>,
-    mut suns: Query<&mut DirectionalLight, With<sc_client::Sun>>,
 ) {
     let effect = effects.selected(&options.graphics);
-    for (entity, hdr, tonemapping, bloom) in &cameras {
+    let default_grading = ColorGrading::default();
+    for (entity, hdr, tonemapping, dither, grading, bloom) in &cameras {
         let mut camera = commands.entity(entity);
-        let wanted = effect.map_or(Tonemapping::None, |entry| entry.tonemapping);
-        if tonemapping != Some(&wanted) { camera.insert(wanted); }
-        if effect.is_some() && !hdr { camera.insert(Hdr); }
-        if effect.is_none() && hdr { camera.remove::<Hdr>(); }
+        let wanted_tone = effect.map_or(Tonemapping::None, |entry| entry.tonemapping);
+        if tonemapping != Some(&wanted_tone) {
+            camera.insert(wanted_tone);
+        }
+        let wanted_dither = if effect.is_some() {
+            DebandDither::Enabled
+        } else {
+            DebandDither::Disabled
+        };
+        if dither != Some(&wanted_dither) {
+            camera.insert(wanted_dither);
+        }
+        let wanted_grading = effect.map_or(&default_grading, |entry| &entry.color_grading);
+        if grading != Some(wanted_grading) {
+            camera.insert(wanted_grading.clone());
+        }
+        if effect.is_some() && !hdr {
+            camera.insert(Hdr);
+        }
+        if effect.is_none() && hdr {
+            camera.remove::<Hdr>();
+        }
         let intensity = effect.map_or(0., |entry| entry.bloom_intensity);
         if intensity > 0. {
             if bloom.is_none_or(|value| {
@@ -70,16 +88,15 @@ pub fn apply_camera_effects(
                 camera.insert(Bloom {
                     intensity,
                     composite_mode: BloomCompositeMode::Additive,
-                    prefilter: BloomPrefilter { threshold: 1., threshold_softness: 0.25 },
+                    prefilter: BloomPrefilter {
+                        threshold: 1.,
+                        threshold_softness: 0.25,
+                    },
                     ..Bloom::NATURAL
                 });
             }
-        } else if bloom.is_some() { camera.remove::<Bloom>(); }
-    }
-    let shadows = effects.shadows_enabled(&options.graphics);
-    for mut sun in &mut suns {
-        if sun.shadow_maps_enabled != shadows {
-            sun.shadow_maps_enabled = shadows;
+        } else if bloom.is_some() {
+            camera.remove::<Bloom>();
         }
     }
 }

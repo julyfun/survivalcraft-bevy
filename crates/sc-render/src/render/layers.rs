@@ -8,24 +8,43 @@ pub enum Geometry {
     Fluid,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub enum TerrainShaders {
-    Original,
-    Vertex(Handle<Shader>),
-    Fragment(Handle<Shader>),
-    Both {
-        vertex: Handle<Shader>,
-        fragment: Handle<Shader>,
-    },
+pub struct FragmentOverride {
+    pub option: &'static str,
+    pub enabled_value: &'static str,
+    pub fragment: Handle<Shader>,
 }
+
+#[derive(Default)]
+pub struct FragmentOverrides {
+    registered: Vec<FragmentOverride>,
+}
+
+impl FragmentOverrides {
+    pub fn register(&mut self, entry: FragmentOverride) {
+        self.registered.push(entry);
+    }
+
+    pub fn selected(&self, graphics: &GraphicsOptions) -> Option<Handle<Shader>> {
+        self.registered
+            .iter()
+            .rev()
+            .find(|entry| graphics.selected(entry.option).id == entry.enabled_value)
+            .map(|entry| entry.fragment.clone())
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct TerrainOverrides(pub FragmentOverrides);
+
+#[derive(Resource, Default)]
+pub struct HorizonOverrides(pub FragmentOverrides);
 
 pub struct SurfaceLayer {
     pub option: &'static str,
     pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
     pub geometry: Geometry,
     pub matches: fn(u16) -> bool,
-    pub shaders: TerrainShaders,
+    pub fragment: Handle<Shader>,
     pub alpha: AlphaMode,
     pub cull: Option<Face>,
 }
@@ -65,10 +84,7 @@ impl SurfaceLayers {
     pub(super) fn update(&mut self, graphics: &GraphicsOptions) -> bool {
         let active = self
             .iter()
-            .filter(|(_, l)| {
-                l.requires.iter().all(|(slot, value)| graphics.selected(slot).id == *value)
-                    && graphics.selected(l.option).id == l.enabled_value
-            });
+            .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
         if active
             .clone()
             .map(|(id, _)| id)

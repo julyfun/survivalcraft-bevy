@@ -570,10 +570,9 @@ fn fluid_layer() -> SurfaceLayer {
     SurfaceLayer {
         option: WATER,
         enabled_value: DAWN.id,
-        requires: &[],
         geometry: Geometry::Fluid,
         matches: sc_world::fluids::is_water,
-        shaders: TerrainShaders::Fragment(Handle::default()),
+        fragment: Handle::default(),
         alpha: AlphaMode::Blend,
         cull: Some(Face::Back),
     }
@@ -637,7 +636,7 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
         enabled_value: dynamic.id,
         geometry: Geometry::Cube,
         matches: |id| crate::leaves::deciduous(u32::from(id)),
-        shaders: TerrainShaders::Vertex(Handle::default()),
+        fragment: Handle::default(),
         alpha: AlphaMode::Mask(0.35),
         ..fluid_layer()
     });
@@ -779,7 +778,9 @@ fn stream_app(mut terrain: Terrain) -> App {
         .insert_resource(terrain)
         .init_resource::<sc_client::options::Options>()
         .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<TerrainMaterial>>()
         .init_resource::<SurfaceLayers>()
+        .init_resource::<super::layers::TerrainOverrides>()
         .insert_resource(Landscape {
             materials: [
                 LayerId::Opaque,
@@ -842,6 +843,61 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
     }
     app.world_mut().resource_mut::<Terrain>().edit(cell, 0);
     check_layers(&mut app, &[]);
+}
+
+#[test]
+fn terrain_overrides_hot_swap_fragment_shader_without_remeshing() {
+    let mut app = stream_app(empty());
+    let custom_shader = Handle::from(bevy::asset::uuid::Uuid::from_u128(0xdead_beef_cafe_1234));
+    let (opaque, cutout) = {
+        let mut materials = app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
+        let mut mk = |alpha| {
+            materials.add(TerrainMaterial {
+                image: Handle::default(),
+                alpha_cutoff: 0.5,
+                shared_fog: Handle::default(),
+                reflection_texture: Handle::default(),
+                shared_reflection: Handle::default(),
+                key: TerrainKey {
+                    fragment: None,
+                    cull: None,
+                },
+                alpha,
+            })
+        };
+        (mk(AlphaMode::Opaque), mk(AlphaMode::Mask(0.5)))
+    };
+    {
+        let mut landscape = app.world_mut().resource_mut::<Landscape>();
+        landscape.materials.insert(LayerId::Opaque, opaque.clone());
+        landscape.materials.insert(LayerId::Cutout, cutout.clone());
+    }
+    app.world_mut().resource_mut::<Options>().graphics = water_options();
+    app.world_mut()
+        .resource_mut::<super::layers::TerrainOverrides>()
+        .0
+        .register(super::layers::FragmentOverride {
+            option: WATER,
+            enabled_value: DAWN.id,
+            fragment: custom_shader.clone(),
+        });
+
+    app.update();
+    for h in [&opaque, &cutout] {
+        assert_eq!(
+            app.world().resource::<Assets<TerrainMaterial>>().get(h).unwrap().key.fragment,
+            Some(custom_shader.clone())
+        );
+    }
+
+    app.world_mut().resource_mut::<Options>().graphics.cycle(WATER);
+    app.update();
+    for h in [&opaque, &cutout] {
+        assert_eq!(
+            app.world().resource::<Assets<TerrainMaterial>>().get(h).unwrap().key.fragment,
+            None
+        );
+    }
 }
 
 #[test]

@@ -354,7 +354,7 @@ pub(super) fn install(
         .init_resource::<sky_material::SkyOverrides>()
         .init_resource::<sc_render::camera_effects::CameraEffects>()
         .init_resource::<sc_render::reflection::PlanarReflection>()
-        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1024 })
+        .add_plugins(sc_render::volumetric::VolumetricPlugin)
         .init_resource::<lightning_view::Override>()
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<hit_value_view::FontMaterial>::default())
@@ -744,7 +744,10 @@ pub(super) fn install(
         PostUpdate,
         (
             sc_render::camera_effects::apply_camera_effects.before(first_person::sync_overlay_camera),
-            sc_render::reflection::sync.after(sky::update),
+            sc_render::volumetric::sync.before(first_person::sync_overlay_camera),
+            sc_render::reflection::sync
+                .before(TransformSystems::Propagate)
+                .before(bevy::camera::CameraUpdateSystems),
             first_person::sync_overlay_camera.before(bevy::camera::CameraUpdateSystems),
             player_names::update
                 .run_if(world_active)

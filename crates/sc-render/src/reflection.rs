@@ -26,7 +26,7 @@ pub const WATER_LAYER: usize = 5;
 pub struct ReflectionRule {
     pub option: &'static str,
     pub enabled_value: &'static str,
-    pub requires: &'static [(&'static str, &'static str)],
+    pub when: (&'static str, &'static str),
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq, Default)]
@@ -65,9 +65,7 @@ impl PlanarReflection {
 
     pub fn enabled(&self, graphics: &GraphicsOptions) -> bool {
         self.rules.iter().any(|rule| {
-            rule.requires
-                .iter()
-                .all(|(slot, value)| graphics.selected(slot).id == *value)
+            graphics.selected(rule.when.0).id == rule.when.1
                 && graphics.selected(rule.option).id == rule.enabled_value
         })
     }
@@ -115,11 +113,7 @@ fn new_target(width: u32, height: u32) -> Image {
     image
 }
 
-type MainCameraQuery = (
-    &'static Transform,
-    &'static Projection,
-    Option<&'static DistanceFog>,
-);
+type MainCameraQuery = (&'static Transform, &'static Projection);
 type MirrorCameraQuery = (
     &'static mut Camera,
     &'static mut RenderTarget,
@@ -154,7 +148,7 @@ pub fn sync(
     let water_level = continent.ocean_level() as f32 + sc_world::fluids::FULL_SURFACE_HEIGHT;
     let active_inputs = (game.started && reflection.enabled(&options.graphics))
         .then(|| {
-            let (tf, proj, _) = main_cameras.iter().next()?;
+            let (tf, proj) = main_cameras.iter().next()?;
             let window = windows.single().ok()?;
             (tf.translation.y > water_level + 0.05).then_some((tf, proj, window))
         })

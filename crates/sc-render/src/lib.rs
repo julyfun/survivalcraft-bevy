@@ -58,6 +58,7 @@ pub mod sky_parity;
 pub mod stars;
 pub mod thermometer_view;
 pub mod vertex_light;
+pub mod volumetric;
 pub use sc_client::walk_bob;
 pub mod water_view;
 pub mod weapon_presentation;
