@@ -9,6 +9,7 @@ import bevy_pbr::render::{
 import package::shaders::world_fog;
 @fragment
 fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutput {
+    if world_fog::mirror_discard(in.world_position.y) { discard; }
     var sample=in;
     @if(VERTEX_UVS_A && VERTEX_UVS_B) {
         sample.uv=world_fog::tile_uv(in.uv,in.uv_b);

@@ -26,6 +26,8 @@ pub struct Uniform {
     pub haze: Vec4,
     /// bottom, top, density, fragment-alpha policy (otherwise vertex alpha)
     pub layer: Vec4,
+    /// x = mirror water_level, y = planar reflection active (0.0 or 1.0)
+    pub mirror: Vec4,
 }
 impl Uniform {
     pub fn from_fog(fog: &Fog) -> Self {
@@ -34,6 +36,7 @@ impl Uniform {
             color: Vec4::new(c.red, c.green, c.blue, 1.),
             haze: Vec4::new(fog.start, fog.density, fog.vertical, 1. + fog.extension),
             layer: Vec4::new(fog.bottom, fog.top, fog.fog_density, 0.),
+            mirror: Vec4::ZERO,
         }
     }
     fn write_to(self, buffer: &mut ShaderBuffer) {
@@ -42,6 +45,7 @@ impl Uniform {
             self.color.to_array(),
             self.haze.to_array(),
             self.layer.to_array(),
+            self.mirror.to_array(),
         ]);
     }
 
@@ -137,10 +141,11 @@ type FogInput<'w> = (
     Res<'w, Session>,
     Res<'w, sc_client::client::Client>,
     Res<'w, sc_client::options::Options>,
+    Res<'w, crate::reflection::PlanarReflection>,
 );
 
 pub fn update(
-    (world, game, client, options): FogInput,
+    (world, game, client, options, reflection): FogInput,
     mut liquid: ResMut<sc_client::bridge::LiquidFogPresentation>,
     mut camera: Single<(&Transform, &mut DistanceFog), With<Player>>,
     terrain: Res<Assets<TerrainMaterial>>,
@@ -178,7 +183,8 @@ pub fn update(
             extension: 0.,
         },
     );
-    let uniform = Uniform::from_fog(&active);
+    let mut uniform = Uniform::from_fog(&active);
+    uniform.mirror = reflection.uniform.params;
     if state.uniform != uniform
         && let Some(mut buffer) = buffers.get_mut(AssetId::<ShaderBuffer>::default())
     {

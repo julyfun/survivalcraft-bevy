@@ -4,9 +4,12 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import constants::MATERIAL_BIND_GROUP;
-struct AirFog {color:vec4<f32>,haze:vec4<f32>,layer:vec4<f32>}
+struct AirFog {color:vec4<f32>,haze:vec4<f32>,layer:vec4<f32>,mirror:vec4<f32>}
 @group(MATERIAL_BIND_GROUP) @binding(101) var<uniform> local_fog:AirFog;
 @group(MATERIAL_BIND_GROUP) @binding(102) var<storage,read> shared_fog:AirFog;
+fn mirror_discard(world_y: f32) -> bool {
+    return shared_fog.mirror.y > 0.5 && view.world_position.y < shared_fog.mirror.x && world_y < shared_fog.mirror.x - 0.05;
+}
 fn near_pixel(pixel: vec2<f32>, weight: f32) -> bool {
     if weight <= 0.0 { return false; }
     if weight >= 255.0 { return true; }

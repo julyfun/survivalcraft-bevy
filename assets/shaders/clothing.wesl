@@ -13,6 +13,7 @@ import bevy_pbr::render::{
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var out: FragmentOutput;
     @if(WORLD_AVATAR) {
+        if world_fog::mirror_discard(in.world_position.y) { discard; }
         let tex = textureSampleBias(base_color_texture, base_color_sampler, in.uv, view.mip_bias);
         if tex.a * material.base_color.a <= 0.0 { discard; }
         let diffuse = world_fog::model_shade(in.world_normal);

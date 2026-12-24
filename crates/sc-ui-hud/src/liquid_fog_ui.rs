@@ -79,6 +79,7 @@ mod tests {
         .init_resource::<ClearColor>()
         .init_resource::<Presentation>()
         .init_resource::<air_fog_view::Presentation>()
+        .init_resource::<sc_render::reflection::PlanarReflection>()
         .init_resource::<sky::Override>()
         .init_resource::<SkyOverrides>()
         .init_resource::<sc_client::options::Options>()
