@@ -5,8 +5,8 @@ import package::shaders::{horizon, world_fog, reflection};
 fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
     let code = u32(in.color.a);
     let dir = (code & 15u) >> 1u;
-    // Horizon face 4 is the upward-facing surface; face 5 is the underside.
-    if (code & 1u) != 0u || dir != 4u {
+    // Shade upward water surfaces and vertical water seam walls identically; skip undersides.
+    if (code & 1u) != 0u || dir == 5u {
         return horizon::shade(in, true);
     }
     let base = horizon::shade(in, false);
