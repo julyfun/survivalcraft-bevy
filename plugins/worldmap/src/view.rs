@@ -15,6 +15,7 @@ struct MapView {
     zoom: f32,
     image: Handle<Image>,
     overlay_dirty: bool,
+    chunks_covered_all: bool,
     seed_bg: Vec<u8>,
     last_view: Option<(Vec2, f32, bool, bool)>,
     seed_view: Option<(Vec2, f32, bool, bool)>,
@@ -45,7 +46,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, seed_bg: Vec::new(), last_view: None, seed_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, chunks_covered_all: false, seed_bg: Vec::new(), last_view: None, seed_view: None, visits_revision: 0, world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -105,7 +106,7 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
 fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapView>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
     if game.map_open && (!game.playing || !sc_ui_hud::survival_hud::available(&game)) { game.map_open = false; }
     if !game.started || view.world != Some(client.world_id) {
-        if view.world.is_some() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; }
+        if view.world.is_some() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; view.chunks_covered_all = false; }
         view.world = None;
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
@@ -163,33 +164,42 @@ fn input(game: Res<Session>, mut view: ResMut<MapView>, mut wheel: MessageReader
 }
 
 #[expect(clippy::too_many_arguments, reason = "worldmap draw reads world state, atlas, image asset, and profile flag")]
-fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, cache: Res<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>, mut profile: Local<Option<bool>>) {
+fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terrain: Res<Terrain>, mut cache: ResMut<SurfaceCache>, atlas: Option<Res<WorldAtlas>>, mut images: ResMut<Assets<Image>>, mut profile: Local<Option<bool>>) {
     let Some(atlas) = atlas else { return; };
-    if atlas.is_changed() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; }
+    if atlas.is_changed() { view.seed_bg.clear(); view.last_view = None; view.seed_view = None; view.chunks_covered_all = false; }
     if !game.map_open { return; }
     let continent = terrain.continent();
     if view.geography.as_ref().is_none_or(|(seed, settings, _)| *seed != terrain.seed || *settings != continent) {
-        view.seed_bg.clear(); view.last_view = None; view.seed_view = None;
+        view.seed_bg.clear(); view.last_view = None; view.seed_view = None; view.chunks_covered_all = false;
         view.geography = Some((terrain.seed, continent, sc_core::noise::Geography::new(terrain.seed, continent)));
     }
-    let visits_revision = client.visits.revision;
-    let overlay_dirty = view.overlay_dirty || cache.is_changed() || visits_revision != view.visits_revision;
     let view_shift = view.last_view
         .filter(|&(_, zoom, seed, flat)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
         .map(|(center, _, _, _)| ((view.center - center) * view.zoom).round().as_ivec2());
     let view_dirty = view_shift != Some(IVec2::ZERO);
-    if !view_dirty && !overlay_dirty { return; }
     let center = match (view_shift.filter(|s| s.x.unsigned_abs() < W && s.y.unsigned_abs() < H), view.last_view) {
         (Some(s), Some((prev, _, _, _))) => prev + s.as_vec2() / view.zoom,
         _ => view.center,
     };
+    let in_view_chunks = !view_dirty && !view.overlay_dirty && !cache.dirty_chunks.is_empty() && {
+        let cx0 = (world_coord(0, center.x, W, view.zoom).floor() as i32).div_euclid(16);
+        let cx1 = (world_coord(W - 1, center.x, W, view.zoom).floor() as i32).div_euclid(16);
+        let cz0 = (world_coord(0, center.y, H, view.zoom).floor() as i32).div_euclid(16);
+        let cz1 = (world_coord(H - 1, center.y, H, view.zoom).floor() as i32).div_euclid(16);
+        cache.dirty_chunks.iter().any(|k| (cx0..=cx1).contains(&k.x) && (cz0..=cz1).contains(&k.y))
+    };
+    view.overlay_dirty |= in_view_chunks;
+    if !cache.dirty_chunks.is_empty() { cache.dirty_chunks.clear(); }
+    let visits_revision = client.visits.revision;
+    let overlay_dirty = view.overlay_dirty || (!view.chunks_covered_all && visits_revision != view.visits_revision);
+    if !view_dirty && !overlay_dirty { return; }
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
     let view = &mut *view;
     let Some((_, _, geo)) = view.geography.as_ref() else { return; };
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
     let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
-    let (tiles_drawn, remaining) = render_overlay(&input, data);
+    let (tiles_drawn, remaining, chunks_covered_all) = render_overlay(&input, data);
     let seed_calls = if remaining > 0 {
         let seed_shift = view.seed_view
             .filter(|&(_, zoom, seed, flat)| !view.seed_bg.is_empty() && zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat)
@@ -203,6 +213,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
         calls
     } else { 0 };
     view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat));
+    view.chunks_covered_all = chunks_covered_all;
     view.visits_revision = visits_revision;
     view.overlay_dirty = false;
     if let Some(start) = start { eprintln!("worldmap draw: zoom={:.3} ms={:.2} seed_calls={} tiles={}", view.zoom, start.elapsed().as_secs_f64() * 1000., seed_calls, tiles_drawn); }
@@ -226,7 +237,7 @@ pub struct RenderInput<'a> {
 pub struct RenderStats { pub seed_calls: usize, pub tiles_drawn: usize }
 
 pub fn render_map(input: &RenderInput<'_>, data: &mut [u8], seed_bg: &mut Vec<u8>) -> RenderStats {
-    let (tiles_drawn, remaining) = render_overlay(input, data);
+    let (tiles_drawn, remaining, _) = render_overlay(input, data);
     let seed_calls = if remaining > 0 {
         let calls = if seed_bg.is_empty() { render_seed_bg(input, seed_bg, None) } else { 0 };
         fill_empty_from_seed(data, seed_bg);
@@ -423,7 +434,7 @@ fn draw_visit(input: &RenderInput<'_>, data: &mut [u8], tile: &horizon::Tile, bo
     draw_tile_clipped(input, data, tile.key.origin(), i32::from(tile.key.step), bounds, atlas_width, remaining, |i| tile.samples.top(i).map(|sample| crate::Surface { sample, light: None }));
 }
 
-fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize) {
+fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize, bool) {
     data.fill(0);
     let mut remaining = (W * H) as usize;
     let atlas_width = (input.pixels.len() / 4).isqrt();
@@ -432,14 +443,14 @@ fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize) {
         if let Some(bounds) = tile_bounds(input, key * 16, 1) {
             draw_tile_clipped(input, data, key * 16, 1, bounds, atlas_width, &mut remaining, |i| columns[i]);
             tiles_drawn += 1;
-            if remaining == 0 { return (tiles_drawn, 0); }
+            if remaining == 0 { return (tiles_drawn, 0, true); }
         }
     }
     for tile in input.current.values() {
         if let Some(bounds) = tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)) {
             draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
             tiles_drawn += 1;
-            if remaining == 0 { return (tiles_drawn, 0); }
+            if remaining == 0 { return (tiles_drawn, 0, false); }
         }
     }
     let mut visible: Vec<_> = input.visible.values().filter_map(|tile| tile_bounds(input, tile.key.origin(), i32::from(tile.key.step)).map(|bounds| (tile, bounds))).collect();
@@ -449,7 +460,7 @@ fn render_overlay(input: &RenderInput<'_>, data: &mut [u8]) -> (usize, usize) {
         tiles_drawn += 1;
         if remaining == 0 { break; }
     }
-    (tiles_drawn, remaining)
+    (tiles_drawn, remaining, false)
 }
 
 #[cfg(test)]

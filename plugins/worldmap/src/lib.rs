@@ -25,6 +25,7 @@ pub struct SurfaceCache {
     world: Option<[u8; 16]>,
     pub chunks: HashMap<IVec2, Box<[Option<Surface>; 256]>>,
     revisions: HashMap<IVec2, (u64, u64)>,
+    pub(crate) dirty_chunks: Vec<IVec2>,
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +96,7 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
     if !game.started || cache.world != Some(client.world_id) {
         cache.chunks.clear();
         cache.revisions.clear();
+        cache.dirty_chunks.clear();
         upload.dirty_upload.clear();
         if !game.started {
             client.shared_map_players.clear();
@@ -103,6 +105,7 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
         cache.world = game.started.then_some(client.world_id);
     }
     if !game.started { return; }
+    if !game.map_open && !cache.dirty_chunks.is_empty() { cache.dirty_chunks.clear(); }
     if !game.rules.share_map {
         if !upload.dirty_upload.is_empty() { upload.dirty_upload.clear(); }
         if !client.shared_map_players.is_empty() { client.shared_map_players.clear(); }
@@ -118,6 +121,7 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
             }));
             cache.chunks.insert(key, Box::new(columns));
             cache.revisions.remove(&key);
+            if game.map_open { cache.dirty_chunks.push(key); }
         }
     }
     let start = bevy::platform::time::Instant::now();
@@ -146,6 +150,7 @@ fn observe(mut upload: Local<UploadState>, mut client: ResMut<Client>, game: Res
             cache.chunks.insert(key, Box::new(columns));
         }
         cache.revisions.insert(key, version);
+        if game.map_open { cache.dirty_chunks.push(key); }
         if game.rules.share_map { upload.dirty_upload.insert(key); }
         if start.elapsed().as_secs_f32() >= OBSERVE_BUDGET_SECS { break; }
     }
