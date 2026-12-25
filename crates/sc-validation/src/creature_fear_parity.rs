@@ -110,7 +110,8 @@ pub fn verify() -> Result<Value, String> {
         );
     }
     let world = crate::navigation_parity::world();
-    let profile = &fear::data().profiles["Cow"];
+    let defs = sc_world::creatures::test_defs()?;
+    let profile = &defs.fear["Cow"];
     for trace in source["traces"]
         .as_array()
         .ok_or("Fear fixture expected array")?
@@ -165,7 +166,7 @@ pub fn verify() -> Result<Value, String> {
             {
                 let sound = audio
                     .select_paths(
-                        &fear::data().directories[directory],
+                        &defs.fear_directories[directory],
                         1.,
                         pitch,
                         Vec3::new(0.5, 65., 0.5),

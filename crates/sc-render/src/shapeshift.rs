@@ -120,7 +120,7 @@ pub fn update(
                 if !animal.pose().transforming {
                     return None;
                 }
-                let size = view.catalog.bodies.get(&animal.template)?.size;
+                let size = view.catalog.creatures.bodies.get(&animal.template)?.size;
                 Some((transform.translation, Vec3::from_array(size)))
             });
             emitter.advance(dt, body)

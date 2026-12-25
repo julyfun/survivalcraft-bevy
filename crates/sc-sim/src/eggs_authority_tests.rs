@@ -28,7 +28,13 @@ fn werewolf_spawner_egg_reverts_after_three_seconds_with_supernatural_disabled()
     c.simulation
         .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 0.5]);
     let (player, _) = c.join("Player".into(), None).unwrap();
-    let index = sc_world::eggs::egg_type("Werewolf").unwrap().index;
+    let index = c
+        .simulation
+        .catalog()
+        .creatures
+        .egg_type("Werewolf")
+        .unwrap()
+        .index;
     c.simulation
         .add_projectile(
             sc_world::explosions::Debris {
@@ -85,14 +91,15 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
     let mut c = open(path.clone());
     c.simulation.clear_creatures();
     let mut ids = Vec::new();
-    for t in &sc_world::eggs::data().types {
+    let egg_types = c.simulation.catalog().creatures.egg_types.clone();
+    for t in &egg_types {
         let pos = Vec3::new(t.index as f32, 65., 4.);
         let id = c.spawn_creature(&t.template, pos, 0.6, 0.25).unwrap();
         let a = c.creatures().last().unwrap();
         assert_eq!(a.view.id, id);
         assert_eq!(
             a.body.as_ref().unwrap().profile,
-            c.simulation.catalog().bodies[&t.template]
+            c.simulation.catalog().creatures.bodies[&t.template]
         );
         assert!(
             c.simulation
@@ -115,7 +122,7 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
     assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
     assert!(
         c.creatures()
-            .any(|e| e.constant_spawn && sc_world::chase_server::template(e.view.model) == "Werewolf")
+            .any(|e| e.constant_spawn && e.view.model == "Werewolf")
     );
     assert_eq!(saved["next_creature"], next);
     assert!(

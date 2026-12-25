@@ -538,7 +538,7 @@ impl Core {
             {
                 return Err("Original source world path mismatch".into());
             }
-            core.simulation.set_world_rules(saved.world_rules);
+            core.simulation.set_world_rules(saved.world_rules)?;
             core.simulation.set_world_settings(saved.world_settings);
             if let Some(settings) = core.simulation.world_settings() {
                 settings.validate_saved(&core.rules())?;
@@ -601,16 +601,14 @@ impl Core {
                         .stubborn_end_time = end;
                 }
                 if let Some(n) = &a.navigation {
-                    let p = sc_world::creature_escape::data()
-                        .profiles
-                        .get(sc_world::chase_server::template(&a.view.model));
+                    let defs = &core.simulation.catalog().creatures;
+                    let p = defs.escape.get(&a.view.model);
                     if (n.fly_escape.is_some() && !p.is_some_and(|p| p.fly))
                         || (n.swim_escape.is_some() && !p.is_some_and(|p| p.swim))
                     {
                         return Err("Saved escape component/template mismatch".into());
                     }
-                    let p = sc_world::creature_roaming::profiles()
-                        .get(sc_world::chase_server::template(&a.view.model));
+                    let p = defs.roaming.get(&a.view.model);
                     if (n.fly.is_some() && !p.is_some_and(|p| p.fly))
                         || (n.swim.is_some() && !p.is_some_and(|p| p.swim))
                     {
@@ -630,7 +628,12 @@ impl Core {
                 }
                 if a.udder.as_ref().is_some_and(|s| {
                     !s.last.is_finite()
-                        || sc_world::milking::profile(&a.view.model)
+                        || core
+                            .simulation
+                            .catalog()
+                            .creatures
+                            .milking
+                            .get(&a.view.model)
                             .and_then(|p| p.udder.as_ref())
                             .is_none()
                 }) || a.navigation.as_ref().is_some_and(|s| !s.valid())
@@ -873,7 +876,7 @@ impl Core {
             if !extensions.is_empty() && core.storage.source.is_none() {
                 let mut rules = core.rules();
                 rules.extensions = extensions;
-                core.simulation.set_world_rules(Some(rules));
+                core.simulation.set_world_rules(Some(rules))?;
             }
             let spawn = core.simulation.terrain_mut().spawn().to_array();
             core.simulation.set_spawn_point(spawn);
@@ -1193,7 +1196,7 @@ impl Core {
         identity.join_policy = updated;
         let mut rules = self.rules();
         rules.join_access = effective_access;
-        self.simulation.set_world_rules(Some(rules));
+        self.simulation.set_world_rules(Some(rules))?;
         if let Some(mut settings) = self.simulation.world_settings().cloned() {
             settings.join_access = effective_access;
             self.simulation.set_world_settings(Some(settings));

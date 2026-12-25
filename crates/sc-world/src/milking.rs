@@ -1,36 +1,25 @@
 //! Original udder clock and herd recruitment rules, independent of UI/transport.
-use sc_core::builtin::Json;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default)]
     pub udder: Option<Udder>,
+    #[serde(default)]
     pub herd: Option<Herd>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Udder {
     pub regeneration: f32,
     pub last: f64,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Herd {
     pub name: String,
     pub auto_help: bool,
-}
-static DATA: Json<BTreeMap<String, Profile>> =
-    Json::new("milking metadata", include_bytes!("../../../data/milking24.json"));
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static EMPTY: BTreeMap<String, Profile> = BTreeMap::new();
-    DATA.get().unwrap_or(&EMPTY)
-}
-pub fn profile(template: &str) -> Option<&'static Profile> {
-    profiles().get(crate::chase_server::template(template))
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {

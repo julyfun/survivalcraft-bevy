@@ -132,11 +132,17 @@ fn milk(
     In(id): In<u64>,
     identities: Res<Identities>,
     clock: Res<timeflow::WorldTime>,
+    catalog: Res<Catalog>,
     mut creatures: Query<(&CreatureIdentity, &mut CreatureBehavior)>,
 ) -> Option<bool> {
     let entity = *identities.creatures.get(&id)?;
     let (creature, mut behavior) = creatures.get_mut(entity).ok()?;
-    let udder = sc_world::milking::profile(&creature.model)?.udder.as_ref()?;
+    let udder = catalog
+        .creatures
+        .milking
+        .get(&creature.model)?
+        .udder
+        .as_ref()?;
     let mut state = behavior
         .udder
         .clone()
@@ -362,9 +368,14 @@ pub(super) fn replace_template(
 }
 
 pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
-    let riding = world.resource::<sc_world::riding::Profiles>();
-    let Some(template) = read(world, id).and_then(|c| riding.saddled.get(c.view.model)).cloned()
-    else {
+    let Some(template) = read(world, id).and_then(|c| {
+        world
+            .resource::<Catalog>()
+            .creatures
+            .saddled
+            .get(c.view.model)
+            .cloned()
+    }) else {
         return Ok(false);
     };
     replace_template(world, id, &template, 0.)
@@ -410,13 +421,10 @@ fn creature_bundle(
     yaw: f32,
     duration: f32,
 ) -> Result<CreatureBundle, String> {
-    let profile = *world
-        .resource::<Catalog>()
-        .bodies
-        .get(template)
-        .ok_or("Unknown creature body")?;
+    let defs = &world.resource::<Catalog>().creatures;
+    let profile = *defs.bodies.get(template).ok_or("Unknown creature body")?;
     Ok(CreatureBundle::born(CreatureBirth {
-        models: world.resource(),
+        defs,
         id,
         template,
         position,

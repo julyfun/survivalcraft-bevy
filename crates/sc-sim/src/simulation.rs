@@ -176,9 +176,6 @@ pub(crate) fn seed_text(settings: Option<&sc_world::world_browser::Settings>, se
 }
 
 #[derive(Resource)]
-struct BaseHealth(sc_world::health::Profiles);
-
-#[derive(Resource)]
 struct WorldConfiguration {
     settings: Option<sc_world::world_browser::Settings>,
     rules: Option<sc_world::world_rules::Rules>,
@@ -497,7 +494,6 @@ fn drive_players(
     catalog: Res<Catalog>,
     rules: Res<Rules>,
     frame: Res<Frame>,
-    look_speed: Res<sc_world::body_profile::PlayerLookSpeed>,
     mut events: ResMut<BodyEvents>,
     mut players: Query<PlayerDriveData, With<Simulated>>,
 ) {
@@ -530,7 +526,8 @@ fn drive_players(
         values.yaw = input.yaw;
         values.pitch = if let Some(order) = conditions.sickness.as_ref().and_then(|s| s.look_order)
         {
-            (values.pitch + frame.dt * look_speed.0 * order).clamp(-1.553, 1.553)
+            (values.pitch + frame.dt * catalog.creatures.player_look_speed * order)
+                .clamp(-1.553, 1.553)
         } else {
             input.pitch
         };
@@ -548,7 +545,12 @@ fn drive_players(
             }
         }
         let body = &mut physical.body;
-        body.profile = catalog.bodies.get("Player").copied().unwrap_or_default();
+        body.profile = catalog
+            .creatures
+            .bodies
+            .get("Player")
+            .copied()
+            .unwrap_or_default();
         if let Some(clothing) = &equipment.clothing {
             body.profile.density = if let Some(state) = metabolism.0.as_mut() {
                 state.sync_clothing(clothing.density);
@@ -626,7 +628,7 @@ fn drive_creatures(
     frame: Res<Frame>,
     rules: Res<Rules>,
     navigation: Res<NavigationBodies>,
-    nav_profiles: Res<sc_world::navigation::Profiles>,
+    catalog: Res<Catalog>,
     mut events: ResMut<BodyEvents>,
     mut creatures: Query<CreatureDriveData, With<Simulated>>,
 ) {
@@ -645,14 +647,16 @@ fn drive_creatures(
         let control = Control {
             yaw,
             walk_order: false,
-            water_rotation: sc_world::creature_roaming::profiles()
+            water_rotation: catalog
+                .creatures
+                .roaming
                 .get(&creature.model)
                 .map_or([0.; 2], |p| [p.water_turn, p.water_sway]),
             fluid_phase: (id % 1000) as f64,
             game_time: frame.game_time,
             ..Default::default()
         };
-        if let Some(profile) = nav_profiles.all().profiles.get(&creature.model) {
+        if let Some(profile) = catalog.creatures.navigation.get(&creature.model) {
             let seed = rules.seed ^ id as u32;
             let state = behavior.navigation.get_or_insert_with(|| {
                 sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
@@ -759,15 +763,23 @@ fn prepare_body_profiles(
     mut commands: Commands,
     mut terrain: ResMut<Terrain>,
     catalog: Res<Catalog>,
-    mut bodies: Query<(Entity, &Identity, &mut PhysicalBody), With<Simulated>>,
+    mut bodies: Query<
+        (
+            Entity,
+            &Identity,
+            Option<&entities::CreatureIdentity>,
+            &mut PhysicalBody,
+        ),
+        With<Simulated>,
+    >,
 ) {
-    for (entity, identity, mut physical) in &mut bodies {
+    for (entity, identity, creature, mut physical) in &mut bodies {
         commands.entity(entity).remove::<entities::BodyPending>();
         let template = match identity.id {
             BodyId::Player(_) => "Player",
-            BodyId::Creature(_) => &identity.name,
+            BodyId::Creature(_) => creature.map_or(identity.name.as_str(), |c| c.model.as_str()),
         };
-        if let Some(profile) = catalog.bodies.get(template) {
+        if let Some(profile) = catalog.creatures.bodies.get(template) {
             physical.body.profile = *profile;
         }
         let center =
@@ -1031,23 +1043,21 @@ impl AuthorityWorld {
         self.world.resource::<WorldConfiguration>().rules.as_ref()
     }
 
-    pub fn set_world_rules(&mut self, rules: Option<sc_world::world_rules::Rules>) {
-        crate::extensions::configure(&mut self.world, rules.as_ref());
+    pub fn set_world_rules(&mut self, rules: Option<sc_world::world_rules::Rules>) -> Result<(), String> {
         let balance = rules
             .as_ref()
             .map(|r| r.balance.clone())
             .unwrap_or_default();
+        let resolved = balance.resolve(&self.world.resource::<Catalog>().creatures)?;
+        crate::extensions::configure(&mut self.world, rules.as_ref());
         self.world.resource_mut::<WorldConfiguration>().rules = rules;
-        let base_health = self.world.resource::<BaseHealth>().0.clone();
-        if let Ok(resolved) = balance.resolve(Some(&base_health)) {
-            self.world.insert_resource(resolved.preset);
-            self.world.insert_resource(resolved.health);
-            self.world.insert_resource(resolved.combat);
-            self.world.insert_resource(resolved.miner);
-            self.world.insert_resource(resolved.navigation);
-            self.world.insert_resource(resolved.item_damage);
-            self.world.insert_resource(resolved.propagation);
-        }
+        self.world.resource_mut::<Catalog>().creatures = resolved.creatures;
+        self.world.insert_resource(resolved.preset);
+        self.world.insert_resource(resolved.combat);
+        self.world.insert_resource(resolved.miner);
+        self.world.insert_resource(resolved.item_damage);
+        self.world.insert_resource(resolved.propagation);
+        Ok(())
     }
 
     pub fn natural_spawning(&self) -> bool {
@@ -1097,12 +1107,19 @@ impl AuthorityWorld {
     }
 
     pub fn new() -> Result<Self, String> {
-        Self::with_catalog(Catalog {
-            blocks: Default::default(),
-            recipes: Vec::new(),
-            bodies: Default::default(),
-            database: None,
-        })
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("AuthorityWorld::new requires explicit catalog on wasm32".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let creatures = sc_world::creatures::test_defs()?.clone();
+            Self::with_catalog(Catalog {
+                blocks: Default::default(),
+                recipes: Vec::new(),
+                creatures,
+            })
+        }
     }
 
     pub fn with_catalog(catalog: Catalog) -> Result<Self, String> {
@@ -1117,28 +1134,18 @@ impl AuthorityWorld {
     }
 
     fn app_with_catalog(catalog: Catalog) -> Result<App, String> {
-        let database = catalog.database_profiles()?;
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
             .insert_resource(sc_world::balance::Preset::default())
-            .insert_resource(BaseHealth(database.health.clone()))
-            .insert_resource(database.health.clone())
-            .insert_resource(database.look_speed)
             .insert_resource(sc_world::combat::Profiles::load()?)
             .insert_resource(sc_world::miner::Profiles::load()?)
-            .insert_resource(sc_world::navigation::Profiles::load()?)
             .insert_resource(sc_world::item_damage::Profiles::default())
             .insert_resource(sc_world::explosions::Propagation::default())
             .insert_resource(sc_world::throwable::Profiles::load()?)
             .insert_resource(sc_world::projectiles::Profiles::load()?)
             .insert_resource(sc_world::campfire::Profiles::load()?)
             .insert_resource(sc_world::fire::Profiles::load()?)
-            .insert_resource(database.ignition.clone())
-            .insert_resource(sc_world::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
-            .insert_resource(database.models.clone())
-            .insert_resource(database.riding.clone())
-            .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(catalog);
         Ok(app)
@@ -1155,7 +1162,10 @@ impl AuthorityWorld {
     pub fn terrain_mut(&mut self) -> &mut Terrain {
         self.world.resource_mut::<Terrain>().into_inner()
     }
-    pub fn set_catalog(&mut self, catalog: Catalog) {
+    pub fn set_catalog(&mut self, mut catalog: Catalog) {
+        if let Some(rules) = self.world_rules().cloned() {
+            catalog.creatures.apply_balance(&rules.balance);
+        }
         self.world.insert_resource(catalog);
     }
     pub fn catalog(&self) -> &Catalog {

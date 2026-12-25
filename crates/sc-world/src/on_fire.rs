@@ -3,50 +3,29 @@ use crate::locomotion::BodyId;
 use bevy::math::{IVec3, Vec3};
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
-#[derive(bevy::prelude::Resource, Clone)]
-pub struct Profiles(Arc<HashMap<String, bool>>);
-impl Profiles {
-    pub fn load() -> Result<Self, String> {
-        static DATA: std::sync::OnceLock<Result<Profiles, String>> = std::sync::OnceLock::new();
-        DATA.get_or_init(|| Self::from_xml(crate::body_profile::reference_xml()?))
-            .clone()
+use std::collections::BTreeMap;
+pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<BTreeMap<String, bool>, String> {
+    let by = crate::body_profile::guid_index(doc);
+    let mut entries = BTreeMap::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("EntityTemplate"))
+    {
+        let name = node
+            .attribute("Name")
+            .ok_or("OnFire template name is missing")?;
+        let values = crate::body_profile::component(node, "OnFire", &by, 0)?;
+        entries.insert(
+            name.to_owned(),
+            values
+                .get("Class")
+                .is_some_and(|v| v == "Game.ComponentOnFire"),
+        );
     }
-    pub fn from_xml(xml: &str) -> Result<Self, String> {
-        let doc = roxmltree::Document::parse(xml).map_err(|e| format!("OnFire database: {e}"))?;
-        Self::from_database(&doc)
+    if !entries.contains_key("Player") {
+        return Err("OnFire database has no Player profile".into());
     }
-
-    pub fn from_database(doc: &roxmltree::Document<'_>) -> Result<Self, String> {
-        let by = crate::body_profile::guid_index(doc);
-        let mut entries = HashMap::new();
-        for node in doc
-            .descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-        {
-            let name = node
-                .attribute("Name")
-                .ok_or("OnFire template name is missing")?;
-            let values = crate::body_profile::component(node, "OnFire", &by, 0)?;
-            entries.insert(
-                name.to_owned(),
-                values
-                    .get("Class")
-                    .is_some_and(|v| v == "Game.ComponentOnFire"),
-            );
-        }
-        if !entries.contains_key("Player") {
-            return Err("OnFire database has no Player profile".into());
-        }
-        Ok(Self(Arc::new(entries)))
-    }
-    pub fn supports(&self, name: &str) -> bool {
-        self.0
-            .get(name)
-            .or_else(|| self.0.get("Player"))
-            .copied()
-            .unwrap_or(false)
-    }
+    Ok(entries)
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {

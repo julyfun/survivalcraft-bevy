@@ -66,95 +66,85 @@ pub fn score_mount(
         .then_some(2.5 - distance)
 }
 
-#[derive(Clone)]
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Mount {
     pub mount_offset: [f32; 3],
     pub dismount_offset: [f32; 3],
     pub boat: bool,
     pub steed: bool,
     pub dump_rider: bool,
+    #[serde(default)]
     pub stubborn_probability: Option<f32>,
 }
 
-#[derive(bevy::prelude::Resource, Clone)]
-pub struct Profiles {
-    pub rider_offset: [f32; 3],
-    pub mounts: HashMap<String, Mount>,
-    pub saddled: HashMap<String, String>,
-}
+pub(crate) type ParsedRiding = ([f32; 3], BTreeMap<String, Mount>, BTreeMap<String, String>);
 
-impl Profiles {
-    pub fn seat(&self, mount: &Mount) -> Vec3 {
-        Vec3::from_array(mount.mount_offset) + Vec3::from_array(self.rider_offset)
-    }
-
-    pub(crate) fn from_database(doc: &Document<'_>) -> Result<Self, String> {
-        let by = guid_index(doc);
-        let templates: HashMap<_, _> = doc
-            .descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-            .filter_map(|n| Some((n.attribute("Name")?, n)))
-            .collect();
-        let player = *templates.get("Player").ok_or("Missing Player template")?;
-        let rider = component(player, "Rider", &by, 0)?;
-        let rider_offset = parse_vec3(
-            rider.get("RiderOffset").ok_or("Missing RiderOffset")?,
-            "RiderOffset",
-            "Player",
-        )?;
-        let mut mounts = HashMap::new();
-        let mut saddled = HashMap::new();
-        for (&name, &node) in &templates {
-            let base = name
-                .strip_suffix("_Saddled")
-                .filter(|base| templates.contains_key(base));
-            if let Some(base) = base {
-                saddled.insert(base.to_owned(), name.to_owned());
-            }
-            let get = |key| component(node, key, &by, 0);
-            let mount = get("Mount")?;
-            if mount.is_empty() {
-                continue;
-            }
-            let offset = |key: &str| {
-                parse_vec3(
-                    mount
-                        .get(key)
-                        .ok_or_else(|| format!("Missing {key} for {name}"))?,
-                    key,
-                    name,
-                )
-            };
-            let stubborn = get("StubbornSteedBehavior")?;
-            let stubborn_probability = if stubborn.is_empty() {
-                None
-            } else {
-                Some(
-                    stubborn
-                        .get("StubbornProbability")
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v >= 0.)
-                        .ok_or_else(|| format!("Invalid StubbornProbability for {name}"))?,
-                )
-            };
-            mounts.insert(
-                name.to_owned(),
-                Mount {
-                    mount_offset: offset("MountOffset")?,
-                    dismount_offset: offset("DismountOffset")?,
-                    boat: !get("Boat")?.is_empty(),
-                    steed: base.is_some() && !get("SteedBehavior")?.is_empty(),
-                    dump_rider: !get("DumpRiderBehavior")?.is_empty(),
-                    stubborn_probability,
-                },
-            );
+pub(crate) fn from_database(doc: &Document<'_>) -> Result<ParsedRiding, String> {
+    let by = guid_index(doc);
+    let templates: HashMap<_, _> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("EntityTemplate"))
+        .filter_map(|n| Some((n.attribute("Name")?, n)))
+        .collect();
+    let player = *templates.get("Player").ok_or("Missing Player template")?;
+    let rider = component(player, "Rider", &by, 0)?;
+    let rider_offset = parse_vec3(
+        rider.get("RiderOffset").ok_or("Missing RiderOffset")?,
+        "RiderOffset",
+        "Player",
+    )?;
+    let mut mounts = BTreeMap::new();
+    let mut saddled = BTreeMap::new();
+    for (&name, &node) in &templates {
+        let base = name
+            .strip_suffix("_Saddled")
+            .filter(|base| templates.contains_key(base));
+        if let Some(base) = base {
+            saddled.insert(base.to_owned(), name.to_owned());
         }
-        Ok(Self {
-            rider_offset,
-            mounts,
-            saddled,
-        })
+        let get = |key| component(node, key, &by, 0);
+        let mount = get("Mount")?;
+        if mount.is_empty() {
+            continue;
+        }
+        let offset = |key: &str| {
+            parse_vec3(
+                mount
+                    .get(key)
+                    .ok_or_else(|| format!("Missing {key} for {name}"))?,
+                key,
+                name,
+            )
+        };
+        let stubborn = get("StubbornSteedBehavior")?;
+        let stubborn_probability = if stubborn.is_empty() {
+            None
+        } else {
+            Some(
+                stubborn
+                    .get("StubbornProbability")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .ok_or_else(|| format!("Invalid StubbornProbability for {name}"))?,
+            )
+        };
+        mounts.insert(
+            name.to_owned(),
+            Mount {
+                mount_offset: offset("MountOffset")?,
+                dismount_offset: offset("DismountOffset")?,
+                boat: !get("Boat")?.is_empty(),
+                steed: base.is_some() && !get("SteedBehavior")?.is_empty(),
+                dump_rider: !get("DumpRiderBehavior")?.is_empty(),
+                stubborn_probability,
+            },
+        );
     }
+    Ok((rider_offset, mounts, saddled))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,13 +383,12 @@ fn steed_stubbornness_and_waiting_compete_with_ordinary_behaviors() {
         Behavior::{Walk, Fear, Mount},
         select,
     };
-    let profiles =
-        Profiles::from_database(crate::body_profile::original_database().unwrap()).unwrap();
-    for (base, saddled) in &profiles.saddled {
-        assert!(!profiles.mounts[base].steed);
-        assert!(profiles.mounts[saddled].steed);
+    let defs = crate::creatures::test_defs().unwrap();
+    for (base, saddled) in &defs.saddled {
+        assert!(!defs.mounts[base].steed);
+        assert!(defs.mounts[saddled].steed);
     }
-    let mut m = profiles.mounts["Horse_Palomino_Saddled"].clone();
+    let mut m = defs.mounts["Horse_Palomino_Saddled"].clone();
     let mut s = Steed::new(3);
     assert_eq!(s.behavior(&m, 1., 1., false, true, false), Wait);
     assert_eq!(s.behavior(&m, 2., 1., true, false, false), Ride);
@@ -437,7 +426,7 @@ fn riding_look_tracks_turns_across_wrap_and_limits_both_axes() {
 
 #[test]
 fn riding_templates_inherit_offsets_and_behavior_overrides() {
-    let p = Profiles::from_database(crate::body_profile::original_database().unwrap()).unwrap();
+    let p = crate::creatures::test_defs().unwrap();
     assert_eq!(p.rider_offset, [0., -0.71, 0.]);
     assert_eq!(p.saddled.len(), 7);
     assert!(!p.saddled.contains_key("Zebra"));

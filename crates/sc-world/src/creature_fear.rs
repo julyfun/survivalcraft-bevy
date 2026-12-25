@@ -1,5 +1,4 @@
 //! Creature flee behavior and safe-place scoring, owned by the authority.
-use sc_core::builtin::Json;
 use crate::{
     creature_behavior::DirectPath,
     locomotion::BodyId,
@@ -9,9 +8,9 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub run: bool,
     pub herd: String,
@@ -20,40 +19,6 @@ pub struct Profile {
     pub pain_minimum: f32,
     pub attack: String,
     pub attack_minimum: f32,
-}
-#[derive(Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, Profile>,
-    pub directories: BTreeMap<String, Vec<String>>,
-}
-static DATA: Json<Data> = Json::new("creature fear metadata", include_bytes!("../../../data/fear24.json"))
-    .checked(|data: &Data| {
-        for p in data.profiles.values() {
-            if !p.herd_range.is_finite() || p.herd_range < 0. {
-                return Err("Invalid herd range");
-            }
-            for (directory, minimum) in [(&p.pain, p.pain_minimum), (&p.attack, p.attack_minimum)] {
-                if !minimum.is_finite()
-                    || minimum < 0.
-                    || !directory.is_empty() && !data.directories.contains_key(directory)
-                {
-                    return Err("Invalid fear sound directory or distance");
-                }
-            }
-        }
-        Ok(())
-    });
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        directories: BTreeMap::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
 }
 fn distance(a: Vec2, b: Vec2) -> f32 {
     let d = a - b;

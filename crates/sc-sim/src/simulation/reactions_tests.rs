@@ -1,4 +1,5 @@
 use super::*;
+use sc_world::creature_fear;
 fn fixture() -> App {
     let (mut app, _) = crate::simulation::tests::fixture();
     app.world_mut()
@@ -12,9 +13,10 @@ fn fixture() -> App {
     app
 }
 fn creature(app: &mut App, id: u64, name: &str, position: Vec3) -> Entity {
-    let profile = app.world().resource::<Catalog>().bodies[name];
+    let defs = &app.world().resource::<Catalog>().creatures;
+    let profile = defs.bodies[name];
     let (creature, _) = CreatureBundle::born(CreatureBirth {
-        models: app.world().resource(),
+        defs,
         id,
         template: name,
         position,
@@ -148,7 +150,7 @@ fn ecs_attack_recruits_the_herd_before_personal_retaliation_and_keeps_rng_exact(
     let mut expected = creature_chase::State::new(42 ^ 1 ^ 0x43484153);
     expected.attack(&attacker, 20., 30., false);
     expected.attacked(
-        sc_world::chase_server::chase_profile("Bull_Brown").unwrap(),
+        app.world().resource::<Catalog>().creatures.chase_profile("Bull_Brown").unwrap(),
         &attacker,
     );
     queue(
@@ -348,6 +350,7 @@ fn ecs_voice_selection_and_listener_records_match_original_shared_audio_rng_and_
     let mut audio = material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
     for _ in 0..2 {
         let expected = select_voice(
+            &app.world().resource::<Catalog>().creatures,
             &mut voice,
             42 ^ 9 ^ 0x564f4943,
             "Cow_Brown",
@@ -356,7 +359,7 @@ fn ecs_voice_selection_and_listener_records_match_original_shared_audio_rng_and_
         )
         .and_then(|(directory, pitch, minimum)| {
             audio.select_paths(
-                &creature_fear::data().directories[directory],
+                &app.world().resource::<Catalog>().creatures.fear_directories[&directory],
                 1.,
                 pitch,
                 Vec3::new(3., 4., 5.),
@@ -411,11 +414,19 @@ fn ecs_wings_and_plain_tones_share_audio_stream_but_keep_original_distance_delay
     let mut app = fixture();
     let at = Vec3::X * 120.;
     player(&mut app, 1, at, true);
-    let tone = select_voice(&mut None, 5, "Cow_Brown", VoiceCall::Pain, 2.).unwrap();
+    let tone = select_voice(
+        &app.world().resource::<Catalog>().creatures,
+        &mut None,
+        5,
+        "Cow_Brown",
+        VoiceCall::Pain,
+        2.,
+    )
+    .unwrap();
     let mut audio = material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
     let wings = audio
         .select_paths(
-            &sc_world::creature_escape::data().wings,
+            &app.world().resource::<Catalog>().creatures.escape_wings,
             0.8,
             0.1,
             Vec3::ZERO,
@@ -425,7 +436,7 @@ fn ecs_wings_and_plain_tones_share_audio_stream_but_keep_original_distance_delay
         .unwrap();
     let plain = audio
         .select_paths(
-            &creature_fear::data().directories[tone.0],
+            &app.world().resource::<Catalog>().creatures.fear_directories[&tone.0],
             1.,
             tone.1,
             Vec3::ZERO,

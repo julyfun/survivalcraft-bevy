@@ -397,14 +397,17 @@ pub fn lifecycle(world: &mut World) {
                                 browser.player_setup = None;
                                 browser.join_password.clear();
                             }
+                            let world_id = welcome.world_id;
+                            if let Some(hooks) = world.get_resource::<WorldSessionHooks>().copied()
+                                && let Err(error) = (hooks.enter)(world, client, welcome)
+                            {
+                                back(world, &mut online, menu, &error);
+                                return;
+                            }
                             if let Some((address, route, _)) = join.server {
-                                let world_key =
-                                    sc_world::server_management::world_id_hex(welcome.world_id);
+                                let world_key = sc_world::server_management::world_id_hex(world_id);
                                 save_token(&world_key, &token);
                                 online.resume = Some((address, route, token, join.join_password));
-                            }
-                            if let Some(hooks) = world.get_resource::<WorldSessionHooks>().copied() {
-                                (hooks.enter)(world, client, welcome);
                             }
                             online.loading_world = Some(LoadingWorld {
                                 started: Instant::now(),

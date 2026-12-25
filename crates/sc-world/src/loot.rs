@@ -1,41 +1,19 @@
 //! Creature loot: sorted tables, timing, probability and single-item drops.
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub value: u32,
     pub min: i32,
     pub max: i32,
     pub probability: f32,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub normal: Vec<Entry>,
     pub burning: Vec<Entry>,
-}
-#[derive(bevy::prelude::Resource, Clone)]
-pub struct Profiles(Arc<BTreeMap<String, Profile>>);
-impl Profiles {
-    pub fn load() -> Result<Self, String> {
-        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
-        DATA.get_or_init(|| Self::from_json(include_str!("../../../data/loot24.json")))
-            .clone()
-    }
-    pub fn from_json(json: &str) -> Result<Self, String> {
-        #[derive(Deserialize)]
-        struct Data {
-            profiles: BTreeMap<String, Profile>,
-        }
-        let data: Data = serde_json::from_str(json).map_err(|e| format!("Loot profiles: {e}"))?;
-        Ok(Self(Arc::new(data.profiles)))
-    }
-    pub fn get(&self, name: &str) -> Option<&Profile> {
-        self.0.get(name)
-    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -108,7 +86,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         position: [f32; 3],
         velocity: [f32; 3],
     }
-    let profiles = Profiles::load()?;
+    let defs = crate::creatures::test_defs()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(sc_core::test_fixtures::include_fixture_bytes!("death24/loot.json.gz"))
         .read_to_end(&mut raw)
@@ -119,20 +97,20 @@ pub fn verify() -> Result<serde_json::Value, String> {
     }
     let (mut frames, mut item_count) = (0, 0);
     let mut differences = Vec::new();
-    let bodies = crate::body_profile::load(crate::body_profile::reference_xml()?)?;
     let mut maximum_spawn_error = 0_f32;
     for t in &source.traces {
         let mut state = State::new(t.seed);
         let mut items = Vec::new();
         let body = crate::locomotion::Body {
             position: [0.5, 65., 0.5],
-            profile: bodies[&t.template],
+            profile: defs.bodies[&t.template],
             ..Default::default()
         };
         let (min, max) = body.bounds();
         let center = ((min + max) / 2.).to_array();
         let mut pickables = crate::pickables::Pickables::new(42);
-        let profile = profiles
+        let profile = defs
+            .loot
             .get(&t.template)
             .ok_or("Loot trace template is missing")?;
         for (i, f) in t.frames.iter().enumerate() {
@@ -183,7 +161,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"resolved_original_profiles":profiles.0.len(),"cases":source.traces.len(),"frames":frames,"single_item_drops":item_count,"maximum_spawn_error":maximum_spawn_error,"differences":differences}),
+        serde_json::json!({"resolved_original_profiles":defs.loot.len(),"cases":source.traces.len(),"frames":frames,"single_item_drops":item_count,"maximum_spawn_error":maximum_spawn_error,"differences":differences}),
     )
 }
 #[cfg(test)]

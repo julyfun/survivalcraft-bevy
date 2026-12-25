@@ -1,5 +1,4 @@
 //! Original FlyAway/SwimAway decisions. Authority owns events and environment queries.
-use sc_core::builtin::Json;
 use crate::{
     creature_path::DirectPath,
     locomotion::BodyId,
@@ -8,30 +7,12 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub category: u32,
     pub fly: bool,
     pub swim: bool,
-}
-#[derive(Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, Profile>,
-    pub wings: Vec<String>,
-}
-static DATA: Json<Data> = Json::new("escape metadata", include_bytes!("../../../data/escape24.json"));
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        wings: Vec::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
 }
 pub trait World: crate::creature_roaming::World {
     fn perch(&self, x: i32, z: i32) -> Option<f32>;

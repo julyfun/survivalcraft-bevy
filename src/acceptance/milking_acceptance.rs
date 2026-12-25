@@ -282,7 +282,7 @@ fn guard(c: &Core, id: u64, model: &str, position: [f32; 3]) -> Creature {
         life: None,
         body: Some(Body {
             position,
-            profile: c.simulation.catalog().bodies[model],
+            profile: c.simulation.catalog().creatures.bodies[model],
             ..Default::default()
         }),
         home: [position[0], position[2]],
@@ -306,7 +306,7 @@ fn milking_authority_full_and_dry_attempts_recruit_only_same_herd_without_retarg
             let (mut h, who, other) = setup(true, tcp, |c| {
                 let mut rules = c.rules();
                 rules.mode = sc_world::world_rules::Mode::Harmless;
-                c.simulation.set_world_rules(Some(rules));
+                c.simulation.set_world_rules(Some(rules)).unwrap();
                 if dry {
                     let resident_id = c.creatures().next().unwrap().view.id;
                     let elapsed = c.simulation.time().elapsed;

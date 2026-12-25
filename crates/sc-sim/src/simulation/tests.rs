@@ -51,8 +51,7 @@ pub(super) fn fixture() -> (App, Actor) {
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: sc_world::body_profile::reference_profiles().unwrap().clone(),
-        database: None,
+        creatures: sc_world::creatures::test_defs().unwrap().clone(),
     };
     let core = Core::open(
         Config {
@@ -581,7 +580,7 @@ fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
         game_time: frame.game_time,
         ..Default::default()
     };
-    expected.profile = catalog.bodies["Player"];
+    expected.profile = catalog.creatures.bodies["Player"];
     expected.drive(&terrain, &control, frame.dt);
     assert!(!expected.motion.footfalls.is_empty());
     expected.integrate(
@@ -776,33 +775,6 @@ fn ecs_contacts_preserve_target_order_jump_and_random_consumption_in_peaceful_mo
             );
         }
     }
-}
-
-#[test]
-fn ecs_contact_catalog_reports_bad_data_without_poisoning_the_shared_defaults() {
-    let chase = include_str!("../../../../data/chase24.json");
-    let escape = include_str!("../../../../data/escape24.json");
-    let combat = include_str!("../../../../data/combat24.json");
-    assert!(contacts::Profiles::from_sources("{", escape, combat).is_err());
-    assert!(contacts::Profiles::from_sources(chase, "{", combat).is_err());
-    let mut bad_chase: serde_json::Value = serde_json::from_str(chase).unwrap();
-    bad_chase["Wolf_Gray"]["touch"] = (-1.).into();
-    assert!(
-        contacts::Profiles::from_sources(&bad_chase.to_string(), escape, combat)
-            .err()
-            .unwrap()
-            .contains("Wolf_Gray.touch")
-    );
-    let mut bad_escape: serde_json::Value = serde_json::from_str(escape).unwrap();
-    bad_escape["profiles"]["Seagull"]["category"] = 3.into();
-    assert!(contacts::Profiles::from_sources(chase, &bad_escape.to_string(), combat).is_err());
-    let mut bad_combat: serde_json::Value = serde_json::from_str(combat).unwrap();
-    bad_combat["profiles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("Player");
-    assert!(contacts::Profiles::from_sources(chase, escape, &bad_combat.to_string()).is_err());
-    assert!(contacts::Profiles::load().is_ok());
 }
 
 #[test]
@@ -2182,7 +2154,7 @@ fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
     let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
     authority.set_terrain(terrain);
-    let profile = &authority.model_profiles().quadrupeds.profiles["Cow"];
+    let profile = &authority.catalog().creatures.quadrupeds["Cow"];
     let mut state = sc_world::creature_model::State::new(42, 8.);
     state.footsteps = 0.99;
     let mut expected = state.clone();
@@ -2394,10 +2366,10 @@ fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update
 }
 
 #[test]
-fn model_catalog_errors_are_reported_and_cached_profiles_are_shared() {
+fn model_catalog_errors_are_reported() {
     assert!(sc_world::bird_profile::from_xml("<Database>", "{}").is_err());
     assert!(sc_world::fish_profile::from_xml("<Database>").is_err());
-    let xml = sc_world::body_profile::reference_xml().unwrap();
+    let xml = sc_world::creatures::test_xml().unwrap();
     assert!(sc_world::bird_profile::from_xml(xml, "{}").is_err());
     assert!(
         sc_world::fish_profile::from_xml(
@@ -2407,14 +2379,6 @@ fn model_catalog_errors_are_reported_and_cached_profiles_are_shared() {
     );
     let sizes = BTreeMap::from([("BoxSize".into(), "1,NaN,2".into())]);
     assert!(sc_world::bird_profile::size(&sizes).is_err());
-    assert!(std::sync::Arc::ptr_eq(
-        &sc_world::bird_profile::profiles().unwrap(),
-        &sc_world::bird_profile::profiles().unwrap()
-    ));
-    assert!(std::sync::Arc::ptr_eq(
-        &sc_world::fish_profile::profiles().unwrap(),
-        &sc_world::fish_profile::profiles().unwrap()
-    ));
     let pose = sc_world::creature_model::View::default();
     for name in ["Leg0", "Leg5", "LegUnknown"] {
         assert_eq!(pose.delta(name, 1.), bevy::math::Mat4::IDENTITY);

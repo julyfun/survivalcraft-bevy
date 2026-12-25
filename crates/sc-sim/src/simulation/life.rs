@@ -1,7 +1,7 @@
 //! Health and death transactions operate on shared Life components. The scalar
 //! rules remain in health; network, audio and pickable creation consume effects.
 use super::{entities::*, *};
-use sc_world::health::{Context, Effect, Profiles};
+use sc_world::health::{Context, Effect};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LifeStep;
@@ -307,7 +307,7 @@ impl Damage<'_, '_> {
 #[derive(bevy::ecs::system::SystemParam)]
 struct DamageTargets<'w, 's> {
     damage: Damage<'w, 's>,
-    profiles: Res<'w, Profiles>,
+    catalog: Res<'w, Catalog>,
     bodies: Query<
         'w,
         's,
@@ -334,7 +334,7 @@ impl DamageTargets<'_, '_> {
         };
         if let BodyId::Creature(id) = request.target
             && let Ok((kind, physical, boat)) = self.bodies.get(entity)
-            && let Some(profile) = self.profiles.damage(&kind.model)
+            && let Some(profile) = self.catalog.creatures.damage_of(&kind.model)
         {
             self.damage.apply(
                 id,
@@ -599,7 +599,6 @@ struct Environment<'w> {
     terrain: Res<'w, Terrain>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
-    profiles: Res<'w, Profiles>,
     catalog: Res<'w, Catalog>,
 }
 fn update_players(
@@ -613,7 +612,6 @@ fn update_players(
         terrain,
         frame,
         rules,
-        profiles,
         catalog,
     } = environment;
     let mut ids: Vec<_> = players.iter().map(|(e, id, ..)| (id.id, e)).collect();
@@ -656,7 +654,7 @@ fn update_players(
         let effects = life.state.get_or_insert_with(Default::default).update(
             &mut life.health,
             &mut life.air,
-            profiles.get("Player"),
+            catalog.creatures.health_of("Player"),
             &c,
         );
         if life.health <= 0. {
@@ -733,7 +731,7 @@ fn update_creatures(
     mut damage: Damage,
     terrain: Res<Terrain>,
     frame: Res<Frame>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     fires: Query<&ignition::BodyFire>,
     mut creatures: Query<CreatureHealthData, WarmCreatures>,
     mut events: ResMut<Events>,
@@ -750,7 +748,7 @@ fn update_creatures(
         };
         let body = &physical.body;
         let burning = fires.get(entity).is_ok_and(ignition::BodyFire::burning);
-        if let Some(profile) = profiles.damage(&creature.model) {
+        if let Some(profile) = catalog.creatures.damage_of(&creature.model) {
             let mut amount = (body.motion.collision[1].abs() - profile.fall)
                 .max(0.)
                 .powi(2)
@@ -779,7 +777,7 @@ fn update_creatures(
         let effects = state.update(
             &mut life.health,
             &mut life.air,
-            profiles.get(&creature.model),
+            catalog.creatures.health_of(&creature.model),
             &c,
         );
         state.air = life.air;
@@ -801,15 +799,14 @@ fn update_creatures(
 fn drop_creature_loot(
     frame: Res<Frame>,
     rules: Res<Rules>,
-    profiles: Res<sc_world::loot::Profiles>,
-    health: Res<sc_world::health::Profiles>,
+    catalog: Res<Catalog>,
     fires: Query<&ignition::BodyFire>,
     mut creatures: Query<CreatureLootData, WarmCreatures>,
     mut events: ResMut<Events>,
 ) {
     let mut drops = Vec::new();
     for (entity, identity, physical, creature, life, mut behavior) in &mut creatures {
-        let Some(profile) = profiles.get(&creature.model) else {
+        let Some(profile) = catalog.creatures.loot.get(&creature.model) else {
             continue;
         };
         let Some(life) = &life.state else {
@@ -828,7 +825,7 @@ fn drop_creature_loot(
             profile,
             frame.age,
             life.death_time,
-            health.get(&creature.model).corpse,
+            catalog.creatures.health_of(&creature.model).corpse,
             fires.get(entity).is_ok_and(|fire| fire.0.duration > 0.),
         );
         let (min, max) = physical.body.bounds();

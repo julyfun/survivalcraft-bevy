@@ -1,5 +1,5 @@
 //! World balance presets (SC 2.4 / SC 2.5) and sparse custom overrides.
-use crate::{combat, explosions, health, item_damage, miner, navigation};
+use crate::{combat, creatures::CreatureDefs, explosions, item_damage, miner};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -202,14 +202,14 @@ impl Balance {
         }
     }
 
-    pub fn matching_preset(&self) -> Result<Option<Preset>, String> {
+    pub fn matching_preset(&self, creatures: &CreatureDefs) -> Result<Option<Preset>, String> {
         let Self::Custom { overrides, .. } = self else {
             return Ok(Some(self.preset()));
         };
-        let current = self.resolve(None)?;
+        let current = self.resolve(creatures)?;
         // Only the preset delta and explicit edits can differ from the shared baseline.
         for preset in Preset::ALL {
-            let candidate = Self::Preset(preset).resolve(None)?;
+            let candidate = Self::Preset(preset).resolve(creatures)?;
             if current.propagation == candidate.propagation
                 && [sc25_overrides(), overrides].into_iter().all(|changes| {
                     changes.items.iter().all(|(&id, stats)| {
@@ -234,33 +234,27 @@ impl Balance {
         Ok(())
     }
 
-    pub fn resolve(&self, base_health: Option<&health::Profiles>) -> Result<ResolvedBalance, String> {
+    pub fn resolve(&self, base_creatures: &CreatureDefs) -> Result<ResolvedBalance, String> {
         self.validate()?;
-        let health = match base_health {
-            Some(h) => h.clone(),
-            None => health::Profiles::load()?,
-        };
         let combat = combat::Profiles::load()?;
         let miner = miner::Profiles::load()?;
-        let navigation = navigation::Profiles::load()?;
         let item_damage = item_damage::Profiles::default();
         let propagation = explosions::Propagation::default();
-
         let preset = self.preset();
         let mut resolved = ResolvedBalance {
             preset,
-            health,
+            creatures: base_creatures.clone(),
             combat,
             miner,
-            navigation,
             item_damage,
             propagation,
         };
+        resolved.creatures.apply_balance(self);
         if preset == Preset::Sc25 {
-            resolved.apply(sc25_overrides());
+            resolved.apply_items_and_explosion(sc25_overrides());
         }
         if let Self::Custom { overrides, .. } = self {
-            resolved.apply(overrides);
+            resolved.apply_items_and_explosion(overrides);
         }
         Ok(resolved)
     }
@@ -268,10 +262,9 @@ impl Balance {
 
 pub struct ResolvedBalance {
     pub preset: Preset,
-    pub health: health::Profiles,
+    pub creatures: CreatureDefs,
     pub combat: combat::Profiles,
     pub miner: miner::Profiles,
-    pub navigation: navigation::Profiles,
     pub item_damage: item_damage::Profiles,
     pub propagation: explosions::Propagation,
 }
@@ -291,13 +284,18 @@ impl ResolvedBalance {
 
     fn creature_values(&self, name: &str) -> (Option<f32>, f32, Option<f32>) {
         (
-            self.combat.all_profiles().get(name).map(|p| p.power),
-            self.health.attack(name),
-            self.navigation.all().profiles.get(name).map(|p| p.walk_speed),
+            self.creatures.combat.get(name).map(|p| p.power),
+            self.creatures.attack_resilience(name),
+            self.creatures.navigation.get(name).map(|p| p.walk_speed),
         )
     }
 
     pub fn apply(&mut self, overrides: &Overrides) {
+        self.apply_items_and_explosion(overrides);
+        self.creatures.apply_overrides(overrides);
+    }
+
+    pub fn apply_items_and_explosion(&mut self, overrides: &Overrides) {
         for (&id, stats) in &overrides.items {
             for (&stat, &val) in stats {
                 let v = val.get();
@@ -312,16 +310,6 @@ impl ResolvedBalance {
                     ItemStat::Durability => {
                         self.item_damage.durability.insert(id, v as i32);
                     }
-                }
-            }
-        }
-        for (name, stats) in &overrides.creatures {
-            for (&stat, &val) in stats {
-                let v = val.get();
-                match stat {
-                    CreatureStat::AttackPower => self.combat.set_creature_power(name, v),
-                    CreatureStat::AttackResilience => self.health.set_attack(name, v),
-                    CreatureStat::WalkSpeed => self.navigation.set_walk_speed(name, v),
                 }
             }
         }
@@ -341,7 +329,7 @@ pub fn sc25_overrides() -> &'static Overrides {
     static DATA: OnceLock<Overrides> = OnceLock::new();
     DATA.get_or_init(|| {
         let mut o = Overrides::default();
-        let n = |v: f32| Number(v);
+        let n = Number;
         // Stick break probability (ID 23)
         o.set_item(23, ItemStat::BreakProbability, n(0.2));
         // 6 tools/weapons nerfed in SC 2.5
@@ -389,23 +377,24 @@ mod tests {
 
     #[test]
     fn resolves_sc24_and_sc25_independently() {
-        let b24 = Balance::Preset(Preset::Sc24).resolve(None).unwrap();
-        let b25 = Balance::Preset(Preset::Sc25).resolve(None).unwrap();
+        let base = crate::creatures::test_defs().unwrap();
+        let b24 = Balance::Preset(Preset::Sc24).resolve(base).unwrap();
+        let b25 = Balance::Preset(Preset::Sc25).resolve(base).unwrap();
 
         assert_eq!(b24.item_damage.break_probability(23), 0.0);
         assert_eq!(b25.item_damage.break_probability(23), 0.2);
 
-        assert_eq!(b24.health.get("Rhino").attack, 150.0);
-        assert_eq!(b25.health.get("Rhino").attack, 180.0);
-        assert_eq!(b24.health.get("Bear_Brown").attack, 70.0);
-        assert_eq!(b25.health.get("Bear_Brown").attack, 80.0);
+        assert_eq!(b24.creatures.health_of("Rhino").attack, 150.0);
+        assert_eq!(b25.creatures.health_of("Rhino").attack, 180.0);
+        assert_eq!(b24.creatures.health_of("Bear_Brown").attack, 70.0);
+        assert_eq!(b25.creatures.health_of("Bear_Brown").attack, 80.0);
 
-        assert_eq!(b24.combat.all_profiles()["Bear_Brown"].power, 3.5);
-        assert_eq!(b25.combat.all_profiles()["Bear_Brown"].power, 4.0);
-        assert_eq!(b25.combat.all_profiles()["Tiger_White"].power, 4.5);
+        assert_eq!(b24.creatures.combat["Bear_Brown"].power, 3.5);
+        assert_eq!(b25.creatures.combat["Bear_Brown"].power, 4.0);
+        assert_eq!(b25.creatures.combat["Tiger_White"].power, 4.5);
 
-        assert_eq!(b24.navigation.all().profiles["Bear_Brown"].walk_speed, 4.3);
-        assert_eq!(b25.navigation.all().profiles["Bear_Brown"].walk_speed, 4.5);
+        assert_eq!(b24.creatures.navigation["Bear_Brown"].walk_speed, 4.3);
+        assert_eq!(b25.creatures.navigation["Bear_Brown"].walk_speed, 4.5);
 
         assert_eq!(b24.miner.all()[&114].power[2], 8.0);
         assert_eq!(b25.miner.all()[&114].power[2], 6.0);
@@ -418,8 +407,11 @@ mod tests {
 
     #[test]
     fn preset_matching_uses_effective_values() {
+        let base_defs = crate::creatures::test_defs().unwrap();
         let matched = |base, overrides: &Overrides| {
-            Balance::Custom { base, overrides: overrides.clone() }.matching_preset().unwrap()
+            Balance::Custom { base, overrides: overrides.clone() }
+                .matching_preset(base_defs)
+                .unwrap()
         };
         let mut edits = Overrides::default();
         for preset in Preset::ALL {

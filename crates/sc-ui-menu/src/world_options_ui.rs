@@ -368,6 +368,7 @@ pub(super) fn draw(
     browser: &Browser,
     locale: &I18n,
     assets: &AssetServer,
+    creatures: &sc_world::creatures::CreatureDefs,
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let web_local = browser.is_web_local_world();
@@ -496,7 +497,7 @@ pub(super) fn draw(
         button(
             p,
             "ui-option-balance",
-            match form.balance.matching_preset() {
+            match form.balance.matching_preset(creatures) {
                 Ok(Some(preset)) => preset_key(preset),
                 Ok(None) => "ui-option-balance-custom",
                 Err(_) => "ui-operation-failed",

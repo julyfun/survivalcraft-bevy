@@ -135,7 +135,7 @@ impl Rider {
 pub(super) struct Mounts<'w, 's> {
     ids: Res<'w, Identities>,
     space: Res<'w, SpatialIndex>,
-    profiles: Res<'w, sc_world::riding::Profiles>,
+    catalog: Res<'w, Catalog>,
     creatures: Query<
         'w,
         's,
@@ -153,7 +153,7 @@ impl Mounts<'_, '_> {
     fn get(&self, id: u64) -> Option<(&PhysicalBody, f32, &sc_world::riding::Mount)> {
         let entity = *self.ids.creatures.get(&id)?;
         let (kind, facing, body, life) = self.creatures.get(entity).ok()?;
-        let mount = self.profiles.mounts.get(&kind.model)?;
+        let mount = self.catalog.creatures.mounts.get(&kind.model)?;
         (!(mount.boat && boat::submerged(&body.body))
             && life.health > 0.
             && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none()))
@@ -171,7 +171,7 @@ impl Mounts<'_, '_> {
             rowing: 0,
             mount,
             mount_yaw,
-            seat: self.profiles.seat(profile),
+            seat: self.catalog.creatures.seat(profile),
             state,
         }
     }
@@ -766,8 +766,8 @@ mod tests {
         world.entity_mut(boat).remove::<CreatureBehavior>();
         step(world, true);
         settle(world);
-        let profiles = world.resource::<sc_world::riding::Profiles>();
-        let seat = profiles.seat(&profiles.mounts["Boat"]);
+        let defs = &world.resource::<Catalog>().creatures;
+        let seat = defs.seat(&defs.mounts["Boat"]);
         let before = world.get::<PhysicalBody>(boat).unwrap().body.position[0];
         world.get_mut::<PhysicalBody>(boat).unwrap().body.velocity[0] = 2.;
         step(world, false);

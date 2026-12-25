@@ -643,7 +643,12 @@ pub(super) fn prepare_bodies(
             BodyId::Player(_) => "Player",
             BodyId::Creature(_) => &identity.name,
         };
-        body.body.profile = catalog.bodies.get(template).copied().unwrap_or_default();
+        body.body.profile = catalog
+            .creatures
+            .bodies
+            .get(template)
+            .copied()
+            .unwrap_or_default();
         space.update(identity.id, Vec3::from_array(body.body.position));
         commands.entity(entity).remove::<BodyPending>();
     }
@@ -663,7 +668,7 @@ pub struct CreatureBundle {
     pub result: super::IntegrationResult,
 }
 pub struct CreatureBirth<'a> {
-    pub models: &'a sc_world::models::Profiles,
+    pub defs: &'a sc_world::creatures::CreatureDefs,
     pub id: u64,
     pub template: &'a str,
     pub position: Vec3,
@@ -676,7 +681,7 @@ pub struct CreatureBirth<'a> {
 impl CreatureBundle {
     pub fn born(birth: CreatureBirth<'_>) -> Self {
         let CreatureBirth {
-            models,
+            defs,
             id,
             template,
             position,
@@ -687,19 +692,10 @@ impl CreatureBundle {
             profile,
         } = birth;
         let seed = seed ^ id as u32;
-        let navigation = sc_world::navigation::data()
-            .profiles
-            .contains_key(template)
-            .then(|| {
-                sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
-            });
-        let model = (models.quadrupeds.profiles.contains_key(template)
-            || models.flightless.profiles.contains_key(template)
-            || models.birds.contains_key(template)
-            || models.fish.contains_key(template)
-            || models.humans.contains_key(template)
-            || sc_world::eggs::egg_type(template).is_some())
-        .then(|| {
+        let navigation = defs.navigation.contains_key(template).then(|| {
+            sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+        });
+        let model = defs.has_rig_model(template).then(|| {
             let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);
             state.spawn_duration = duration;
             state.refresh_opacity(age, None);
@@ -714,8 +710,8 @@ impl CreatureBundle {
             creature: CreatureIdentity {
                 model: template.into(),
                 home: [position.x, position.z],
-                constant_spawn: sc_world::natural_spawn::data()
-                    .defaults
+                constant_spawn: defs
+                    .natural_defaults
                     .get(template)
                     .is_some_and(|p| p.constant),
             },

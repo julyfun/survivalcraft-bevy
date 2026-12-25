@@ -1,7 +1,7 @@
 //! Reference quadruped animation, bone transforms, and queued-sound fixture checks.
 use sc_world::{
     material_audio,
-    quadruped::{Context, State, data},
+    quadruped::{Context, State},
 };
 use bevy::math::{Mat4, Vec3};
 use serde::Deserialize;
@@ -93,8 +93,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
     }
     let mut gaits = std::collections::BTreeSet::new();
     let mut maximum_linear_error = 0_f32;
+    let defs = sc_world::creatures::test_defs()?;
     for t in &source.traces {
-        let profile = &data().profiles[&t.template];
+        let profile = &defs.quadrupeds[&t.template];
         let bones = &source.models[&profile.model];
         let neck = bones.iter().any(|b| b.name == "Neck");
         let mut state = State::new(42, 0.);
@@ -107,19 +108,22 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 if state.view.gait == 2 && profile.canter_sound {
                     let pitch = -0.25 + 0.25 * state.random.unit();
                     audio
-                        .canter(pitch, Vec3::new(0.5, 65., 0.5), c.time)
+                        .canter(&defs.quadruped_canter, pitch, Vec3::new(0.5, 65., 0.5), c.time)
                         .into_iter()
                         .collect()
                 } else {
                     audio
-                        .footstep(material_audio::Footstep {
-                            material: "Stone",
-                            custom: profile.custom.get("Stone").map(String::as_str),
-                            wetness: None,
-                            position: Vec3::new(0.5, 65., 0.5),
-                            loudness: 1.,
-                            clock: c.time,
-                        })
+                        .footstep_with_extra(
+                            material_audio::Footstep {
+                                material: "Stone",
+                                custom: profile.custom.get("Stone").map(String::as_str),
+                                wetness: None,
+                                position: Vec3::new(0.5, 65., 0.5),
+                                loudness: 1.,
+                                clock: c.time,
+                            },
+                            &defs.quadruped_directories,
+                        )
                         .1
                 }
             } else {
@@ -245,7 +249,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"original_math_cases":math.cases.len(),"original_load_reset_cases":source.traces.len(),"profiles":data().profiles.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
+        serde_json::json!({"original_math_cases":math.cases.len(),"original_load_reset_cases":source.traces.len(),"profiles":defs.quadrupeds.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
     )
 }
 #[cfg(test)]

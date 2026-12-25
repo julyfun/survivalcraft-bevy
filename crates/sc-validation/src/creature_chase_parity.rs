@@ -92,6 +92,7 @@ fn sound(sound: material_audio::Sound) -> Value {
 }
 pub fn verify() -> Result<Value, String> {
     let combat_profiles = combat::Profiles::load()?;
+    let defs = sc_world::creatures::test_defs()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
         sc_core::test_fixtures::include_fixture_bytes!("chase24/reference.json.gz"),
@@ -107,8 +108,8 @@ pub fn verify() -> Result<Value, String> {
     let mut hits = 0;
     let mut deaths = 0;
     for t in &source.traces {
-        let profile = &chase::profiles()[&t.case.template];
-        let combat_profile = &combat_profiles.data().profiles[&t.case.template];
+        let profile = &defs.chase[&t.case.template];
+        let combat_profile = &defs.combat[&t.case.template];
         let mut state = State::new(t.case.seed);
         let mut path = DirectPath::default();
         let mut pilot = Pilot::default();
@@ -225,21 +226,21 @@ pub fn verify() -> Result<Value, String> {
             for call in actions.voices {
                 let selected = match call {
                     chase::Voice::Idle => voice.idle(
-                        &sc_world::creature_behavior::data().profiles[&t.case.template],
+                        &defs.behavior[&t.case.template],
                         false,
                         f.time,
                     ),
                     chase::Voice::Attack => voice.call(
-                        &sc_world::creature_fear::data().profiles[&t.case.template].attack,
-                        sc_world::creature_fear::data().profiles[&t.case.template].attack_minimum,
+                        &defs.fear[&t.case.template].attack,
+                        defs.fear[&t.case.template].attack_minimum,
                         f.time,
                     ),
                 };
                 if let Some((directory, pitch, minimum)) = selected {
-                    let paths = sc_world::creature_fear::data()
-                        .directories
+                    let paths = defs
+                        .fear_directories
                         .get(directory)
-                        .or_else(|| sc_world::creature_behavior::data().directories.get(directory))
+                        .or_else(|| defs.behavior_directories.get(directory))
                         .ok_or_else(|| format!("Missing chase voice directory {directory}"))?;
                     queued.push(sound(
                         audio
@@ -249,7 +250,7 @@ pub fn verify() -> Result<Value, String> {
                 }
             }
             model.update(
-                &quadruped::data().profiles[&t.case.template],
+                &defs.quadrupeds[&t.case.template],
                 &quadruped::Context {
                     dt: 1. / 30.,
                     time: f.time,

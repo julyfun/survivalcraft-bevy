@@ -48,8 +48,7 @@ fn original_body_ice_contacts_freeze_melt_maximum_boundary_and_saved_counter() {
     ))
     .unwrap();
     assert_eq!(source.format, "ICEBODY24/1");
-    let profiles =
-        sc_world::body_profile::load(sc_world::body_profile::reference_xml().unwrap()).unwrap();
+    let profiles = &sc_world::creatures::test_defs().unwrap().bodies;
     for (name, allow) in source.profiles {
         assert_eq!(profiles[&name].can_embed_in_ice, allow, "{name}");
     }

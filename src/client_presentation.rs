@@ -190,9 +190,6 @@ pub(super) fn install(
     .add_systems(Last, messages_ui::clear_frame_flags)
     .add_systems(Update, world_menu::loading_progress.after(world_menu::draw))
     .add_systems(Update, inventory_ui::menu_icons.after(world_menu::draw));
-    let catalog = app.world().resource::<catalog::Catalog>();
-    let models = catalog.database_profiles()?.models.clone();
-    app.insert_resource(models);
     #[cfg(feature = "validation")]
     app.world_mut()
         .get_resource_or_insert_with(|| inventory_capture_ui::Recorder::new(false));

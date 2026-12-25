@@ -1,7 +1,6 @@
 //! Original natural-creature rules. Logical habitat only; no renderer or input device.
 use sc_core::builtin::Json;
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 pub struct Kind {
     pub name: String,
@@ -16,7 +15,8 @@ pub struct Material {
     pub leaves: bool,
     pub water: bool,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Defaults {
     pub auto_despawn: bool,
     pub constant: bool,
@@ -25,7 +25,6 @@ pub struct Defaults {
 pub struct Data {
     pub metadata: Vec<Kind>,
     pub traits: Vec<Material>,
-    pub defaults: BTreeMap<String, Defaults>,
 }
 static DATA: Json<Data> = Json::new(
     "natural creature metadata",
@@ -54,7 +53,6 @@ pub fn data() -> &'static Data {
     static EMPTY: Data = Data {
         metadata: Vec::new(),
         traits: Vec::new(),
-        defaults: BTreeMap::new(),
     };
     DATA.get().unwrap_or(&EMPTY)
 }

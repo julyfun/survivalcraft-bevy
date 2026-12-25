@@ -344,7 +344,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--verify-bird-model requires an original reference path")?;
                 let report = bird_model_parity::verify(
                     std::path::Path::new(&path),
-                    bird_profile::profiles()?.as_ref(),
+                    &sc_world::creatures::test_defs()?.birds,
                 )?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
@@ -358,7 +358,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--verify-fish-model requires the original reference path")?;
                 let report = fish_model_parity::verify(
                     std::path::Path::new(&path),
-                    fish_profile::profiles()?.as_ref(),
+                    &sc_world::creatures::test_defs()?.fish,
                 )?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
@@ -1169,7 +1169,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-bird-model" => {
                 let template = args.next().ok_or("Missing bird template")?;
-                if !bird_profile::profiles()?.contains_key(&template) {
+                if !sc_world::creatures::test_defs()?.birds.contains_key(&template) {
                     return Err("Unknown bird template".into());
                 }
                 capture_bird = Some(template);
@@ -1180,7 +1180,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-fish-model" => {
                 let template = args.next().ok_or("Missing fish template")?;
-                if !fish_profile::profiles()?.contains_key(&template) {
+                if !sc_world::creatures::test_defs()?.fish.contains_key(&template) {
                     return Err("Unknown fish template".into());
                 }
                 capture_fish = Some(template);
@@ -1771,7 +1771,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .or(default_save)
         .ok_or("Cannot locate Documents; specify --save-dir")?;
-    let catalog = catalog::Catalog::load(&assets)?;
+    let mut catalog = catalog::Catalog::load(&assets)?;
     let save_name = if let Some(ref src) = source {
         seed = src.seed;
         flat = src.flat;
@@ -2232,7 +2232,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if server_ticks.is_some() {
         return Err("--server-ticks requires --server".into());
     }
-    creature_visual::profiles()?;
     clothing_view::geometry()?;
     hit_values::font()?;
     vitals_ui::temperature_regions()?;
@@ -2251,6 +2250,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
+    if connection.connected && !welcome.creatures.is_empty() {
+        catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;
+    }
     let mut game = Session::from_welcome(&welcome);
     game.allow_intro =
         connection.connected && !movement_course && connect_address.is_none() && source.is_none();

@@ -151,6 +151,13 @@ impl State {
         )
     }
     pub fn footstep(&mut self, input: Footstep<'_>) -> (bool, Vec<Sound>) {
+        self.footstep_with_extra(input, &BTreeMap::new())
+    }
+    pub fn footstep_with_extra(
+        &mut self,
+        input: Footstep<'_>,
+        extra: &BTreeMap<String, Vec<String>>,
+    ) -> (bool, Vec<Sound>) {
         let Footstep {
             material,
             custom,
@@ -171,8 +178,9 @@ impl State {
         };
         let pitch = -0.2 + 0.4 * self.pitch.unit();
         let mut sounds = Vec::new();
-        if let Some(sound) = self.select(
+        if let Some(sound) = self.select_with_extra(
             directory,
+            extra,
             0.75 * loudness,
             pitch,
             position,
@@ -183,8 +191,9 @@ impl State {
         }
         if let Some(wetness) = wetness.filter(|&w| w > 0.)
             && let Some(directory) = data().footsteps.get("Squishy").filter(|s| !s.is_empty())
-            && let Some(sound) = self.select(
+            && let Some(sound) = self.select_with_extra(
                 directory,
+                extra,
                 0.7 * loudness * (f64::from(wetness).powf(4.) as f32),
                 pitch,
                 position,
@@ -196,15 +205,14 @@ impl State {
         }
         (true, sounds)
     }
-    pub fn canter(&mut self, pitch: f32, position: Vec3, clock: f64) -> Option<Sound> {
-        self.select_paths(
-            &crate::quadruped::data().canter,
-            0.75,
-            pitch,
-            position,
-            3.,
-            clock,
-        )
+    pub fn canter(
+        &mut self,
+        canter: &[String],
+        pitch: f32,
+        position: Vec3,
+        clock: f64,
+    ) -> Option<Sound> {
+        self.select_paths(canter, 0.75, pitch, position, 3., clock)
     }
     pub fn select(
         &mut self,
@@ -215,11 +223,24 @@ impl State {
         minimum: f32,
         clock: f64,
     ) -> Option<Sound> {
+        self.select_with_extra(directory, &BTreeMap::new(), volume, pitch, position, minimum, clock)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_with_extra(
+        &mut self,
+        directory: &str,
+        extra: &BTreeMap<String, Vec<String>>,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        minimum: f32,
+        clock: f64,
+    ) -> Option<Sound> {
         self.select_paths(
             data()
                 .directories
                 .get(directory)
-                .or_else(|| crate::quadruped::data().directories.get(directory))?,
+                .or_else(|| extra.get(directory))?,
             volume,
             pitch,
             position,

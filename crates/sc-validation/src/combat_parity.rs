@@ -92,7 +92,7 @@ pub fn verify() -> Result<Value, String> {
     ))
     .map_err(|e| e.to_string())?;
     let combat_profiles = combat::Profiles::load()?;
-    let bodies = sc_world::body_profile::load(sc_world::body_profile::reference_xml()?)?;
+    let bodies = &sc_world::creatures::test_defs()?.bodies;
     let cow = bodies
         .get("Cow")
         .ok_or("Missing Cow body profile for combat fixture")?;

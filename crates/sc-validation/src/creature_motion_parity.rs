@@ -2,7 +2,7 @@
 use sc_world::{
     creature_motion::{Drive, Motion, Rotation},
     locomotion::{Body, BodyId, Control},
-    navigation::{self, AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot, Target},
+    navigation::{AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot, Target},
 };
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec2, Vec3};
@@ -157,7 +157,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
     if source.format != "CREATURE-MOTION24/1" {
         return Err("Original creature motion identity".into());
     }
-    let bodies = sc_world::body_profile::load(sc_world::body_profile::reference_xml()?)?;
+    let defs = sc_world::creatures::test_defs()?;
     let mut differences = Vec::new();
     let mut maximum = 0_f32;
     let mut maximum_coupled = 0_f32;
@@ -165,7 +165,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let mut coupled_frames = 0;
     let mut routes = Vec::new();
     for t in &source.traces {
-        let p = &navigation::data().profiles[&t.template];
+        let p = &defs.navigation[&t.template];
         let world = crate::navigation_parity::world();
         let speeds = p.loaded_speeds(&mut Random::new(43));
         let mut m = Motion {
@@ -174,7 +174,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             ..Default::default()
         };
         let mut b = Body {
-            profile: bodies[&t.template],
+            profile: defs.bodies[&t.template],
             position: t.initial.position,
             velocity: t.initial.velocity,
             stun_time: t.case.stun,
@@ -216,7 +216,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     for t in &source.coupled {
-        let p = &navigation::data().profiles[&t.case.template];
+        let p = &defs.navigation[&t.case.template];
         let mut world = crate::navigation_parity::world();
         for c in &t.cells {
             world.edit(IVec3::new(c[0], c[1], c[2]), c[3] as u32);
@@ -231,7 +231,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             ..Default::default()
         };
         let mut b = Body {
-            profile: bodies[&t.case.template],
+            profile: defs.bodies[&t.case.template],
             position: t.initial.position,
             velocity: t.initial.velocity,
             standing: t.initial.standing,

@@ -55,13 +55,14 @@ pub(super) fn roll_egg_impact(
 ) -> (Result<eggs::Impact, &'static str>, bool) {
     let population = world.resource::<residents::Registry>().0.len()
         + world.resource::<ConnectedPlayers>().0.len();
+    let egg_count = world.resource::<Catalog>().creatures.egg_types.len();
     let mut runtime = world.resource_mut::<Runtime>();
     let started = runtime.egg_random.is_some();
     let random = runtime
         .egg_random
         .get_or_insert_with(|| Random::new(seed ^ 0x45474753));
     let before = random.state();
-    let impact = eggs::impact(random, value, creative, population);
+    let impact = eggs::impact(random, value, creative, population, egg_count);
     let save = started || random.state() != before;
     if !save {
         runtime.egg_random = None;

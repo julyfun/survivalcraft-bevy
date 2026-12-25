@@ -6,12 +6,10 @@ use crate::{
 };
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec2, Vec3};
-use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use serde::{Deserialize, Serialize};
 #[derive(Clone, Deserialize)]
-pub struct Properties {
-    pub blocks: Vec<Block>,
-    pub profiles: BTreeMap<String, Profile>,
+struct BlockTable {
+    blocks: Vec<Block>,
 }
 #[derive(Clone, Deserialize)]
 pub struct Block {
@@ -22,8 +20,8 @@ pub struct Block {
     pub no_smooth: bool,
     pub avoid: Vec<u32>,
 }
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub walk_speed: f32,
     pub swim_speed: f32,
@@ -34,7 +32,7 @@ pub struct Profile {
     pub walk_speed_when_turning: f32,
     pub look_auto_level_x: bool,
     pub look_auto_level_y: bool,
-    #[serde(default, rename = "AutoJump")]
+    #[serde(default)]
     pub auto_jump: bool,
     #[serde(default)]
     pub jump_strength: f32,
@@ -45,11 +43,11 @@ impl Profile {
             .map(|v| v * (0.85 + random.unit() * (1. - 0.85)))
     }
 }
-static DATA: Json<Properties> = Json::new(
+static DATA: Json<BlockTable> = Json::new(
     "navigation metadata",
     include_bytes!("../../../data/navigation24.json"),
 )
-.checked(|data: &Properties| {
+.checked(|data: &BlockTable| {
     if data.blocks.first().is_none_or(|block| block.id != 0)
         || data
             .blocks
@@ -61,38 +59,12 @@ static DATA: Json<Properties> = Json::new(
     Ok(())
 });
 
-#[derive(bevy::prelude::Resource, Clone)]
-pub struct Profiles(Arc<Properties>);
-
-impl Profiles {
-    pub fn load() -> Result<Self, String> {
-        DATA.get()
-            .map(|p| Self(Arc::new(p.clone())))
-            .map_err(str::to_owned)
-    }
-
-    pub fn all(&self) -> &Properties {
-        &self.0
-    }
-
-    pub fn set_walk_speed(&mut self, name: &str, value: f32) {
-        let data = Arc::make_mut(&mut self.0);
-        if let Some(profile) = data.profiles.get_mut(name) {
-            profile.walk_speed = value;
-        }
-    }
-}
-
 pub fn validate_metadata() -> Result<(), &'static str> {
     DATA.validate()
 }
 
-pub fn data() -> &'static Properties {
-    static EMPTY: Properties = Properties {
-        blocks: Vec::new(),
-        profiles: BTreeMap::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
+pub fn blocks() -> &'static [Block] {
+    DATA.get().map_or(&[], |d| d.blocks.as_slice())
 }
 pub fn block(value: u32) -> &'static Block {
     static UNKNOWN: Block = Block {
@@ -103,7 +75,7 @@ pub fn block(value: u32) -> &'static Block {
         no_smooth: true,
         avoid: Vec::new(),
     };
-    let blocks = &data().blocks;
+    let blocks = blocks();
     blocks
         .iter()
         .find(|b| b.id == value & 1023)

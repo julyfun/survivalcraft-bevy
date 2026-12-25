@@ -184,14 +184,14 @@ fn authority_syncs_transitions_and_reconnects_without_persisting_effects()
     let tick = server.core.tick();
     let mut rules = server.core.rules();
     rules.mode = Mode::Survival;
-    server.core.simulation.set_world_rules(Some(rules.clone()));
+    server.core.simulation.set_world_rules(Some(rules.clone())).unwrap();
     assert!(server.core.command(id, 2, tick, trigger()).is_err());
     rules.mode = Mode::Creative;
     sc_wind::ENABLED.toggle(&mut rules.extensions);
-    server.core.simulation.set_world_rules(Some(rules.clone()));
+    server.core.simulation.set_world_rules(Some(rules.clone())).unwrap();
     assert!(server.core.command(id, 3, tick, trigger()).is_err());
     sc_wind::ENABLED.toggle(&mut rules.extensions);
-    server.core.simulation.set_world_rules(Some(rules.clone()));
+    server.core.simulation.set_world_rules(Some(rules.clone())).unwrap();
     assert!(
         server
             .core
@@ -261,7 +261,7 @@ fn authority_syncs_transitions_and_reconnects_without_persisting_effects()
         .configure_player(id, |actor| actor.view.health = 1.);
     server.core.command(id, 8, tick, trigger())?;
     sc_wind::ENABLED.toggle(&mut rules.extensions);
-    server.core.simulation.set_world_rules(Some(rules));
+    server.core.simulation.set_world_rules(Some(rules)).unwrap();
     assert!(state(&server.core)?.1.is_empty());
     assert!(server.core.simulation_error.is_none());
     drop(server);

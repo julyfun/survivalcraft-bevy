@@ -108,7 +108,7 @@ struct Context<'w> {
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     policy: Res<'w, Policy>,
-    metadata: Res<'w, sc_world::health::Profiles>,
+    catalog: Res<'w, Catalog>,
     identities: Res<'w, Identities>,
 }
 
@@ -124,7 +124,7 @@ fn process(
         frame,
         rules,
         policy,
-        metadata,
+        catalog,
         identities,
     } = context;
     events.results.clear();
@@ -195,7 +195,7 @@ fn process(
                 save_requested: false,
             };
             if let BodyId::Creature(id) = request.target
-                && let Some(profile) = metadata.damage(template)
+                && let Some(profile) = catalog.creatures.damage_of(template)
             {
                 damage.apply(
                     id,
@@ -212,7 +212,7 @@ fn process(
             if blocked {
                 return Ok(Some(report));
             }
-            let profile = metadata.get(template);
+            let profile = catalog.creatures.health_of(template);
             let resilience = profile.attack;
             let mut power = request.power;
             if power > 0.

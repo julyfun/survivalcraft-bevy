@@ -99,6 +99,7 @@ struct Context<'w> {
     identities: Res<'w, Identities>,
     rules: Res<'w, Rules>,
     frame: Res<'w, Frame>,
+    catalog: Res<'w, Catalog>,
     combat: Res<'w, combat::Profiles>,
     mining: Res<'w, sc_world::miner::Profiles>,
 }
@@ -149,7 +150,7 @@ fn prepare(
             return Ok(());
         }
         let data = context.combat.data();
-        let profile = &data.profiles["Player"];
+        let profile = &context.catalog.creatures.combat["Player"];
         let item = equipment
             .inventory
             .item(usize::from(values.selected))

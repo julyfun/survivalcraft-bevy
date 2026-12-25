@@ -300,7 +300,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .or(default_save)
         .ok_or("Cannot locate Documents; specify --save-dir")?;
-    let catalog = catalog::Catalog::load(&assets)?;
+    let mut catalog = catalog::Catalog::load(&assets)?;
     let save_name = if let Some(ref src) = source {
         seed = src.seed;
         flat = src.flat;
@@ -376,7 +376,6 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if server_ticks.is_some() {
         return Err("--server-ticks requires --server".into());
     }
-    creature_visual::profiles()?;
     clothing_view::geometry()?;
     hit_values::font()?;
     vitals_ui::temperature_regions()?;
@@ -390,6 +389,9 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
+    if connection.connected && !welcome.creatures.is_empty() {
+        catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;
+    }
     let mut game = Session::from_welcome(&welcome);
     game.allow_intro = connection.connected && connect_address.is_none() && source.is_none();
     #[cfg(all(target_os = "android", feature = "android-profile"))]

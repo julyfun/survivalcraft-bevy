@@ -461,7 +461,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
     for kind in 0..3 {
         let (app, mut actor) = fixture();
         let catalog = app.world().resource::<Catalog>().clone();
-        let catalog_storage = std::ptr::from_ref(&catalog.bodies["Player"]);
+        let catalog_storage = std::ptr::from_ref(&catalog.creatures.bodies["Player"]);
         actor.view.inventory.add_slot(0, 9, 4);
         actor.body = None;
         let bag_storage = actor.view.inventory.slots.as_ptr();
@@ -510,7 +510,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             personal_storage
         );
         assert_eq!(
-            std::ptr::from_ref(&world.catalog().bodies["Player"]),
+            std::ptr::from_ref(&world.catalog().creatures.bodies["Player"]),
             catalog_storage
         );
         let restored = match &world.store(&cell).unwrap().contents {

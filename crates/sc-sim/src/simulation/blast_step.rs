@@ -261,8 +261,10 @@ impl Environment<'_> {
         self.world.resource_mut::<SaveRequest>().record(save);
         match outcome {
             Ok(sc_world::eggs::Impact::Spawn { index, yaw }) => {
-                let template = &sc_world::eggs::data().types[index as usize].template;
-                if residents::spawn_from_template(self.world, seed, template, position, yaw, 0.25)
+                let template = self.world.resource::<Catalog>().creatures.egg_types[index as usize]
+                    .template
+                    .clone();
+                if residents::spawn_from_template(self.world, seed, &template, position, yaw, 0.25)
                     .is_ok()
                 {
                     self.world.resource_mut::<SaveRequest>().record(true);
@@ -694,8 +696,9 @@ impl projectiles::World for Environment<'_> {
         };
         let attack = self
             .world
-            .resource::<sc_world::health::Profiles>()
-            .attack(template);
+            .resource::<Catalog>()
+            .creatures
+            .attack_resilience(template);
         if power > 0. {
             if let BodyId::Player(player) = id {
                 power = self.armor_power(player, power);

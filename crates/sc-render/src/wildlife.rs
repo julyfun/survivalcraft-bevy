@@ -199,7 +199,7 @@ pub fn update(
     let rotation = |v: &CreatureView, yaw: f32| {
         let yaw = Quat::from_rotation_y(yaw);
         if v.model == "Boat"
-            && let Some(body) = catalog.bodies.get(&v.model)
+            && let Some(body) = catalog.creatures.bodies.get(&v.model)
             && let Some((surface, fluid)) =
                 sc_world::fluids::surface(&terrain, Vec3::from_array(v.position).floor().as_ivec3())
             && sc_world::fluids::is_water(fluid)
@@ -212,18 +212,18 @@ pub fn update(
         }
     };
     let seat = |v: &CreatureView| {
-        let profiles = &catalog.database_profiles().ok()?.riding;
+        let creatures = &catalog.creatures;
         Some(Seat {
             mount: v.id,
-            offset: profiles.seat(profiles.mounts.get(&v.model)?),
+            offset: creatures.seat(creatures.mounts.get(&v.model)?),
         })
     };
     let mut present_ids = std::collections::HashSet::with_capacity(by_id.len());
     for (e, mut t, mut animal) in &mut herd {
         if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i])
             && (animal.template == v.model
-                || crate::creature_visual::model(&animal.template)
-                    == crate::creature_visual::model(&v.model))
+                || crate::creature_visual::model(&catalog, &animal.template)
+                    == crate::creature_visual::model(&catalog, &v.model))
         {
             let target = Frame::from(v);
             if animal.template == v.model {
@@ -236,7 +236,7 @@ pub fn update(
                     commands.entity(e).remove::<Seat>();
                 }
                 animal.template.clone_from(&v.model);
-                animal.texture = texture(&assets, &v.model);
+                animal.texture = texture(&assets, &catalog, &v.model);
             }
             present_ids.insert(animal.id);
             let frame = animal.motion.sample(now);
@@ -258,12 +258,12 @@ pub fn update(
             continue;
         }
         let frame = Frame::from(v);
-        let height = catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]);
+        let height = catalog.creatures.bodies.get(&v.model).map_or(1., |p| p.size[1]);
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
                 "imported/Models/{}.glb#Scene0",
-                crate::creature_visual::model(&v.model)
+                crate::creature_visual::model(&catalog, &v.model)
             ))),
             Transform::from_translation(frame.position).with_rotation(rotation(v, frame.yaw)),
             // Scene meshes can render before the first pose and per-instance materials are bound.
@@ -271,7 +271,7 @@ pub fn update(
             Grazer {
                 id: v.id,
                 template: v.model.clone(),
-                texture: texture(&assets, &v.model),
+                texture: texture(&assets, &catalog, &v.model),
                 height,
                 light: ModelLight::new(&terrain, probe(frame.position, height), elapsed),
                 alive: v.health > 0.,
@@ -376,8 +376,12 @@ pub fn update(
     }
 }
 
-fn texture(assets: &AssetServer, template: &str) -> Option<Handle<Image>> {
-    crate::creature_visual::texture(template)
+fn texture(
+    assets: &AssetServer,
+    catalog: &sc_world::catalog::Catalog,
+    template: &str,
+) -> Option<Handle<Image>> {
+    crate::creature_visual::texture(catalog, template)
         .map(|texture| assets.load(format!("imported/{texture}.png")))
 }
 

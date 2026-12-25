@@ -181,7 +181,7 @@ fn players(
 
 pub fn select_model(
     audio: &mut material_audio::State,
-    profiles: &models::Profiles,
+    defs: &sc_world::creatures::CreatureDefs,
     step: &models::Footstep,
     clock: f64,
 ) -> Vec<material_audio::Sound> {
@@ -192,19 +192,22 @@ pub fn select_model(
             position,
         } => {
             audio
-                .footstep(material_audio::Footstep {
-                    material,
-                    custom: custom.as_deref(),
-                    wetness: None,
-                    position: Vec3::from_array(*position),
-                    loudness: 1.,
-                    clock,
-                })
+                .footstep_with_extra(
+                    material_audio::Footstep {
+                        material,
+                        custom: custom.as_deref(),
+                        wetness: None,
+                        position: Vec3::from_array(*position),
+                        loudness: 1.,
+                        clock,
+                    },
+                    &defs.quadruped_directories,
+                )
                 .1
         }
         models::Footstep::Canter { pitch, position } => audio
             .select_paths(
-                &profiles.quadrupeds.canter,
+                &defs.quadruped_canter,
                 0.75,
                 *pitch,
                 Vec3::from_array(*position),
@@ -217,7 +220,7 @@ pub fn select_model(
 }
 fn model_sounds(
     models: Res<models::Events>,
-    profiles: Res<models::Profiles>,
+    catalog: Res<Catalog>,
     frame: Res<Frame>,
     rules: Res<Rules>,
     mut state: ResMut<reactions::Audio>,
@@ -232,7 +235,7 @@ fn model_sounds(
     for step in &models.footsteps {
         let sounds = select_model(
             audio(&mut state, rules.seed),
-            &profiles,
+            &catalog.creatures,
             step,
             frame.game_time,
         );

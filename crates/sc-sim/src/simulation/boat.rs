@@ -9,12 +9,12 @@ pub(super) struct Boat {
 }
 
 pub(super) fn sync_template(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
-    let profiles = world.resource::<sc_world::riding::Profiles>();
     let Some(kind) = world.get::<CreatureIdentity>(entity) else {
         return;
     };
-    if profiles.mounts.get(&kind.model).is_some_and(|p| p.boat) {
-        if let Some(profile) = world.resource::<Catalog>().bodies.get(&kind.model)
+    let defs = &world.resource::<Catalog>().creatures;
+    if defs.mounts.get(&kind.model).is_some_and(|p| p.boat) {
+        if let Some(profile) = defs.bodies.get(&kind.model)
             && let Some(life) = world.get::<Life>(entity)
         {
             let density = density(life.health, profile.density);
@@ -67,24 +67,24 @@ impl Boat {
     }
 }
 
+type BoatRow = (
+    &'static Identity,
+    &'static CreatureIdentity,
+    &'static Life,
+    &'static mut Boat,
+    &'static mut PhysicalBody,
+    &'static mut CreatureFacing,
+);
+
 pub(super) fn drive(
     frame: Res<Frame>,
     catalog: Res<Catalog>,
     mut commands: Commands,
     mut riders: Query<(&mut riding::Rider, &Controller, &Conditions), With<Simulated>>,
-    mut boats: Query<
-        (
-            &Identity,
-            &Life,
-            &mut Boat,
-            &mut PhysicalBody,
-            &mut CreatureFacing,
-        ),
-        With<Simulated>,
-    >,
+    mut boats: Query<BoatRow, With<Simulated>>,
 ) {
-    for (identity, life, mut boat, mut physical, mut facing) in &mut boats {
-        if let Some(profile) = catalog.bodies.get(&identity.name) {
+    for (identity, creature, life, mut boat, mut physical, mut facing) in &mut boats {
+        if let Some(profile) = catalog.creatures.bodies.get(&creature.model) {
             physical.body.profile.density = density(life.health, profile.density);
         }
         let mut axes = [0.; 3];
@@ -216,7 +216,7 @@ mod tests {
             }
         }
         let mut body = Body {
-            profile: catalog.bodies["Boat"],
+            profile: catalog.creatures.bodies["Boat"],
             position: [0.5, 65.875, 0.5],
             ..default()
         };

@@ -13,8 +13,7 @@ pub fn verify() -> Result<Value, String> {
     let catalog = sc_world::catalog::Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: Default::default(),
-        database: None,
+        creatures: sc_world::creatures::test_defs()?.clone(),
     };
     let mut differences = Vec::new();
     if source["handled_blocks"] != json!([45]) || source["declared_behaviors"] != json!("") {

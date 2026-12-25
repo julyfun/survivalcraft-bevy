@@ -39,9 +39,9 @@ pub(super) fn attack(world: &mut World, hit: Hit, policy: strikes::Policy) -> Re
         }
     };
     let profile = world
-        .resource::<sc_world::combat::Profiles>()
-        .data()
-        .profiles
+        .resource::<Catalog>()
+        .creatures
+        .combat
         .get(profile_name)
         .ok_or_else(|| format!("Unknown combat source {profile_name}"))?;
     let source = strikes::Source {

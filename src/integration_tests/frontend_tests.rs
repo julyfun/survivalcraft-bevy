@@ -38,6 +38,7 @@ fn frontend_loading_draw_boots_with_one_title_and_five_source_squares() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
         .init_asset::<Image>()
+        .insert_resource(test_catalog())
         .insert_resource(game)
         .insert_resource(sc_ui_menu::world_menu::Browser::new(
             directory.path().into(),
@@ -322,6 +323,7 @@ fn frontend_actual_world_row_contains_size_unit_and_date() {
     });
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
         .init_asset::<Image>()
+        .insert_resource(test_catalog())
         .insert_resource(game)
         .insert_resource(browser)
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
@@ -440,10 +442,18 @@ fn frontend_original_data_size_formatter() {
         );
     }
 }
+fn test_catalog() -> sc_world::catalog::Catalog {
+    sc_world::catalog::Catalog {
+        blocks: Default::default(),
+        recipes: Vec::new(),
+        creatures: sc_world::creatures::test_defs().unwrap().clone(),
+    }
+}
 fn app(directory: &std::path::Path) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_message::<AppExit>()
+        .insert_resource(test_catalog())
         .insert_resource(Session::from_welcome(&sc_client::client::Welcome::menu()))
         .insert_resource(sc_client::client::Client::dormant())
         .insert_resource(sc_ui_menu::world_menu::Browser::new(directory.into(), None))

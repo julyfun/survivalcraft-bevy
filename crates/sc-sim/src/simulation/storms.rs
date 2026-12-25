@@ -1,9 +1,6 @@
 //! Lightning targeting and body outcomes between precipitation and fog phases.
 use super::{entities::*, *};
-use sc_world::{
-    lightning,
-    on_fire,
-};
+use sc_world::lightning;
 #[derive(Resource)]
 pub struct Storm(pub lightning::State);
 impl Default for Storm {
@@ -116,7 +113,7 @@ struct Environment<'w> {
     chosen: Res<'w, Chosen>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
-    profiles: Res<'w, on_fire::Profiles>,
+    catalog: Res<'w, Catalog>,
     storm: ResMut<'w, Storm>,
     saved: ResMut<'w, ignition::Saved>,
     events: ResMut<'w, Events>,
@@ -136,7 +133,7 @@ fn strike(
         chosen,
         frame,
         rules,
-        profiles,
+        catalog,
         mut storm,
         mut saved,
         mut events,
@@ -156,7 +153,11 @@ fn strike(
             };
             (
                 identity.id,
-                (entity, body.body.position, profiles.supports(template)),
+                (
+                    entity,
+                    body.body.position,
+                    catalog.creatures.supports_ignition(template),
+                ),
             )
         })
         .collect();

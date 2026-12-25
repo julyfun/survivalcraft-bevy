@@ -680,7 +680,13 @@ impl BlastBodies<'_, '_> {
                 BodyId::Creature(_) => &creature.ok_or("Blast creature template is missing")?.model,
             };
             let body = &mut physical.body;
-            body.profile = self.catalog.bodies.get(name).copied().unwrap_or_default();
+            body.profile = self
+                .catalog
+                .creatures
+                .bodies
+                .get(name)
+                .copied()
+                .unwrap_or_default();
             let position = Vec3::from_array(body.position);
             self.space.0.update(id, position);
             if pending {

@@ -40,7 +40,7 @@ struct Snapshot {
 }
 pub fn verify() -> Result<serde_json::Value, String> {
     const SOURCE_HEIGHT: f32 = 256.;
-    let profiles = sc_world::health::Profiles::load()?;
+    let defs = sc_world::creatures::test_defs()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
         sc_core::test_fixtures::include_fixture_bytes!("health24/reference.json.gz"),
@@ -73,7 +73,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             let effects = state.update(
                 &mut health,
                 &mut air,
-                profiles.get(&trace.template),
+                defs.health_of(&trace.template),
                 &f.context,
             );
             if effects.contains(&Effect::Death) {

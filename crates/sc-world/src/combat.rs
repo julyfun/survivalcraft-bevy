@@ -4,7 +4,7 @@ use sc_core::noise::Random;
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, OnceLock},
 };
 #[derive(Clone, Deserialize)]
@@ -13,7 +13,8 @@ pub struct Property {
     pub power: Vec<f32>,
     pub probability: Vec<f32>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub power: f32,
     pub category: u32,
@@ -21,10 +22,24 @@ pub struct Profile {
     pub verbs: Vec<String>,
     pub resilience: f32,
 }
+impl Profile {
+    pub fn validate(&self, name: &str) -> std::result::Result<(), String> {
+        if !self.power.is_finite()
+            || self.power < 0.
+            || !self.resilience.is_finite()
+            || self.resilience <= 0.
+            || self.category.count_ones() != 1
+            || self.verbs.is_empty()
+            || self.name.len() > 512
+        {
+            return Err(format!("Invalid combat profile {name}"));
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Deserialize)]
 pub struct Data {
     pub blocks: Vec<Property>,
-    pub profiles: BTreeMap<String, Profile>,
     pub body_sounds: Vec<String>,
     pub swoosh: String,
 }
@@ -39,10 +54,6 @@ impl Profiles {
     }
     pub fn load() -> std::result::Result<Self, String> {
         Self::cached().cloned()
-    }
-
-    pub fn all_profiles(&self) -> &BTreeMap<String, Profile> {
-        &self.0.profiles
     }
 
     pub fn block_power(&self, id: u16) -> f32 {
@@ -63,12 +74,6 @@ impl Profiles {
         }
     }
 
-    pub fn set_creature_power(&mut self, name: &str, value: f32) {
-        let data = Arc::make_mut(&mut self.0);
-        if let Some(profile) = data.profiles.get_mut(name) {
-            profile.power = value;
-        }
-    }
     pub fn from_json(json: &str) -> std::result::Result<Self, String> {
         let data: Data = serde_json::from_str(json)
             .map_err(|error| format!("Invalid combat catalog: {error}"))?;
@@ -86,21 +91,6 @@ impl Profiles {
                 }
             }
         }
-        if !data.profiles.contains_key("Player") {
-            return Err("Combat catalog has no Player profile".into());
-        }
-        for (name, profile) in &data.profiles {
-            if !profile.power.is_finite()
-                || profile.power < 0.
-                || !profile.resilience.is_finite()
-                || profile.resilience <= 0.
-                || profile.category.count_ones() != 1
-                || profile.verbs.is_empty()
-                || profile.name.len() > 512
-            {
-                return Err(format!("Invalid combat profile {name}"));
-            }
-        }
         Ok(Self(Arc::new(data)))
     }
     pub fn data(&self) -> &Data {
@@ -114,10 +104,6 @@ impl Data {
             .find(|p| u32::from(p.id) == value & 1023)
             .unwrap_or(&self.blocks[0])
     }
-}
-#[expect(clippy::unwrap_used, reason = "test helper for embedded validated data")]
-pub fn data() -> &'static Data {
-    Profiles::cached().unwrap().data()
 }
 pub fn float(r: &mut Random, min: f32, max: f32) -> f32 {
     min + r.unit() * (max - min)

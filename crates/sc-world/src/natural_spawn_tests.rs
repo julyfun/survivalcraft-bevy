@@ -36,7 +36,8 @@ fn natural_spawn_original_all_58_suitability_closures_and_1024_material_traits()
     for field in ["metadata", "traits", "defaults"] {
         assert_eq!(d[field], r[field]);
     }
-    std::fs::write(sc_core::test_fixtures::workspace_path("validation/natural-spawn-suitability-source.json"),serde_json::to_vec_pretty(&serde_json::json!({"contexts":31425,"types":58,"comparisons":at/4,"bit_differences":0,"positive_per_type":positive.to_vec(),"traits":1024,"source_default_profiles":data().defaults.len(),"whole_natural_spawner_complete":false})).unwrap()).unwrap();
+    let defs = crate::creatures::test_defs().unwrap();
+    std::fs::write(sc_core::test_fixtures::workspace_path("validation/natural-spawn-suitability-source.json"),serde_json::to_vec_pretty(&serde_json::json!({"contexts":31425,"types":58,"comparisons":at/4,"bit_differences":0,"positive_per_type":positive.to_vec(),"traits":1024,"source_default_profiles":defs.natural_defaults.len(),"whole_natural_spawner_complete":false})).unwrap()).unwrap();
 }
 
 fn source() -> serde_json::Value {
@@ -243,7 +244,11 @@ impl crate::natural_groups::World for GroupWorld {
         constant: bool,
         random: &mut sc_core::noise::Random,
     ) -> bool {
-        if !data().defaults.contains_key(name) {
+        if !crate::creatures::test_defs()
+            .unwrap()
+            .natural_defaults
+            .contains_key(name)
+        {
             return false;
         }
         let yaw = random.unit() * std::f32::consts::TAU;

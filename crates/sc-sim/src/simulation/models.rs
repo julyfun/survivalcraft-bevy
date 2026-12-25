@@ -5,7 +5,7 @@ use bevy::{
     utils::Parallel,
 };
 
-pub use sc_world::models::Profiles;
+use sc_world::creatures::CreatureDefs;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModelsStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -128,12 +128,13 @@ type DeathData = (
 fn death_sides(
     mut requests: ResMut<DeathSides>,
     identities: Res<Identities>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     frame: Res<Frame>,
     rules: Res<Rules>,
     mut creatures: Query<DeathData>,
     mut events: ResMut<Events>,
 ) {
+    let defs = &catalog.creatures;
     for (id, attacker) in requests.0.drain(..) {
         let Some(&entity) = identities.creatures.get(&id) else {
             events.error = Some(format!("Creature {id} model target is missing"));
@@ -145,8 +146,8 @@ fn death_sides(
             return;
         };
         if pending.is_some()
-            || (!profiles.quadrupeds.profiles.contains_key(&creature.model)
-                && !profiles.flightless.profiles.contains_key(&creature.model))
+            || (!defs.quadrupeds.contains_key(&creature.model)
+                && !defs.flightless.contains_key(&creature.model))
         {
             continue;
         }
@@ -199,18 +200,19 @@ struct RigFootsteps {
 fn update_rigs(
     frame: Res<Frame>,
     rules: Res<Rules>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     terrain: Res<Terrain>,
     mut creatures: Query<RigBody, Ready>,
     mut events: ResMut<Events>,
     mut footsteps: Local<RigFootsteps>,
 ) {
+    let defs = &catalog.creatures;
     let footsteps = &mut *footsteps;
     let update = |mut body: RigBodyItem<'_, '_>| {
         let BodyId::Creature(id) = body.identity.id else {
             return None;
         };
-        if let Some(human) = profiles.humans.get(&body.creature.model) {
+        if let Some(human) = defs.humans.get(&body.creature.model) {
             let view = &mut body.model.state(rules.seed, id, frame.age).view;
             let motion = sc_world::footsteps::Motion::from_body(
                 &body.physical.body,
@@ -235,9 +237,9 @@ fn update_rigs(
         }
         // Look orders, controller state and RNG belong to this creature.
         // Preserve controller precedence if a template supplies multiple profiles.
-        let footstep = update_ground_rig(&mut body, id, rules.seed, &frame, &profiles, &terrain);
-        update_fish_rig(&mut body, id, rules.seed, &frame, &profiles);
-        update_bird_rig(&mut body, id, rules.seed, &frame, &profiles);
+        let footstep = update_ground_rig(&mut body, id, rules.seed, &frame, defs, &terrain);
+        update_fish_rig(&mut body, id, rules.seed, &frame, defs);
+        update_bird_rig(&mut body, id, rules.seed, &frame, defs);
         footstep.map(|step| (body.order.0, id, step))
     };
     if creatures.iter().len() < 16 {
@@ -268,7 +270,7 @@ fn update_ground_rig(
     id: u64,
     seed: u32,
     frame: &Frame,
-    profiles: &Profiles,
+    defs: &CreatureDefs,
     terrain: &Terrain,
 ) -> Option<Footstep> {
     let RigBodyItem {
@@ -282,8 +284,8 @@ fn update_ground_rig(
         ..
     } = body;
     let behavior = &mut **behavior;
-    let profile = profiles.quadrupeds.profiles.get(&creature.model);
-    let bird = profiles.flightless.profiles.get(&creature.model);
+    let profile = defs.quadrupeds.get(&creature.model);
+    let bird = defs.flightless.get(&creature.model);
     let neck = profile
         .and_then(|p| p.neck)
         .or_else(|| bird.and_then(|p| p.neck))?;
@@ -384,12 +386,12 @@ fn update_ground_rig(
 fn fish(
     frame: Res<Frame>,
     rules: Res<Rules>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     mut creatures: Query<RigBody, Ready>,
 ) {
     for mut body in &mut creatures {
         if let BodyId::Creature(id) = body.identity.id {
-            update_fish_rig(&mut body, id, rules.seed, &frame, &profiles);
+            update_fish_rig(&mut body, id, rules.seed, &frame, &catalog.creatures);
         }
     }
 }
@@ -399,7 +401,7 @@ fn update_fish_rig(
     id: u64,
     seed: u32,
     frame: &Frame,
-    profiles: &Profiles,
+    defs: &CreatureDefs,
 ) {
     let RigBodyItem {
         creature,
@@ -411,7 +413,7 @@ fn update_fish_rig(
         ..
     } = body;
     let behavior = &mut **behavior;
-    let Some(profile) = profiles.fish.get(&creature.model) else {
+    let Some(profile) = defs.fish.get(&creature.model) else {
         return;
     };
     let body = &physical.body;
@@ -475,12 +477,12 @@ fn update_fish_rig(
 fn birds(
     frame: Res<Frame>,
     rules: Res<Rules>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     mut creatures: Query<RigBody, Ready>,
 ) {
     for mut body in &mut creatures {
         if let BodyId::Creature(id) = body.identity.id {
-            update_bird_rig(&mut body, id, rules.seed, &frame, &profiles);
+            update_bird_rig(&mut body, id, rules.seed, &frame, &catalog.creatures);
         }
     }
 }
@@ -490,7 +492,7 @@ fn update_bird_rig(
     id: u64,
     seed: u32,
     frame: &Frame,
-    profiles: &Profiles,
+    defs: &CreatureDefs,
 ) {
     let RigBodyItem {
         creature,
@@ -503,7 +505,7 @@ fn update_bird_rig(
         ..
     } = body;
     let behavior = &mut **behavior;
-    let Some(profile) = profiles.birds.get(&creature.model) else {
+    let Some(profile) = defs.birds.get(&creature.model) else {
         return;
     };
     let body = &physical.body;
@@ -580,9 +582,10 @@ type FadingBody = (
 
 fn fading(
     frame: Res<Frame>,
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     mut creatures: Query<FadingBody, With<Simulated>>,
 ) {
+    let defs = &catalog.creatures;
     for (creature, life, shift, mut model, mut projection) in &mut creatures {
         let despawn = life.state.as_ref().and_then(|life| life.despawn_time);
         let (limit, transforming) =
@@ -592,18 +595,16 @@ fn fading(
             {
                 let fade = 1. - (frame.age - started) / population::SHIFT_DURATION;
                 (fade.clamp(0., 1.) as f32, true)
-            } else if profiles
+            } else if defs
                 .quadrupeds
-                .profiles
                 .get(&creature.model)
                 .is_some_and(|profile| profile.neck.is_some())
-                || profiles
+                || defs
                     .flightless
-                    .profiles
                     .get(&creature.model)
                     .is_some_and(|profile| profile.neck.is_some())
-                || profiles.fish.contains_key(&creature.model)
-                || profiles.birds.contains_key(&creature.model)
+                || defs.fish.contains_key(&creature.model)
+                || defs.birds.contains_key(&creature.model)
             {
                 continue;
             } else {
@@ -621,10 +622,6 @@ fn fading(
     }
 }
 impl AuthorityWorld {
-    pub fn model_profiles(&self) -> &Profiles {
-        self.world.resource::<Profiles>()
-    }
-
     pub fn update_preview_model(&mut self, rules: Rules, pass: Pass) -> Result<(), String> {
         residents::set_creature_order(&mut self.world, true)?;
         self.world.insert_resource(self.phase_frame());

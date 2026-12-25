@@ -74,9 +74,9 @@ pub(super) fn body_frame(world: &World, id: BodyId) -> Option<Body> {
             Rotation::yaw(yaw),
             body.eye_with_yaw(yaw),
             world
-                .resource::<combat::Profiles>()
-                .data()
-                .profiles
+                .resource::<Catalog>()
+                .creatures
+                .combat
                 .get("Player")?
                 .category,
         )
@@ -91,7 +91,8 @@ pub(super) fn body_frame(world: &World, id: BodyId) -> Option<Body> {
         let axes = rotation.axes();
         let position = Vec3::from_array(body.position);
         let eye = if world
-            .resource::<models::Profiles>()
+            .resource::<Catalog>()
+            .creatures
             .fish
             .contains_key(&kind.model)
         {
@@ -104,8 +105,10 @@ pub(super) fn body_frame(world: &World, id: BodyId) -> Option<Body> {
         (
             rotation,
             eye,
-            sc_world::creature_escape::data()
-                .profiles
+            world
+                .resource::<Catalog>()
+                .creatures
+                .escape
                 .get(&kind.model)
                 .map_or(2, |p| p.category),
         )
@@ -170,24 +173,17 @@ fn prepare(world: &mut World) -> Result<Vec<(u64, Entity)>, String> {
         .collect();
     creatures.sort_by_key(|(id, _)| *id);
     for (order, &(id, entity)) in creatures.iter().enumerate() {
-        let original = world
+        let name = world
             .get::<CreatureIdentity>(entity)
             .ok_or("Brain creature identity missing")?
             .model
             .clone();
-        let name = sc_world::chase_server::template(&original);
-        if name != original {
-            world
-                .get_mut::<CreatureIdentity>(entity)
-                .ok_or("Brain creature identity missing")?
-                .model = name.into();
-            world
-                .get_mut::<Identity>(entity)
-                .ok_or("Brain identity missing")?
-                .name = name.into();
-            world.resource_mut::<Events>().save = true;
-        }
-        let profile = world.resource::<Catalog>().bodies.get(name).copied();
+        let profile = world
+            .resource::<Catalog>()
+            .creatures
+            .bodies
+            .get(&name)
+            .copied();
         let position = {
             let mut physical = world
                 .get_mut::<PhysicalBody>(entity)
@@ -410,16 +406,18 @@ impl Engine<'_> {
             .filter(|b| b.added)
             .map(|b| (b.id, b))
             .collect();
-        let herds: BTreeMap<_, _> = creatures
-            .iter()
-            .filter_map(|&(id, entity)| {
-                let name = &self.ecs.get::<CreatureIdentity>(entity)?.model;
-                sc_world::creature_fear::data()
-                    .profiles
-                    .get(name)
-                    .map(|p| (BodyId::Creature(id), p.herd.as_str()))
-            })
-            .collect();
+        let herds: BTreeMap<_, _> = {
+            let defs = &self.ecs.resource::<Catalog>().creatures;
+            creatures
+                .iter()
+                .filter_map(|&(id, entity)| {
+                    let name = &self.ecs.get::<CreatureIdentity>(entity)?.model;
+                    defs.fear
+                        .get(name)
+                        .map(|p| (BodyId::Creature(id), p.herd.clone()))
+                })
+                .collect()
+        };
         let riders: BTreeMap<_, _> = ids
             .players
             .values()
@@ -444,13 +442,11 @@ impl Engine<'_> {
         entity: Entity,
         rider: Option<Entity>,
         frames: &mut BTreeMap<BodyId, Body>,
-        herds: &BTreeMap<BodyId, &str>,
+        herds: &BTreeMap<BodyId, String>,
     ) -> Result<(), String> {
         use crate::creature_reactions::{VoiceCall, select_voice};
         use sc_world::herding::Behavior::*;
-        use sc_world::{
-            chase_server::chase_profile, creature_behavior as behavior, creature_fear as fear,
-        };
+        use sc_world::{creature_behavior as behavior, creature_fear as fear};
         let dt = self.frame.dt;
         let mode = self.rules.mode;
         let name = self
@@ -459,20 +455,29 @@ impl Engine<'_> {
             .ok_or("Brain identity missing")?
             .model
             .clone();
-        let Some(profile) = self
-            .ecs
-            .resource::<sc_world::navigation::Profiles>()
-            .all()
-            .profiles
-            .get(&name)
-            .cloned()
-        else {
+        let defs = &self.ecs.resource::<Catalog>().creatures;
+        let Some(profile) = defs.navigation.get(&name).cloned() else {
             return Ok(());
         };
-        let xp = sc_world::creature_escape::data()
-            .profiles
+        let (xp_fly, xp_swim) = defs
+            .escape
             .get(&name)
+            .map(|xp| (xp.fly, xp.swim))
             .ok_or_else(|| format!("Missing escape profile {name}"))?;
+        let radius = defs
+            .chase_profile(&name)
+            .map_or(16., |p| p.day_range.max(p.night_range).max(30.));
+        let idle_profile = defs.roaming.get(&name).map(|p| (p.walk, p.look, p.fly, p.swim));
+        let behavior_flags = defs.behavior.get(&name).map_or([false, false], |p| [p.walk, p.look]);
+        let fp = defs.fear.get(&name).filter(|p| p.run).cloned();
+        let herd_profile = defs.fear.get(&name).cloned();
+        let cp = defs.chase_profile(&name).cloned();
+        let has_herd = defs.milking.get(&name).and_then(|p| p.herd.as_ref()).is_some();
+        let ep = defs.animal_food.get(&name).cloned();
+        let rp = defs.random_feed.get(&name).copied();
+        let lp = defs.eggs.get(&name).copied();
+        let egg_index = defs.egg_type(&name).map(|e| e.index);
+        let mount_profile = defs.mounts.get(&name).cloned();
         let seed = self.rules.seed ^ id as u32;
         let yaw = self
             .ecs
@@ -497,7 +502,6 @@ impl Engine<'_> {
             .profile
             .walk = speed;
         let me = body_frame(self.ecs, BodyId::Creature(id)).ok_or("Brain frame missing")?;
-        let radius = chase_profile(&name).map_or(16., |p| p.day_range.max(p.night_range).max(30.));
         let mut bodies: Vec<_> = self
             .ecs
             .resource::<SpatialIndex>()
@@ -548,7 +552,7 @@ impl Engine<'_> {
             .ok_or("Brain navigation missing")?;
         n.attack_order = false;
         n.look_at = None;
-        let Some(idle_profile) = sc_world::creature_roaming::profiles().get(&name) else {
+        let Some((idle_walk, idle_look, idle_fly, idle_swim)) = idle_profile else {
             n.pilot.stop(me.position);
             self.ecs
                 .get_mut::<CreatureBehavior>(entity)
@@ -556,17 +560,11 @@ impl Engine<'_> {
                 .navigation = Some(n);
             return Ok(());
         };
-        debug_assert_eq!(
-            [idle_profile.walk, idle_profile.look],
-            behavior::data()
-                .profiles
-                .get(&name)
-                .map_or([false, false], |p| [p.walk, p.look])
-        );
-        if idle_profile.fly && n.fly.is_none() {
+        debug_assert_eq!([idle_walk, idle_look], behavior_flags);
+        if idle_fly && n.fly.is_none() {
             n.fly = Some(sc_world::creature_roaming::State::new(seed ^ 0x464c5952));
         }
-        if idle_profile.swim && n.swim.is_none() {
+        if idle_swim && n.swim.is_none() {
             n.swim = Some(sc_world::creature_roaming::State::new(seed ^ 0x53574d52));
         }
         let mut b = n.behavior.take().unwrap_or_else(|| {
@@ -577,50 +575,35 @@ impl Engine<'_> {
                 seed ^ 0x4c4f4f50,
             ])
         });
-        b.initialize_components(
-            &mut n.pilot,
-            me.position,
-            [idle_profile.walk, idle_profile.look],
-        );
-        let fp = fear::data().profiles.get(&name).filter(|p| p.run);
+        b.initialize_components(&mut n.pilot, me.position, [idle_walk, idle_look]);
         if fp.is_some() && n.fear.is_none() {
             n.fear = Some(fear::State::new(seed ^ 0x46454152));
         }
-        if xp.fly && n.fly_escape.is_none() {
+        if xp_fly && n.fly_escape.is_none() {
             n.fly_escape = Some(sc_world::creature_escape::Fly::new(seed ^ 0x464c5941));
         }
-        if xp.swim && n.swim_escape.is_none() {
+        if xp_swim && n.swim_escape.is_none() {
             n.swim_escape = Some(sc_world::creature_escape::Swim::new(seed ^ 0x53574d41));
         }
-        let cp = chase_profile(&name);
         if cp.is_some() && n.chase.is_none() {
             n.chase = Some(creature_chase::State::new(seed ^ 0x43484153));
         }
-        let hp = sc_world::milking::profile(&name).and_then(|p| p.herd.as_ref());
-        if hp.is_some() && n.herd.is_none() {
+        if has_herd && n.herd.is_none() {
             n.herd = Some(sc_world::herding::State::new(seed ^ 0x48455244));
         }
-        let ep = sc_world::animal_eating::data().profiles.get(&name);
         if ep.is_some() && n.eating.is_none() {
             n.eating = Some(sc_world::animal_eating::State::new(seed ^ 0x45415450));
         }
-        let rp = sc_world::random_feed::profiles().get(&name);
         if rp.is_some() && n.random_feed.is_none() {
             n.random_feed = Some(sc_world::random_feed::State::new(seed ^ 0x52464545));
         }
         if let Some(r) = n.random_feed.as_mut() {
             r.initialize();
         }
-        let lp = sc_world::eggs::data().profiles.get(&name);
         if lp.is_some() && n.laying.is_none() {
             n.laying = Some(sc_world::lay_egg::State::new(seed ^ 0x4c415945));
         }
-        let mount_behavior = if let Some(mount) = self
-            .ecs
-            .resource::<sc_world::riding::Profiles>()
-            .mounts
-            .get(&name)
-        {
+        let mount_behavior = if let Some(mount) = mount_profile.as_ref() {
             let nearby = bodies.iter().any(|b| {
                 b.player && b.health > 0. && b.position.distance_squared(me.position) < 16.
             });
@@ -680,7 +663,7 @@ impl Engine<'_> {
             actions
                 .iter()
                 .fold(0_f32, |best, &(_, value)| best.max(value)),
-            [idle_profile.walk, idle_profile.look],
+            [idle_walk, idle_look],
         );
         for (kind, state) in [(Fly, n.fly.as_mut()), (Swim, n.swim.as_mut())] {
             if let Some(state) = state {
@@ -703,6 +686,7 @@ impl Engine<'_> {
         }
         for _ in 0..idle {
             let tone = select_voice(
+                &self.ecs.resource::<Catalog>().creatures,
                 &mut n.voice,
                 seed ^ 0x564f4943,
                 &name,
@@ -720,12 +704,12 @@ impl Engine<'_> {
                     position: me.position,
                     walk: n.motion.speeds[0],
                     size,
-                    auto_interact: cp.map_or(0., |p| p.auto_interact),
+                    auto_interact: cp.as_ref().map_or(0., |p| p.auto_interact),
                 },
                 |request, result| self.paths.queue(id, request, result),
             );
         }
-        if let (Some(f), Some(p)) = (n.fear.as_mut(), fp) {
+        if let (Some(f), Some(p)) = (n.fear.as_mut(), fp.as_ref()) {
             f.active = selected == Some(Fear);
             let attacker = f
                 .attacker
@@ -746,7 +730,7 @@ impl Engine<'_> {
                 {
                     if let Some(other) = frames.get(&id)
                         && other.health > 0.
-                        && herds.get(&id).is_some_and(|h| *h == p.herd)
+                        && herds.get(&id).is_some_and(|h| h.as_str() == p.herd)
                     {
                         let delta = me.position - other.position;
                         if sc_world::navigation::dot(delta, delta) < p.herd_range * p.herd_range {
@@ -770,6 +754,7 @@ impl Engine<'_> {
                 },
             ) {
                 let tone = select_voice(
+                    &self.ecs.resource::<Catalog>().creatures,
                     &mut n.voice,
                     seed ^ 0x564f4943,
                     &name,
@@ -814,6 +799,7 @@ impl Engine<'_> {
             if let Some(pitch) = actions.wings {
                 self.creature_wings(me.position, pitch);
                 let tone = select_voice(
+                    &self.ecs.resource::<Catalog>().creatures,
                     &mut n.voice,
                     seed ^ 0x564f4943,
                     &name,
@@ -825,7 +811,7 @@ impl Engine<'_> {
             }
         }
         if let Some(s) = n.swim_escape.as_mut() {
-            let herd = fear::data().profiles.get(&name).and_then(|p| {
+            let herd = herd_profile.as_ref().and_then(|p| {
                 sc_world::herding::center(
                     &p.herd,
                     p.herd_range,
@@ -834,7 +820,7 @@ impl Engine<'_> {
                         matches!(id, BodyId::Creature(_)).then_some((
                             b.position,
                             b.health,
-                            herds.get(id).copied(),
+                            herds.get(id).map(String::as_str),
                         ))
                     }),
                 )
@@ -862,7 +848,7 @@ impl Engine<'_> {
             );
         }
         let mut voices = Vec::new();
-        if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp) {
+        if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp.as_ref()) {
             chase.active = selected == Some(Chase);
             let context = creature_chase::Context {
                 me: &me,
@@ -907,8 +893,7 @@ impl Engine<'_> {
             n.look_at = actions.look;
             voices = actions.voices;
         }
-        let herd_idle =
-            if let (Some(h), Some(p)) = (n.herd.as_mut(), fear::data().profiles.get(&name)) {
+        let herd_idle = if let (Some(h), Some(p)) = (n.herd.as_mut(), herd_profile.as_ref()) {
                 let idle = h.update(
                     &mut b.path,
                     &sc_world::herding::Context {
@@ -932,7 +917,7 @@ impl Engine<'_> {
                                 matches!(id, BodyId::Creature(_)).then_some((
                                     b.position,
                                     b.health,
-                                    herds.get(id).copied(),
+                                    herds.get(id).map(String::as_str),
                                 ))
                             }),
                         )
@@ -945,7 +930,7 @@ impl Engine<'_> {
             } else {
                 0
             };
-        let eating = if let (Some(e), Some(p)) = (n.eating.as_mut(), ep) {
+        let eating = if let (Some(e), Some(p)) = (n.eating.as_mut(), ep.as_ref()) {
             e.update(
                 &mut b.path,
                 &mut Food {
@@ -978,7 +963,7 @@ impl Engine<'_> {
             n.look_at = eating.look_at;
         }
         b.look_random_order |= eating.look_random;
-        let random_feed = if let (Some(f), Some(&auto)) = (n.random_feed.as_mut(), rp) {
+        let random_feed = if let (Some(f), Some(auto)) = (n.random_feed.as_mut(), rp) {
             f.update(
                 &mut b.path,
                 &sc_world::random_feed::Context {
@@ -995,7 +980,7 @@ impl Engine<'_> {
             sc_world::random_feed::Actions::default()
         };
         b.look_random_order |= random_feed.look_random;
-        let laying = if let (Some(s), Some(&frequency)) = (n.laying.as_mut(), lp) {
+        let laying = if let (Some(s), Some(frequency)) = (n.laying.as_mut(), lp) {
             s.update(
                 &mut b.path,
                 &sc_world::lay_egg::Context {
@@ -1012,7 +997,7 @@ impl Engine<'_> {
                     standing,
                 },
                 frequency,
-                sc_world::eggs::egg_type(&name).map(|e| e.index),
+                egg_index,
                 |x, z| self.terrain.top_height(x, z),
             )
         } else {
@@ -1090,7 +1075,7 @@ impl Engine<'_> {
             self.events.error = events.error;
         }
     }
-    fn emit_creature_tone(&mut self, tone: Option<(&'static str, f32, f32)>, position: Vec3) {
+    fn emit_creature_tone(&mut self, tone: Option<(String, f32, f32)>, position: Vec3) {
         if tone.is_some() {
             self.react(reactions::Operation::Tone { tone, position });
         }
@@ -1193,13 +1178,19 @@ impl Engine<'_> {
             .get::<CreatureIdentity>(entity)
             .and_then(|kind| {
                 self.ecs
-                    .resource::<models::Profiles>()
+                    .resource::<Catalog>()
+                    .creatures
                     .quadrupeds
-                    .profiles
                     .get(&kind.model)
             })
             .and_then(|p| p.custom.get(material))
             .cloned();
+        let extra_dirs = self
+            .ecs
+            .resource::<Catalog>()
+            .creatures
+            .quadruped_directories
+            .clone();
         let clock = self.frame.game_time;
         let sounds = self
             .audio()
@@ -1207,14 +1198,17 @@ impl Engine<'_> {
             .as_mut()
             .map(|audio| {
                 audio
-                    .footstep(material_audio::Footstep {
-                        material,
-                        custom: custom.as_deref(),
-                        wetness: None,
-                        position,
-                        loudness,
-                        clock,
-                    })
+                    .footstep_with_extra(
+                        material_audio::Footstep {
+                            material,
+                            custom: custom.as_deref(),
+                            wetness: None,
+                            position,
+                            loudness,
+                            clock,
+                        },
+                        &extra_dirs,
+                    )
                     .1
             })
             .unwrap_or_default();
@@ -1265,9 +1259,11 @@ impl Engine<'_> {
                 .velocity,
         );
         let profiles = self.ecs.resource::<combat::Profiles>().clone();
-        let profile = profiles
-            .data()
-            .profiles
+        let profile = self
+            .ecs
+            .resource::<Catalog>()
+            .creatures
+            .combat
             .get(source.template)
             .ok_or_else(|| format!("Unknown combat source {}", source.template))?;
         let Some(swing) = miner.hit_with(

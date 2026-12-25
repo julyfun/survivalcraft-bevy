@@ -83,9 +83,10 @@ fn path(p: &DirectPath) -> Value {
 fn roaming_original_77_template_components_and_water_body_parameters() {
     let data: Value = serde_json::from_str(include_str!("../../data/roaming24.json")).unwrap();
     assert_eq!(data, source()["profiles"]);
-    assert_eq!(profiles().len(), 77);
-    assert!(profiles()["Seagull"].fly && !profiles()["Seagull"].walk);
-    assert!(profiles()["Shark_Bull"].swim && !profiles()["Shark_Bull"].look);
+    let defs = sc_world::creatures::test_defs().unwrap();
+    assert_eq!(defs.roaming.len(), 77);
+    assert!(defs.roaming["Seagull"].fly && !defs.roaming["Seagull"].walk);
+    assert!(defs.roaming["Shark_Bull"].swim && !defs.roaming["Shark_Bull"].look);
 }
 #[test]
 fn roaming_original_water_air_surface_solid_and_underwater_rays() {
@@ -196,9 +197,9 @@ fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotati
         let fly = row["kind"] == "fly";
         let name = if fly { "Seagull" } else { "Shark_Bull" };
         let initial = &row["initial"];
-        let profile = &navigation::data().profiles[name];
-        let bp =
-            sc_world::body_profile::load(sc_world::body_profile::reference_xml().unwrap()).unwrap()[name];
+        let defs = sc_world::creatures::test_defs().unwrap();
+        let profile = &defs.navigation[name];
+        let bp = defs.bodies[name];
         let mut body = Body {
             profile: bp,
             position: v3(&initial["position"]).to_array(),

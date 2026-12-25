@@ -185,7 +185,7 @@ type SoundData = (
 
 pub(super) fn capture_footfalls(
     terrain: Res<Terrain>,
-    profiles: Res<models::Profiles>,
+    catalog: Res<Catalog>,
     identities: Res<entities::Identities>,
     body_events: Res<BodyEvents>,
     bodies: Query<SoundData, With<Simulated>>,
@@ -231,7 +231,7 @@ pub(super) fn capture_footfalls(
             continue;
         }
         let custom = creature
-            .and_then(|c| profiles.quadrupeds.profiles.get(&c.model))
+            .and_then(|c| catalog.creatures.quadrupeds.get(&c.model))
             .and_then(|p| p.custom.get(material))
             .cloned();
         events.footsteps.push(Footstep {

@@ -83,14 +83,13 @@ fn original_animal_food_classes_all_profiles_and_six_way_selection() {
         serde_json::from_str::<Value>(include_str!("../../data/animal-food24.json")).unwrap(),
         r["metadata"]
     );
-    assert_eq!(data().profiles.len(), 73);
-    assert_eq!(data().food_types.len(), 1024);
+    let defs = sc_world::creatures::test_defs().unwrap();
+    assert_eq!(defs.animal_food.len(), 73);
+    assert_eq!(food_types().len(), 1024);
     assert_eq!(
-        data()
-            .profiles
+        defs.animal_food
             .keys()
-            .filter(|k| sc_world::creature_behavior::data().profiles[*k].walk
-                && sc_world::creature_behavior::data().profiles[*k].look)
+            .filter(|k| defs.behavior[*k].walk && defs.behavior[*k].look)
             .count(),
         50
     );
@@ -115,7 +114,7 @@ fn original_eating_added_removed_cache_slot_reuse_random_search_and_strict_radiu
             changed: true,
             ..Default::default()
         };
-        let profile = &data().profiles[t["template"].as_str().unwrap()];
+        let profile = &sc_world::creatures::test_defs().unwrap().animal_food[t["template"].as_str().unwrap()];
         let mut items = Vec::new();
         for (i, row) in t["events"].as_array().unwrap().iter().enumerate() {
             let step = &row["step"];
@@ -170,10 +169,11 @@ fn original_eating_update_all_frames_timers_counts_paths_pose_requests_and_audio
     let r = reference();
     let mut frames = 0;
     let mut outputs = 0;
+    let defs = sc_world::creatures::test_defs().unwrap();
     for t in r["traces"].as_array().unwrap() {
         let seed = t["seed"].as_u64().unwrap() as u32;
         let template = t["template"].as_str().unwrap();
-        let profile = &data().profiles[template];
+        let profile = &defs.animal_food[template];
         let mut h = State::new(seed);
         h.satiation = f(&t["initial_satiation"]);
         let rows = t["frames"].as_array().unwrap();
@@ -286,13 +286,14 @@ fn original_eating_update_all_frames_timers_counts_paths_pose_requests_and_audio
                 match call {
                     Sound::IdleRecent => {
                         if let Some((dir, pitch, minimum)) = sc_sim::creature_reactions::select_voice(
+                            defs,
                             &mut voice,
                             seed + 4,
                             template,
                             sc_sim::creature_reactions::VoiceCall::IdleRecent,
                             c.time,
                         ) {
-                            let paths = &sc_world::creature_behavior::data().directories[dir];
+                            let paths = &defs.behavior_directories[&dir];
                             sounds.push(
                                 audio
                                     .select_paths(paths, 1., pitch, c.position, minimum, c.time)
@@ -302,20 +303,23 @@ fn original_eating_update_all_frames_timers_counts_paths_pose_requests_and_audio
                     }
                     Sound::Footstep => {
                         let material = sc_world::footsteps::material(0, Some(3), 0., false, None);
-                        let custom = sc_world::quadruped::data().profiles[template]
+                        let custom = defs.quadrupeds[template]
                             .custom
                             .get(material)
                             .map(String::as_str);
                         sounds.extend(
                             audio
-                                .footstep(sc_world::material_audio::Footstep {
-                                    material,
-                                    custom,
-                                    wetness: None,
-                                    position: c.position,
-                                    loudness: 2.,
-                                    clock: c.time,
-                                })
+                                .footstep_with_extra(
+                                    sc_world::material_audio::Footstep {
+                                        material,
+                                        custom,
+                                        wetness: None,
+                                        position: c.position,
+                                        loudness: 2.,
+                                        clock: c.time,
+                                    },
+                                    &defs.quadruped_directories,
+                                )
                                 .1,
                         );
                     }
@@ -391,7 +395,7 @@ fn animal_eating_serializes_random_only_and_preserves_deferred_zero_count_semant
             all: &mut items,
             index: &index,
         },
-        &data().profiles["Cow_Brown"],
+        &sc_world::creatures::test_defs().unwrap().animal_food["Cow_Brown"],
         &Context {
             position: Vec3::new(0.5, 65., 0.5),
             eye: Vec3::new(0.5, 66.33, -0.085),

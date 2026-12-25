@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InHand {
@@ -45,39 +45,7 @@ pub struct Recipe {
 pub struct Catalog {
     pub blocks: HashMap<u16, Block>,
     pub recipes: Vec<Recipe>,
-    pub bodies: std::collections::BTreeMap<String, crate::body_profile::BodyProfile>,
-    pub database: Option<Arc<DatabaseProfiles>>,
-}
-
-pub struct DatabaseProfiles {
-    pub riding: crate::riding::Profiles,
-    pub health: crate::health::Profiles,
-    pub look_speed: crate::body_profile::PlayerLookSpeed,
-    pub ignition: crate::on_fire::Profiles,
-    pub models: crate::models::Profiles,
-}
-
-impl DatabaseProfiles {
-    fn load(xml: &str) -> Result<Self, String> {
-        let doc = roxmltree::Document::parse(xml)
-            .map_err(|error| format!("Invalid original entity database: {error}"))?;
-        Ok(Self {
-            riding: crate::riding::Profiles::from_database(&doc)?,
-            health: crate::health::Profiles::from_database(&doc)?,
-            look_speed: crate::body_profile::PlayerLookSpeed::from_database(&doc)?,
-            ignition: crate::on_fire::Profiles::from_database(&doc)?,
-            models: crate::models::Profiles::from_database(&doc)?,
-        })
-    }
-
-    fn reference() -> Result<&'static Self, String> {
-        static PROFILES: std::sync::OnceLock<Result<DatabaseProfiles, String>> =
-            std::sync::OnceLock::new();
-        PROFILES
-            .get_or_init(|| Self::load(crate::body_profile::reference_xml()?))
-            .as_ref()
-            .map_err(String::clone)
-    }
+    pub creatures: crate::creatures::CreatureDefs,
 }
 
 pub(crate) fn parse_vec3(value: &str, key: &str, class: &str) -> Result<[f32; 3], String> {
@@ -110,15 +78,6 @@ fn block_classes() -> Result<HashMap<&'static str, u16>, String> {
 }
 
 impl Catalog {
-    pub fn database_profiles(&self) -> Result<&DatabaseProfiles, String> {
-        if self.database.is_none() {
-            return DatabaseProfiles::reference();
-        }
-        self.database
-            .as_deref()
-            .ok_or_else(|| "Missing entity database profiles".into())
-    }
-
     pub fn icon_tint(&self, value: u32) -> Color {
         crate::creative::catalog()
             .entries
@@ -280,14 +239,11 @@ impl Catalog {
                 message: r.message,
             })
             .collect();
-        let bodies = crate::body_profile::load(database)?;
-        let database_profiles = DatabaseProfiles::load(database)?;
-        crate::body_profile::register_reference_xml(database);
+        let creatures = crate::creatures::CreatureDefs::load(database)?;
         Ok(Self {
             blocks,
             recipes,
-            bodies,
-            database: Some(Arc::new(database_profiles)),
+            creatures,
         })
     }
     pub fn name(&self, value: u32) -> &str {

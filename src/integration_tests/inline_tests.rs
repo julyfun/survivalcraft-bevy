@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(sc_world::food::properties(131).unwrap().nutrition, 0.15);
         for (name, expected) in sc_validation::body_parity::reference_profiles().unwrap() {
             assert_eq!(
-                &catalog.bodies[name], expected,
+                &catalog.creatures.bodies[name], expected,
                 "Original {name} physical profile inheritance"
             );
         }
@@ -1339,8 +1339,7 @@ fn ecs_authority_fault_stops_runtime_and_preserves_the_previous_save() {
     let catalog = sc_world::catalog::Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: sc_world::body_profile::reference_profiles().unwrap().clone(),
-        database: None,
+        creatures: sc_world::creatures::test_defs().unwrap().clone(),
     };
     let directory = tempfile::tempdir().unwrap();
     let mut core = sc_sim::authority::Core::open(

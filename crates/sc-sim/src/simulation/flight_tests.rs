@@ -358,8 +358,7 @@ fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_save_records()
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: sc_world::body_profile::reference_profiles().unwrap().clone(),
-        database: None,
+        creatures: sc_world::creatures::test_defs().unwrap().clone(),
     };
     let config = Config {
         natural_spawning: false,

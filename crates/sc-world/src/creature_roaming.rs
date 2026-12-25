@@ -1,5 +1,4 @@
 //! Original FlyAround and SwimAround. Pure environment queries and shared path commands.
-use sc_core::builtin::Json;
 use crate::{
     creature_path::DirectPath,
     navigation::{self, Pilot, Target},
@@ -7,8 +6,8 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub walk: bool,
     pub look: bool,
@@ -16,17 +15,6 @@ pub struct Profile {
     pub swim: bool,
     pub water_turn: f32,
     pub water_sway: f32,
-}
-static DATA: Json<BTreeMap<String, Profile>> =
-    Json::new("roaming metadata", include_bytes!("../../../data/roaming24.json"));
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static EMPTY: BTreeMap<String, Profile> = BTreeMap::new();
-    DATA.get().unwrap_or(&EMPTY)
 }
 pub trait World {
     fn height(&self, x: i32, z: i32) -> i32;

@@ -18,9 +18,10 @@ fn fixture() -> (App, crate::authority::Actor) {
     (app, actor)
 }
 fn creature(app: &mut App, id: u64, name: &str, position: Vec3) -> Entity {
-    let profile = app.world().resource::<Catalog>().bodies[name];
+    let defs = &app.world().resource::<Catalog>().creatures;
+    let profile = defs.bodies[name];
     let (mut c, _) = CreatureBundle::born(CreatureBirth {
-        models: app.world().resource(),
+        defs,
         id,
         template: name,
         position,
@@ -70,7 +71,7 @@ fn run(app: &mut App) {
 fn ecs_brains_keep_resident_entities_and_initialize_aliases_and_loaded_motion_only_once() {
     let (mut app, _) = fixture();
     let bird = creature(&mut app, 9, "Duck", Vec3::new(3.5, 65., 3.5));
-    let cow = creature(&mut app, 2, "Cow", Vec3::new(0.5, 65., 0.5));
+    let cow = creature(&mut app, 2, "Cow_Brown", Vec3::new(0.5, 65., 0.5));
     run(&mut app);
     assert_eq!(app.world().get::<Identity>(cow).unwrap().name, "Cow_Brown");
     assert_eq!(
@@ -81,7 +82,6 @@ fn ecs_brains_keep_resident_entities_and_initialize_aliases_and_loaded_motion_on
         creature_snapshot(app.world(), cow).unwrap().view.model,
         "Cow_Brown"
     );
-    assert!(app.world().resource::<Events>().save);
     assert_eq!(
         (
             app.world().get::<CreatureOrder>(cow).unwrap().0,
@@ -240,7 +240,7 @@ fn ecs_eating_updates_the_real_dropped_component_with_the_original_scalar_rng_se
             all: &mut all,
             index: &index,
         },
-        &animal_eating::data().profiles["Cow_Brown"],
+        &app.world().resource::<Catalog>().creatures.animal_food["Cow_Brown"],
         &animal_eating::Context {
             position: frame.position,
             eye: frame.eye,

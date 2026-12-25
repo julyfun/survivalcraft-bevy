@@ -38,9 +38,9 @@ fn populate(app: &mut App, actor: Actor) {
         (900, "Wolf_Gray", [0.5, 65., 1.5]),
         (20, "Duck", [4.5, 65., 4.5]),
     ] {
-        let profile = app.world().resource::<Catalog>().bodies[name];
+        let profile = app.world().resource::<Catalog>().creatures.bodies[name];
         let (mut creature, _) = CreatureBundle::born(CreatureBirth {
-            models: app.world().resource(),
+            defs: &app.world().resource::<Catalog>().creatures,
             id,
             template: name,
             position: Vec3::from_array(at),

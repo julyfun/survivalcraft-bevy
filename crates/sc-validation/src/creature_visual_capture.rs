@@ -84,6 +84,7 @@ type Roots<'w, 's> =
 #[allow(clippy::too_many_arguments)]
 pub fn observe(
     mut state: ResMut<Capture>,
+    catalog: Res<sc_world::catalog::Catalog>,
     time: Res<Time<Real>>,
     assets: Res<AssetServer>,
     images: Res<Assets<Image>>,
@@ -112,7 +113,7 @@ pub fn observe(
         let Some(expected) = sc_client::capture_output::require_option(
             &mut exit,
             format!("Missing creature visual texture for {name}"),
-            sc_render::creature_visual::texture(name.as_str()),
+            sc_render::creature_visual::texture(&catalog, name.as_str()),
         ) else {
             return;
         };
@@ -145,7 +146,7 @@ pub fn observe(
         }
         records.push(Species {
             template: name.as_str(),
-            model: sc_render::creature_visual::model(name.as_str()),
+            model: sc_render::creature_visual::model(&catalog, name.as_str()),
             texture: expected,
             meshes: count,
         });

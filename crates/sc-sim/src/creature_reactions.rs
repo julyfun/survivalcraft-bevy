@@ -3,7 +3,7 @@ use crate::simulation::reactions::Operation;
 use crate::authority::Core;
 use sc_world::{
     creature_behavior::Voice,
-    creature_fear,
+    creatures::CreatureDefs,
     locomotion::BodyId,
 };
 use bevy::math::Vec3;
@@ -15,29 +15,31 @@ pub enum VoiceCall {
     Attack,
 }
 pub fn select_voice(
+    defs: &CreatureDefs,
     voice: &mut Option<Voice>,
     seed: u32,
     template: &str,
     call: VoiceCall,
     time: f64,
-) -> Option<(&'static str, f32, f32)> {
+) -> Option<(String, f32, f32)> {
     let voice = voice.get_or_insert_with(|| Voice::new(seed));
-    match call {
+    let (directory, pitch, minimum) = match call {
         VoiceCall::Idle | VoiceCall::IdleRecent => voice.idle(
-            sc_world::creature_behavior::data().profiles.get(template)?,
+            defs.behavior.get(template)?,
             matches!(call, VoiceCall::IdleRecent),
             time,
-        ),
+        )?,
         VoiceCall::Pain | VoiceCall::Attack => {
-            let p = creature_fear::data().profiles.get(template)?;
+            let p = defs.fear.get(template)?;
             let (directory, minimum) = if matches!(call, VoiceCall::Pain) {
                 (p.pain.as_str(), p.pain_minimum)
             } else {
                 (p.attack.as_str(), p.attack_minimum)
             };
-            voice.call(directory, minimum, time)
+            voice.call(directory, minimum, time)?
         }
-    }
+    };
+    Some((directory.to_owned(), pitch, minimum))
 }
 impl Core {
     fn reaction_request(&mut self, operation: Operation) {

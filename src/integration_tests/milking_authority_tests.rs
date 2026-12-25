@@ -95,7 +95,10 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             if row["context"] == "dead" { 0. } else { 1. },
         );
         if row["context"] == "dry"
-            && sc_world::milking::profile(&cow.view.model)
+            && sc_world::creatures::test_defs()
+                .unwrap()
+                .milking
+                .get(&cow.view.model)
                 .unwrap()
                 .udder
                 .is_some()

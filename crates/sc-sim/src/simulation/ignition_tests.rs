@@ -349,30 +349,14 @@ fn ecs_ignition_simulation_acceleration_does_not_accelerate_audio_cadence() {
 }
 
 #[test]
-fn ecs_ignition_capabilities_are_validated_injectable_and_stale_targets_do_not_consume_rng() {
-    assert!(Profiles::from_xml("<broken").is_err());
-    assert!(Profiles::from_xml("<Database/>").is_err());
-    let profiles = Profiles::load().unwrap();
-    assert!(profiles.supports("Player"));
-    assert!(profiles.supports("Cow"));
-    assert!(profiles.supports("Boat"));
-    assert!(profiles.supports("unknown-template"));
+fn ecs_ignition_capabilities_are_validated_and_stale_targets_do_not_consume_rng() {
     let (mut app, entity) = fixture();
-    let xml = sc_world::body_profile::reference_xml()
-        .unwrap()
-        .replace("Game.ComponentOnFire", "Disabled.OnFire");
-    app.world_mut()
-        .insert_resource(Profiles::from_xml(&xml).unwrap());
+    let defs = &app.world().resource::<Catalog>().creatures;
+    assert!(defs.supports_ignition("Player"));
+    assert!(defs.supports_ignition("Cow"));
+    assert!(defs.supports_ignition("Boat"));
+    assert!(defs.supports_ignition("unknown-template"));
     let rng = app.world().resource::<Saved>().matches.state();
-    run(
-        &mut app,
-        Operation::Match {
-            target: BodyId::Player(1),
-            attacker: 3,
-        },
-    );
-    assert!(app.world().get::<BodyFire>(entity).is_none());
-    assert_eq!(app.world().resource::<Events>().pitch, None);
     run(
         &mut app,
         Operation::Match {
@@ -380,6 +364,8 @@ fn ecs_ignition_capabilities_are_validated_injectable_and_stale_targets_do_not_c
             attacker: 3,
         },
     );
+    assert!(app.world().get::<BodyFire>(entity).is_none());
+    assert_eq!(app.world().resource::<Events>().pitch, None);
     assert_eq!(app.world().resource::<Saved>().matches.state(), rng);
 }
 

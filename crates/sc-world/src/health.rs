@@ -1,12 +1,13 @@
 //! Health update ordering and scalar arithmetic.
 //! Inputs describe the previous Body frame; transport and presentation live elsewhere.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
+use std::collections::BTreeMap;
 
 const AIR_LIMIT: f32 = sc_core::WORLD_HEIGHT as f32 + 3.;
 const WORLD_LIMIT: f32 = sc_core::WORLD_HEIGHT as f32 + 40.;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub breathing: String,
     pub air_capacity: f32,
@@ -26,9 +27,8 @@ pub enum Category {
     #[default]
     Air,
 }
-#[derive(bevy::prelude::Resource, Clone)]
-pub struct Profiles(Arc<ProfileData>);
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Damage {
     pub attack: f32,
     pub fall: f32,
@@ -36,140 +36,99 @@ pub struct Damage {
     pub destruction_sound: String,
 }
 
-#[derive(Clone)]
-struct ProfileData {
-    damage: HashMap<String, Damage>,
-    entries: HashMap<String, Profile>,
-    fallback: Profile,
-}
-impl Profiles {
-    pub fn load() -> Result<Self, String> {
-        static DATA: std::sync::OnceLock<Result<Profiles, String>> = std::sync::OnceLock::new();
-        DATA.get_or_init(|| Self::from_xml(crate::body_profile::reference_xml()?))
-            .clone()
-    }
-    pub fn from_xml(xml: &str) -> Result<Self, String> {
-        let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Health database: {e}"))?;
-        Self::from_database(&doc)
-    }
+pub(crate) type ParsedHealth = (BTreeMap<String, Profile>, BTreeMap<String, Damage>, Profile);
 
-    pub fn from_database(doc: &roxmltree::Document<'_>) -> Result<Self, String> {
-        let by = crate::body_profile::guid_index(doc);
-        let mut damage = HashMap::new();
-        let mut entries = HashMap::new();
-        for node in doc
-            .descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-        {
-            let mut values = crate::body_profile::component(node, "Damage", &by, 0)?;
-            let destructible = !values.is_empty();
-            if !destructible {
-                values = crate::body_profile::component(node, "Health", &by, 0)?;
+pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<ParsedHealth, String> {
+    let by = crate::body_profile::guid_index(doc);
+    let mut damage = BTreeMap::new();
+    let mut entries = BTreeMap::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("EntityTemplate"))
+    {
+        let mut values = crate::body_profile::component(node, "Damage", &by, 0)?;
+        let destructible = !values.is_empty();
+        if !destructible {
+            values = crate::body_profile::component(node, "Health", &by, 0)?;
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let name = node
+            .attribute("Name")
+            .ok_or("Health template name is missing")?;
+        let number = |key: &str| -> Result<f32, String> {
+            values
+                .get(key)
+                .ok_or_else(|| format!("Health {name}: missing {key}"))?
+                .parse()
+                .map_err(|e| format!("Health {name}/{key}: {e}"))
+        };
+        let attack = number("AttackResilience")?;
+        let fall = number("FallResilience")?;
+        let fire = number("FireResilience")?;
+        if !attack.is_finite() || attack <= 0. {
+            return Err(format!("Invalid body attack resilience for {name}"));
+        }
+        if destructible {
+            if !fire.is_finite() || fire <= 0. || !fall.is_finite() || fall < 0. {
+                return Err(format!("Invalid damage resilience for {name}"));
             }
-            if values.is_empty() {
-                continue;
-            }
-            let name = node
-                .attribute("Name")
-                .ok_or("Health template name is missing")?;
-            let number = |key: &str| -> Result<f32, String> {
-                values
-                    .get(key)
-                    .ok_or_else(|| format!("Health {name}: missing {key}"))?
-                    .parse()
-                    .map_err(|e| format!("Health {name}/{key}: {e}"))
-            };
-            let attack = number("AttackResilience")?;
-            let fall = number("FallResilience")?;
-            let fire = number("FireResilience")?;
-            if !attack.is_finite() || attack <= 0. {
-                return Err(format!("Invalid body attack resilience for {name}"));
-            }
-            if destructible {
-                if !fire.is_finite() || fire <= 0. || !fall.is_finite() || fall < 0. {
-                    return Err(format!("Invalid damage resilience for {name}"));
-                }
-                damage.insert(
-                    name.to_owned(),
-                    Damage {
-                        attack,
-                        fall,
-                        fire,
-                        destruction_sound: values.remove("DestructionSoundName").ok_or_else(
-                            || format!("Damage {name}: missing DestructionSoundName"),
-                        )?,
-                    },
-                );
-                continue;
-            }
-            let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
-            let category = match creature.get("Category").map(String::as_str) {
-                Some("LandPredator" | "LandOther") => Category::Land,
-                Some("WaterPredator" | "WaterOther") => Category::Water,
-                _ => Category::Air,
-            };
-            entries.insert(
+            damage.insert(
                 name.to_owned(),
-                Profile {
-                    breathing: values
-                        .get("BreathingMode")
-                        .cloned()
-                        .ok_or_else(|| format!("Health {name}: missing BreathingMode"))?,
-                    air_capacity: number("AirCapacity")?,
-                    can_strand: values
-                        .get("CanStrand")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                Damage {
                     attack,
                     fall,
                     fire,
-                    corpse: number("CorpseDuration")?,
-                    category,
+                    destruction_sound: values.remove("DestructionSoundName").ok_or_else(|| {
+                        format!("Damage {name}: missing DestructionSoundName")
+                    })?,
                 },
             );
+            continue;
         }
-        let fallback = entries
-            .get("Player")
-            .cloned()
-            .ok_or("Health database has no Player profile")?;
-        Ok(Self(Arc::new(ProfileData {
-            entries,
-            fallback,
-            damage,
-        })))
+        let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
+        let category = match creature.get("Category").map(String::as_str) {
+            Some("LandPredator" | "LandOther") => Category::Land,
+            Some("WaterPredator" | "WaterOther") => Category::Water,
+            _ => Category::Air,
+        };
+        entries.insert(
+            name.to_owned(),
+            Profile {
+                breathing: values
+                    .get("BreathingMode")
+                    .cloned()
+                    .ok_or_else(|| format!("Health {name}: missing BreathingMode"))?,
+                air_capacity: number("AirCapacity")?,
+                can_strand: values
+                    .get("CanStrand")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                attack,
+                fall,
+                fire,
+                corpse: number("CorpseDuration")?,
+                category,
+            },
+        );
     }
-    pub fn damage(&self, name: &str) -> Option<&Damage> {
-        self.0.damage.get(name)
-    }
-    pub fn attack(&self, name: &str) -> f32 {
-        self.damage(name)
-            .map_or_else(|| self.get(name).attack, |p| p.attack)
-    }
-    pub fn get(&self, name: &str) -> &Profile {
-        self.0.entries.get(name).unwrap_or(&self.0.fallback)
-    }
-
-    pub fn set_attack(&mut self, name: &str, value: f32) {
-        let data = Arc::make_mut(&mut self.0);
-        if let Some(d) = data.damage.get_mut(name) {
-            d.attack = value;
-        }
-        if let Some(e) = data.entries.get_mut(name) {
-            e.attack = value;
-        }
-    }
+    let fallback = entries
+        .get("Player")
+        .cloned()
+        .ok_or("Health database has no Player profile")?;
+    Ok((entries, damage, fallback))
 }
 
 #[cfg(test)]
 mod profile_tests {
-    use super::*;
     #[test]
     fn health_profiles_report_invalid_databases_and_preserve_unknown_template_fallback() {
-        assert!(Profiles::from_xml("<broken").is_err());
-        assert!(Profiles::from_xml("<Database/>").is_err());
-        let profiles = Profiles::load().unwrap();
-        assert!(profiles.get("Player").attack > 0.);
-        assert_eq!(profiles.get("unknown-template"), profiles.get("Player"));
-        let xml = crate::body_profile::reference_xml().unwrap();
+        assert!(crate::creatures::CreatureDefs::load("<broken").is_err());
+        assert!(crate::creatures::CreatureDefs::load("<Database/>").is_err());
+        let defs = crate::creatures::test_defs().unwrap();
+        assert!(defs.health_of("Player").attack > 0.);
+        assert_eq!(defs.health_of("unknown-template"), defs.health_of("Player"));
+        let xml = crate::creatures::test_xml().unwrap();
         let doc = roxmltree::Document::parse(xml).unwrap();
         let parameter = doc
             .descendants()
@@ -179,7 +138,7 @@ mod profile_tests {
         let range = parameter.range();
         let tag = xml[range.clone()].replace(&format!("Value=\"{value}\""), "Value=\"invalid\"");
         let invalid = format!("{}{}{}", &xml[..range.start], tag, &xml[range.end..]);
-        let Err(error) = Profiles::from_xml(&invalid) else {
+        let Err(error) = crate::creatures::CreatureDefs::load(&invalid) else {
             panic!("Invalid health parameter was accepted");
         };
         assert!(error.contains("AirCapacity"));

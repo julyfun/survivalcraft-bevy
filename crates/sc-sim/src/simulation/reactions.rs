@@ -2,8 +2,8 @@
 use super::{entities::*, *};
 use sc_world::{
     creature_chase,
-    creature_fear,
     creature_navigation,
+    creatures::CreatureDefs,
     material_audio,
     pickables,
 };
@@ -38,7 +38,7 @@ pub enum Operation {
         call: VoiceCall,
     },
     Tone {
-        tone: Option<(&'static str, f32, f32)>,
+        tone: Option<(String, f32, f32)>,
         position: Vec3,
     },
     Wings {
@@ -139,6 +139,7 @@ fn navigation(
 }
 struct Context<'a> {
     rules: &'a Rules,
+    defs: &'a CreatureDefs,
     identities: &'a Identities,
     spatial: &'a sc_world::body_space::BodySpace,
 }
@@ -153,7 +154,7 @@ fn herd_help(
     let group = creatures
         .iter()
         .find(|(identity, ..)| identity.id == BodyId::Creature(caller))
-        .and_then(|(_, kind, ..)| sc_world::milking::profile(&kind.model))
+        .and_then(|(_, kind, ..)| context.defs.milking.get(&kind.model))
         .and_then(|p| p.herd.as_ref());
     let Some(group) = group else {
         return false;
@@ -161,7 +162,12 @@ fn herd_help(
     let mut save = false;
     // Recruitment has no RNG and includes dead/cold bodies, as in the source.
     for (identity, kind, body, _, facing, mut behavior, _, _) in creatures.iter_mut() {
-        let Some(herd) = sc_world::milking::profile(&kind.model).and_then(|p| p.herd.as_ref()) else {
+        let Some(herd) = context
+            .defs
+            .milking
+            .get(&kind.model)
+            .and_then(|p| p.herd.as_ref())
+        else {
             continue;
         };
         let busy = behavior
@@ -172,7 +178,7 @@ fn herd_help(
         if !sc_world::milking::recruit(
             &group.name,
             herd,
-            sc_world::chase_server::chase_profile(&kind.model).is_some(),
+            context.defs.chase_profile(&kind.model).is_some(),
             busy,
             (Vec3::from_array(body.body.position) - target.position).to_array(),
         ) {
@@ -205,13 +211,15 @@ fn attacked(
     let Ok((_, kind, _, _, facing, mut behavior, _, _)) = creatures.get_mut(entity) else {
         return save;
     };
-    let run = creature_fear::data()
-        .profiles
+    let run = context
+        .defs
+        .fear
         .get(&kind.model)
         .is_some_and(|p| p.run);
-    let chase = sc_world::chase_server::chase_profile(&kind.model);
-    let swim = sc_world::creature_escape::data()
-        .profiles
+    let chase = context.defs.chase_profile(&kind.model);
+    let swim = context
+        .defs
+        .escape
         .get(&kind.model)
         .is_some_and(|p| p.swim);
     if !run && chase.is_none() && !swim {
@@ -221,7 +229,7 @@ fn attacked(
     let n = navigation(&mut behavior, seed, facing.0);
     if run {
         n.fear
-            .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+            .get_or_insert_with(|| sc_world::creature_fear::State::new(seed ^ 0x46454152))
             .attacked(attacker, position);
     }
     if swim {
@@ -265,12 +273,14 @@ fn noise(
         if pending.is_some() || sc_world::navigation::dot(delta, delta) >= range * range {
             continue;
         }
-        let run = creature_fear::data()
-            .profiles
+        let run = context
+            .defs
+            .fear
             .get(&kind.model)
             .is_some_and(|p| p.run);
-        let fly = sc_world::creature_escape::data()
-            .profiles
+        let fly = context
+            .defs
+            .escape
             .get(&kind.model)
             .is_some_and(|p| p.fly);
         if !run && !fly {
@@ -280,7 +290,7 @@ fn noise(
         let n = navigation(&mut behavior, seed, facing.0);
         if run {
             n.fear
-                .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+                .get_or_insert_with(|| sc_world::creature_fear::State::new(seed ^ 0x46454152))
                 .hear(position, loudness);
         }
         if fly {
@@ -305,12 +315,13 @@ fn removed(creatures: &mut Creatures, id: BodyId, last: Option<&creature_chase::
 fn food(creatures: &mut Creatures, context: &Context, events: Vec<pickables::Event>) {
     for event in events {
         for (identity, kind, body, _, facing, mut behavior, _, _) in creatures.iter_mut() {
-            let name = sc_world::chase_server::template(&kind.model);
-            let Some(profile) = sc_world::animal_eating::data().profiles.get(name) else {
+            let name = kind.model.as_str();
+            let Some(profile) = context.defs.animal_food.get(name) else {
                 continue;
             };
-            if !sc_world::creature_behavior::data()
-                .profiles
+            if !context
+                .defs
+                .behavior
                 .get(name)
                 .is_some_and(|p| p.walk && p.look)
             {
@@ -341,17 +352,18 @@ fn food(creatures: &mut Creatures, context: &Context, events: Vec<pickables::Eve
         }
     }
 }
-fn tone_paths(tone: (&str, f32, f32)) -> Option<(&'static [String], f32, f32)> {
+fn tone_paths(defs: &CreatureDefs, tone: (String, f32, f32)) -> Option<(&[String], f32, f32)> {
     let (directory, pitch, minimum) = tone;
-    let paths = creature_fear::data()
-        .directories
-        .get(directory)
-        .or_else(|| sc_world::creature_behavior::data().directories.get(directory))?;
+    let paths = defs
+        .fear_directories
+        .get(&directory)
+        .or_else(|| defs.behavior_directories.get(&directory))?;
     Some((paths, pitch, minimum))
 }
 struct SoundContext<'a> {
     frame: &'a Frame,
     rules: &'a Rules,
+    defs: &'a CreatureDefs,
     audience: &'a BTreeMap<PlayerId, Vec3>,
     audio: &'a mut Audio,
     events: &'a mut Events,
@@ -393,8 +405,8 @@ impl SoundContext<'_> {
             }
         }
     }
-    fn tone(&mut self, tone: Option<(&str, f32, f32)>, position: Vec3) {
-        if let Some((paths, pitch, minimum)) = tone.and_then(tone_paths) {
+    fn tone(&mut self, tone: Option<(String, f32, f32)>, position: Vec3) {
+        if let Some((paths, pitch, minimum)) = tone.and_then(|tone| tone_paths(self.defs, tone)) {
             self.play(Clip {
                 paths,
                 volume: 1.,
@@ -410,6 +422,7 @@ impl SoundContext<'_> {
 struct Resources<'w> {
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
+    catalog: Res<'w, Catalog>,
     identities: Res<'w, Identities>,
     spatial: Res<'w, SpatialIndex>,
     audio: ResMut<'w, Audio>,
@@ -425,6 +438,7 @@ fn process(
     let Resources {
         frame,
         rules,
+        catalog,
         identities,
         spatial,
         mut audio,
@@ -459,6 +473,7 @@ fn process(
     let audience = fixture_audience.0.as_ref().unwrap_or(&listeners);
     let context = Context {
         rules: &rules,
+        defs: &catalog.creatures,
         identities: &identities,
         spatial: &spatial.0,
     };
@@ -519,6 +534,7 @@ fn process(
                 let seed = rules.seed ^ creature as u32;
                 let n = navigation(&mut behavior, seed, facing.0);
                 let tone = select_voice(
+                    &catalog.creatures,
                     &mut n.voice,
                     seed ^ 0x564f4943,
                     &kind.model,
@@ -528,6 +544,7 @@ fn process(
                 SoundContext {
                     frame: &frame,
                     rules: &rules,
+                    defs: &catalog.creatures,
                     audience,
                     audio: &mut audio,
                     events: &mut events,
@@ -537,6 +554,7 @@ fn process(
             Operation::Tone { tone, position } => SoundContext {
                 frame: &frame,
                 rules: &rules,
+                defs: &catalog.creatures,
                 audience,
                 audio: &mut audio,
                 events: &mut events,
@@ -545,12 +563,13 @@ fn process(
             Operation::Wings { position, pitch } => SoundContext {
                 frame: &frame,
                 rules: &rules,
+                defs: &catalog.creatures,
                 audience,
                 audio: &mut audio,
                 events: &mut events,
             }
             .play(Clip {
-                paths: &sc_world::creature_escape::data().wings,
+                paths: &catalog.creatures.escape_wings,
                 volume: 0.8,
                 pitch,
                 position,

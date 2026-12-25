@@ -112,18 +112,9 @@ fn catalog() -> Catalog {
             },
         );
     }
-    let mut bodies = sc_validation::body_parity::reference_profiles().unwrap().clone();
-    // This small transport fixture includes the concrete default-skin aliases
-    // used by the legacy resident migration. Their inherited Body is unchanged.
-    for (base, variant) in [("Cow", "Cow_Brown"), ("Horse", "Horse_Bay")] {
-        if let Some(p) = bodies.get(base).copied() {
-            bodies.insert(variant.into(), p);
-        }
-    }
     Catalog {
         blocks,
-        bodies,
-        database: None,
+        creatures: sc_world::creatures::test_defs().unwrap().clone(),
         recipes: vec![Recipe {
             identity: Some(0),
             pattern: vec![vec!["wood".into()]],
@@ -2091,7 +2082,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             pose: None,
             id: 700,
             health: 1.,
-            model: "Cow".into(),
+            model: "Cow_Brown".into(),
             position: [2.5, 65., 0.5],
             yaw: 0.,
             phase: 0.,
@@ -4343,7 +4334,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             view: CreatureView {
                 pose: None,
                 id: 900,
-                model: "Cow".into(),
+                model: "Cow_Brown".into(),
                 position: [0.5, 65., -5.5],
                 yaw: 0.,
                 phase: 0.,
@@ -4735,7 +4726,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             view: CreatureView {
                 pose: None,
                 id: 900,
-                model: "Cow".into(),
+                model: "Cow_Brown".into(),
                 position: [2.5, 65., -1.5],
                 yaw: 0.,
                 phase: 0.,
@@ -5644,7 +5635,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             .ok_or("No authoritative body")?;
         require(
             body.profile.density == worn.density
-                && body.profile.walk == h.runtime.core.simulation.catalog().bodies["Player"].walk
+                && body.profile.walk == h.runtime.core.simulation.catalog().creatures.bodies["Player"].walk
                 && h.runtime.core.player(id).unwrap().level_factors(2).speed == worn.movement,
             "Clothing density / separate authoritative speed factor diverged",
         )?;

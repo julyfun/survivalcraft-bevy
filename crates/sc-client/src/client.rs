@@ -129,6 +129,7 @@ pub struct Client {
 }
 pub struct Welcome {
     pub world_id: [u8; 16],
+    pub creatures: Vec<sc_world::creatures::CreatureDef>,
     pub stats: Option<sc_world::vital_stats::View>,
     pub rules: sc_world::world_rules::Rules,
     pub lightning: Option<sc_world::lightning::View>,
@@ -147,6 +148,7 @@ impl Welcome {
     pub fn menu() -> Self {
         Self {
             world_id: [0; 16],
+            creatures: Vec::new(),
             stats: None,
             rules: Default::default(),
             lightning: None,
@@ -682,6 +684,7 @@ impl Client {
     ) -> Result<(Self, Welcome, String), String> {
         let ServerMessage::Welcome {
             world_id,
+            creatures,
             view_radius_limit,
             view_directed_flight,
             seed_terrain_available,
@@ -755,6 +758,7 @@ impl Client {
             client,
             Welcome {
                 world_id,
+                creatures,
                 stats,
                 rules,
                 lightning,

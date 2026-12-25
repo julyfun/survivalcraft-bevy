@@ -22,16 +22,17 @@ fn bits(v: Vec3) -> [u32; 3] {
 }
 #[test]
 fn original_herding_metadata_centers_strict_sphere_alive_names_and_ordered_float_sum() {
+    let defs = sc_world::creatures::test_defs().unwrap();
     let r = reference();
     for (name, p) in r["profiles"].as_object().unwrap() {
-        let original = &sc_world::creature_fear::data().profiles[name];
+        let original = &defs.fear[name];
         assert_eq!(original.herd, p["name"].as_str().unwrap());
         assert_eq!(original.herd_range, f(&p["range"]));
         assert_eq!(
-            sc_world::milking::profiles()[name].herd.as_ref().unwrap().name,
+            defs.milking[name].herd.as_ref().unwrap().name,
             original.herd
         );
-        assert!(sc_world::navigation::data().profiles.contains_key(name));
+        assert!(defs.navigation.contains_key(name));
     }
     for row in r["centers"].as_array().unwrap() {
         let result = center(
@@ -92,6 +93,7 @@ fn original_herding_periodic_phases_and_all_five_way_selector_weights() {
 }
 #[test]
 fn original_herding_state_path_look_idle_voice_rng_and_stuck_reentry_all_frames() {
+    let defs = sc_world::creatures::test_defs().unwrap();
     let r = reference();
     let mut count = 0;
     let mut sounds_count = 0;
@@ -128,13 +130,14 @@ fn original_herding_state_path_look_idle_voice_rng_and_stuck_reentry_all_frames(
             let mut sounds = Vec::new();
             for _ in 0..calls {
                 if let Some((dir, pitch, minimum)) = sc_sim::creature_reactions::select_voice(
+                    defs,
                     &mut voice,
                     seed + 4,
                     "Cow_Brown",
                     sc_sim::creature_reactions::VoiceCall::Idle,
                     time,
                 ) {
-                    let paths = &sc_world::creature_behavior::data().directories[dir];
+                    let paths = &defs.behavior_directories[&dir];
                     let sound = audio
                         .select_paths(paths, 1., pitch, v3(&trace["position"]), minimum, time)
                         .unwrap()

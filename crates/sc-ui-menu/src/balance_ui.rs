@@ -97,10 +97,14 @@ fn item_label(id: u16, locale: &I18n) -> String {
     locale.item_name(value, name)
 }
 
-pub(super) fn apply_edit(balance: &mut Balance, draft: &BalanceWeaponDraft) -> Result<(), String> {
+pub(super) fn apply_edit(
+    balance: &mut Balance,
+    draft: &BalanceWeaponDraft,
+    creatures: &sc_world::creatures::CreatureDefs,
+) -> Result<(), String> {
     let parsed = draft.parse()?;
     let base = balance.preset();
-    let resolved = Balance::Preset(base).resolve(None)?;
+    let resolved = Balance::Preset(base).resolve(creatures)?;
     let mut overrides = match balance {
         Balance::Preset(_) => sc_world::balance::Overrides::default(),
         Balance::Custom { overrides, .. } => std::mem::take(overrides),
@@ -124,10 +128,11 @@ pub(super) fn draw(
     p: &mut ChildSpawnerCommands,
     browser: &Browser,
     locale: &I18n,
+    creatures: &sc_world::creatures::CreatureDefs,
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let balance = &browser.form.balance;
-    let Ok(resolved) = balance.resolve(None) else {
+    let Ok(resolved) = balance.resolve(creatures) else {
         list_hint(p, "ui-operation-failed");
         return;
     };

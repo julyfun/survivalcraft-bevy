@@ -15,6 +15,7 @@ fn original_6000_projectile_egg_collisions_all_50_types_modes_flags_population_a
     let r = reference();
     let mut spawned = 0;
     let mut laid = 0;
+    let defs = crate::creatures::test_defs().unwrap();
     for row in r["hits"].as_array().unwrap() {
         let value = row["value"].as_u64().unwrap() as u32;
         let mut random = Random::new(row["seed"].as_u64().unwrap() as u32);
@@ -24,6 +25,7 @@ fn original_6000_projectile_egg_collisions_all_50_types_modes_flags_population_a
             value,
             row["mode"] == 0,
             row["count"].as_u64().unwrap() as usize,
+            defs.egg_types.len(),
         )
         .unwrap();
         assert_eq!(random.state(), row["after"].as_u64().unwrap(), "{row}");
@@ -33,7 +35,7 @@ fn original_6000_projectile_egg_collisions_all_50_types_modes_flags_population_a
             Impact::Spawn { index, yaw } => {
                 assert_eq!(added.len(), 1);
                 assert_eq!(
-                    data().types[index as usize].template,
+                    defs.egg_types[index as usize].template,
                     added[0]["template"].as_str().unwrap()
                 );
                 assert_eq!(added[0]["position"], row["position"]);
@@ -60,27 +62,27 @@ fn original_6000_projectile_egg_collisions_all_50_types_modes_flags_population_a
 }
 #[test]
 fn egg_packing_and_invalid_type_access_follow_original_short_circuits() {
-    assert_eq!(data().types.len(), 50);
-    assert_eq!(data().profiles.len(), 9);
-    let catalog = crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
-    for t in &data().types {
+    let defs = crate::creatures::test_defs().unwrap();
+    assert_eq!(defs.egg_types.len(), 50);
+    assert_eq!(defs.eggs.len(), 9);
+    for t in &defs.egg_types {
         let value = laid_value(t.index);
         assert_eq!(value & 1023, 118);
         assert_eq!((value >> 14) & 0xfff0, t.index << 4);
         assert_eq!((value >> 14) & 15, 2);
-        assert!(catalog.bodies.contains_key(&t.template));
+        assert!(defs.bodies.contains_key(&t.template));
     }
     let invalid = 118 | (4095 << 18);
     let mut r = Random::new(42);
     let before = r.state();
     assert_eq!(
-        impact(&mut r, invalid | (1 << 14), false, 0),
+        impact(&mut r, invalid | (1 << 14), false, 0, defs.egg_types.len()),
         Ok(Impact::None)
     );
     assert_eq!(r.state(), before);
-    assert_eq!(impact(&mut r, invalid, true, 45), Ok(Impact::TooMany));
+    assert_eq!(impact(&mut r, invalid, true, 45, defs.egg_types.len()), Ok(Impact::TooMany));
     assert_eq!(r.state(), before);
-    assert!(impact(&mut r, invalid, true, 0).is_err());
+    assert!(impact(&mut r, invalid, true, 0, defs.egg_types.len()).is_err());
     assert_eq!(r.state(), before);
 }
 

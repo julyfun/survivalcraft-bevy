@@ -57,11 +57,12 @@ fn check(a: &Value, b: &Value, label: &str) {
 #[test]
 fn random_feed_original_profiles_and_all_seven_way_selector_pairs() {
     let r = reference();
-    assert_eq!(serde_json::to_value(profiles()).unwrap(), r["profiles"]);
-    assert_eq!(profiles().len(), 3);
-    assert!(profiles().values().all(|&v| v));
-    assert!(!profiles().contains_key("Cow_Brown"));
-    assert!(!profiles().contains_key("Wolf_Gray"));
+    let defs = sc_world::creatures::test_defs().unwrap();
+    assert_eq!(serde_json::to_value(&defs.random_feed).unwrap(), r["profiles"]);
+    assert_eq!(defs.random_feed.len(), 3);
+    assert!(defs.random_feed.values().all(|&v| v));
+    assert!(!defs.random_feed.contains_key("Cow_Brown"));
+    assert!(!defs.random_feed.contains_key("Wolf_Gray"));
     for row in r["selector"].as_array().unwrap() {
         assert_eq!(
             sc_world::herding::selected::<7>(
@@ -132,6 +133,7 @@ fn random_feed_original_all_state_path_pose_audio_and_float_random_frames() {
                 match call {
                     Sound::Idle => {
                         if let Some((dir, pitch, minimum)) = sc_sim::creature_reactions::select_voice(
+                            sc_world::creatures::test_defs().unwrap(),
                             &mut voice,
                             seed + 4,
                             template,
@@ -141,7 +143,7 @@ fn random_feed_original_all_state_path_pose_audio_and_float_random_frames() {
                             sounds.push(
                                 audio
                                     .select_paths(
-                                        &sc_world::creature_behavior::data().directories[dir],
+                                        &sc_world::creatures::test_defs().unwrap().behavior_directories[&dir],
                                         1.,
                                         pitch,
                                         c.position,
@@ -154,21 +156,25 @@ fn random_feed_original_all_state_path_pose_audio_and_float_random_frames() {
                     }
                     Sound::Footstep => {
                         let material = sc_world::footsteps::material(0, Some(3), 0., false, None);
-                        let custom = sc_world::quadruped::data()
-                            .profiles
+                        let defs = sc_world::creatures::test_defs().unwrap();
+                        let custom = defs
+                            .quadrupeds
                             .get(template)
                             .and_then(|p| p.custom.get(material))
                             .map(String::as_str);
                         sounds.extend(
                             audio
-                                .footstep(sc_world::material_audio::Footstep {
-                                    material,
-                                    custom,
-                                    wetness: None,
-                                    position: c.position,
-                                    loudness: 2.,
-                                    clock: time,
-                                })
+                                .footstep_with_extra(
+                                    sc_world::material_audio::Footstep {
+                                        material,
+                                        custom,
+                                        wetness: None,
+                                        position: c.position,
+                                        loudness: 2.,
+                                        clock: time,
+                                    },
+                                    &defs.quadruped_directories,
+                                )
                                 .1,
                         );
                     }
@@ -289,7 +295,7 @@ fn random_feed_original_chase_registration_and_subsystem_time_current_target_cal
                 reach: 5.,
             };
             let a = c.update(
-                &chase::profiles()["Cassowary"],
+                &sc_world::creatures::test_defs().unwrap().chase["Cassowary"],
                 &ctx,
                 &mut path,
                 &mut pilot,

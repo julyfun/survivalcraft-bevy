@@ -1,49 +1,10 @@
 //! Original egg metadata, packing and projectile-impact hatch decision.
-use sc_core::builtin::Json;
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Type {
     pub index: u32,
     pub template: String,
-}
-#[derive(Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, f32>,
-    pub types: Vec<Type>,
-}
-static DATA: Json<Data> =
-    Json::new("egg metadata", include_bytes!("../../../data/eggs24.json")).checked(|data: &Data| {
-        if data.types.len() > 4096
-            || data
-                .types
-                .iter()
-                .enumerate()
-                .any(|(i, egg)| egg.index as usize != i || egg.template.is_empty())
-            || data
-                .profiles
-                .values()
-                .any(|interval| !interval.is_finite() || *interval < 0.)
-        {
-            return Err("Invalid egg types or laying intervals");
-        }
-        Ok(())
-    });
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        types: Vec::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
-}
-pub fn egg_type(template: &str) -> Option<&'static Type> {
-    data().types.iter().find(|t| t.template == template)
 }
 pub fn laid_value(index: u32) -> u32 {
     118 | ((((index & 4095) << 4) | 2) << 14)
@@ -63,6 +24,7 @@ pub fn impact(
     value: u32,
     creative: bool,
     population: usize,
+    egg_count: usize,
 ) -> Result<Impact, &'static str> {
     let data = value >> 14;
     if data & 1 != 0 {
@@ -75,7 +37,7 @@ pub fn impact(
         return Ok(Impact::TooMany);
     }
     let index = (data >> 4) & 4095;
-    if index as usize >= self::data().types.len() {
+    if index as usize >= egg_count {
         return Err("Invalid egg type");
     }
     Ok(Impact::Spawn {

@@ -1,4 +1,5 @@
 use super::*;
+use sc_world::on_fire;
 const TARGET: IVec3 = IVec3::new(4, 65, 4);
 fn seed(terrain: &Terrain) -> u32 {
     let mut chunks: Vec<_> = terrain

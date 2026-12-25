@@ -967,7 +967,13 @@ fn milk(world: &mut World, player: PlayerId, target: BodyId, item: u32) -> Resul
         .creatures
         .get(&creature)
         .and_then(|&entity| world.get::<CreatureIdentity>(entity))
-        .and_then(|body| sc_world::milking::profile(&body.model))
+        .and_then(|body| {
+            world
+                .resource::<Catalog>()
+                .creatures
+                .milking
+                .get(&body.model)
+        })
         .is_some_and(|profile| profile.udder.is_some());
     if !eligible {
         return Ok(());

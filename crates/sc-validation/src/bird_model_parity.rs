@@ -46,7 +46,7 @@ struct Expected {
 fn original_bird_bones_fold_dive_walk_stop_feed_death_and_rotation_checkpoints() {
     let report = verify_bytes(
         sc_core::test_fixtures::include_json!("bird-model24/reference.json"),
-        sc_world::bird_profile::profiles().unwrap().as_ref(),
+        &sc_world::creatures::test_defs().unwrap().birds,
     )
     .unwrap();
     assert_eq!(report["frames"], 160);

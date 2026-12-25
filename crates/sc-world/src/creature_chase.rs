@@ -1,5 +1,4 @@
 //! Original Chase behavior, target scoring, attack geometry and callbacks.
-use sc_core::builtin::Json;
 use crate::{
     creature_motion::Rotation,
     creature_path::DirectPath,
@@ -10,7 +9,6 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 pub fn body_hash(id: BodyId) -> i32 {
     let encoded = match id {
         BodyId::Player(id) => id << 1,
@@ -18,7 +16,8 @@ pub fn body_hash(id: BodyId) -> i32 {
     };
     (sc_core::noise::hash(encoded as u32 ^ 0x48415348) & 0x7fff_ffff) as i32
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub chase: bool,
     pub day_range: f32,
@@ -33,16 +32,24 @@ pub struct Profile {
     pub auto_interact: f32,
     pub texture: String,
 }
-static DATA: Json<BTreeMap<String, Profile>> =
-    Json::new("chase metadata", include_bytes!("../../../data/chase24.json"));
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static EMPTY: BTreeMap<String, Profile> = BTreeMap::new();
-    DATA.get().unwrap_or(&EMPTY)
+impl Profile {
+    pub fn validate(&self, name: &str) -> Result<(), String> {
+        for (field, value) in [
+            ("day_range", self.day_range),
+            ("night_range", self.night_range),
+            ("day_time", self.day_time),
+            ("night_time", self.night_time),
+            ("non_player", self.non_player),
+            ("attacked", self.attacked),
+            ("touch", self.touch),
+            ("auto_interact", self.auto_interact),
+        ] {
+            if !value.is_finite() || value < 0. {
+                return Err(format!("Chase {name}.{field} must be finite and nonnegative"));
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Body {

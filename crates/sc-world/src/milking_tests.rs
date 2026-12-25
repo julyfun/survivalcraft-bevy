@@ -13,9 +13,10 @@ fn original_milk_clock_negative_zero_boundaries_and_serialized_reload() {
         serde_json::from_str::<Value>(include_str!("../../../data/milking24.json")).unwrap(),
         r["profiles"]
     );
+    let defs = crate::creatures::test_defs().unwrap();
     let mut frames = 0;
     for trace in r["traces"].as_array().unwrap() {
-        let udder = profiles()[trace["template"].as_str().unwrap()]
+        let udder = defs.milking[trace["template"].as_str().unwrap()]
             .udder
             .as_ref()
             .unwrap();

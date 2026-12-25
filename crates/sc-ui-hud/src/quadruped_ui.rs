@@ -18,7 +18,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         core.simulation
             .configure_creature(id, |animal| animal.view.position[1] = 101.)?;
     }
-    for (id, model, x) in [(904, "Cow", -5.5), (905, "Horse", 6.5)] {
+    for (id, model, x) in [(904, "Cow_Brown", -5.5), (905, "Horse_Bay", 6.5)] {
         core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
@@ -29,7 +29,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             // Declared momentum exercises real canter->trot->walk transitions;
             // the existing grazing controller and Body handle all deceleration.
             body: Some(sc_world::locomotion::Body {
-                profile: core.simulation.catalog().bodies[model],
+                profile: core.simulation.catalog().creatures.bodies[model],
                 position: [x, 71., 2.5],
                 velocity: [0., 0., -8.],
                 ..default()

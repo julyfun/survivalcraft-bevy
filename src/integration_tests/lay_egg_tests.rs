@@ -59,17 +59,18 @@ fn state(s: &State, p: &DirectPath) -> Value {
 }
 #[test]
 fn original_laying_all_loads_and_25920_state_path_pose_pickable_audio_frames() {
+    let defs = sc_world::creatures::test_defs().unwrap();
     let r = reference();
     let mut frames = 0;
     let mut laid = 0;
     for l in r["loads"].as_array().unwrap() {
         let name = l["template"].as_str().unwrap();
         assert_eq!(
-            sc_world::eggs::data().profiles[name].to_bits(),
+            defs.eggs[name].to_bits(),
             f(&l["frequency"]).to_bits()
         );
         assert_eq!(
-            sc_world::eggs::egg_type(name).map(|t| t.index),
+            defs.egg_type(name).map(|t| t.index),
             l["egg"].as_u64().map(|i| i as u32)
         );
         check(
@@ -115,8 +116,8 @@ fn original_laying_all_loads_and_25920_state_path_pose_pickable_audio_frames() {
             let a = s.update(
                 &mut p,
                 &c,
-                sc_world::eggs::data().profiles[name],
-                sc_world::eggs::egg_type(name).map(|t| t.index),
+                defs.eggs[name],
+                defs.egg_type(name).map(|t| t.index),
                 |x, z| {
                     64 + if t["name"] == "heights" {
                         (x.abs() * 3 + z.abs()) % 5

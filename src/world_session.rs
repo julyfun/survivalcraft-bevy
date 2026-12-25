@@ -118,13 +118,36 @@ pub fn clear(world: &mut World) {
     if let Some(mut lightning) = world.get_resource_mut::<sc_render::lightning_view::Presentation>() {
         lightning.reset();
     }
+    if let Some(mut catalog) = world.get_resource_mut::<sc_world::catalog::Catalog>()
+        && !catalog.creatures.extra().is_empty()
+    {
+        catalog.creatures = catalog.creatures.base().clone();
+    }
     let menu = Welcome::menu();
     let replica = menu.replica(world.resource::<sc_world::catalog::Catalog>());
     world.insert_resource(replica);
     let session = loading_session(world, &menu, false);
     world.insert_resource(session);
 }
-pub fn enter(world: &mut World, client: sc_client::client::Client, welcome: Welcome) {
+pub fn enter(
+    world: &mut World,
+    mut client: sc_client::client::Client,
+    welcome: Welcome,
+) -> Result<(), String> {
+    if let Some(catalog) = world.get_resource::<sc_world::catalog::Catalog>()
+        && (!welcome.creatures.is_empty() || !catalog.creatures.extra().is_empty())
+    {
+        let extended = match catalog.creatures.base().extend(&welcome.creatures) {
+            Ok(creatures) => creatures,
+            Err(error) => {
+                let _ = client.shutdown();
+                return Err(error);
+            }
+        };
+        world
+            .resource_mut::<sc_world::catalog::Catalog>()
+            .creatures = extended;
+    }
     if let Some(mut ready) = world.get_resource_mut::<sc_render::world_ready::Bridge>() {
         ready.invalidate();
     }
@@ -167,11 +190,19 @@ pub fn enter(world: &mut World, client: sc_client::client::Client, welcome: Welc
         chat_log.bind(client.world_id, &client.chat_token);
     }
     world.insert_resource(client);
+    Ok(())
 }
 
 pub fn reenter(world: &mut World, client: sc_client::client::Client, welcome: Welcome, playing: bool) {
     clear(world);
-    enter(world, client, welcome);
+    if let Err(error) = enter(world, client, welcome) {
+        bevy::log::error!("Failed to reenter world: {error}");
+        clear(world);
+        if let Some(mut browser) = world.get_resource_mut::<sc_ui_menu::world_menu::Browser>() {
+            browser.show_error_dialog(error);
+        }
+        return;
+    }
     world.resource_scope(|world, mut browser: Mut<sc_ui_menu::world_menu::Browser>| {
         let mut game = world.resource_mut::<Session>();
         if playing {

@@ -91,7 +91,7 @@ pub struct PendingReenter(pub Option<(crate::client::Client, crate::client::Welc
 
 #[derive(Resource, Clone, Copy)]
 pub struct WorldSessionHooks {
-    pub enter: fn(&mut World, crate::client::Client, crate::client::Welcome),
+    pub enter: fn(&mut World, crate::client::Client, crate::client::Welcome) -> Result<(), String>,
     pub clear: fn(&mut World),
     pub reenter: fn(&mut World, crate::client::Client, crate::client::Welcome, bool),
 }

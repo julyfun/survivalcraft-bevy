@@ -2,7 +2,8 @@
 use bevy::math::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub model: String,
     pub fly: f32,

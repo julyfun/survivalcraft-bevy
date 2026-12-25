@@ -56,7 +56,7 @@ impl Core {
         } else if self.rules() != rules {
             return Err("Saved world rules differ from the requested rules".into());
         }
-        self.simulation.set_world_rules(Some(rules));
+        self.simulation.set_world_rules(Some(rules))?;
         Ok(())
     }
 }
@@ -99,7 +99,7 @@ impl Core {
             max,
             eye: body.eye_with_yaw(a.view.yaw),
             rotation: sc_world::creature_motion::Rotation::yaw(a.view.yaw),
-            category: self.simulation.combat_profiles().data().profiles["Player"].category,
+            category: self.simulation.catalog().creatures.combat["Player"].category,
             player: true,
             added: self.simulation.connected().contains(&a.view.id),
             health: a.view.health,
@@ -125,7 +125,8 @@ impl Core {
         let axes = rotation.axes();
         let eye = if self
             .simulation
-            .model_profiles()
+            .catalog()
+            .creatures
             .fish
             .contains_key(&a.view.model)
         {
@@ -143,8 +144,11 @@ impl Core {
             max,
             eye,
             rotation,
-            category: sc_world::creature_escape::data()
-                .profiles
+            category: self
+                .simulation
+                .catalog()
+                .creatures
+                .escape
                 .get(&a.view.model)
                 .map_or(2, |p| p.category),
             player: false,

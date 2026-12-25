@@ -86,10 +86,11 @@ fn escape_original_templates_scores_and_exact_predator_categories() {
         serde_json::from_str::<Value>(include_str!("../../data/escape24.json")).unwrap()["profiles"],
         source()["profiles"]
     );
-    assert_eq!(data().profiles["Seagull"].category, 16);
-    assert_eq!(data().profiles["Bass_Freshwater"].category, 8);
-    for (name, p) in &sc_world::combat::data().profiles {
-        if let Some(q) = data().profiles.get(name) {
+    let defs = sc_world::creatures::test_defs().unwrap();
+    assert_eq!(defs.escape["Seagull"].category, 16);
+    assert_eq!(defs.escape["Bass_Freshwater"].category, 8);
+    for (name, p) in &defs.combat {
+        if let Some(q) = defs.escape.get(name) {
             assert_eq!(q.category, p.category, "{name}");
         }
     }
@@ -178,6 +179,7 @@ fn escape_original_noise_collision_damage_timers_active_transitions_and_forgetti
     let mut max = 0.;
     let mut count = 0;
     let mut sounds = 0;
+    let defs = sc_world::creatures::test_defs().unwrap();
     for trace in source()["traces"].as_array().unwrap() {
         let fly = trace["kind"] == "fly";
         let world = scene(trace["scene"].as_str().unwrap());
@@ -230,17 +232,17 @@ fn escape_original_noise_collision_damage_timers_active_transitions_and_forgetti
                 if let Some(pitch) = actions.wings {
                     queue.push(sound(
                         audio
-                            .select_paths(&data().wings, 0.8, pitch, pos, 3., time)
+                            .select_paths(&defs.escape_wings, 0.8, pitch, pos, 3., time)
                             .unwrap(),
                     ));
-                    let profile = &sc_world::creature_fear::data().profiles["Seagull"];
+                    let profile = &defs.fear["Seagull"];
                     if let Some((directory, pitch, minimum)) =
                         voice.call(&profile.pain, profile.pain_minimum, time)
                     {
                         queue.push(sound(
                             audio
                                 .select_paths(
-                                    &sc_world::creature_fear::data().directories[directory],
+                                    &defs.fear_directories[directory],
                                     1.,
                                     pitch,
                                     pos,

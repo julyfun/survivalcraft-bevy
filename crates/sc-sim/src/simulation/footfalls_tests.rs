@@ -134,7 +134,7 @@ pub(in crate::simulation) fn legacy_after_models(world: &mut World) {
             }
             models::Footstep::Canter { pitch, position } => audio
                 .select_paths(
-                    &world.resource::<models::Profiles>().quadrupeds.canter,
+                    &world.resource::<Catalog>().creatures.quadruped_canter,
                     0.75,
                     *pitch,
                     Vec3::from_array(*position),

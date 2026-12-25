@@ -162,7 +162,7 @@ fn verify_bytes(
 fn original_fish_checkpoint_windows_include_both_tail_rigs_ice_death_and_strict_bite_crossings() {
     let report = verify_bytes(
         sc_core::test_fixtures::include_json!("fish-model24/reference.json"),
-        sc_world::fish_profile::profiles().unwrap().as_ref(),
+        &sc_world::creatures::test_defs().unwrap().fish,
     )
     .unwrap();
     assert_eq!(report["profiles"], 12);

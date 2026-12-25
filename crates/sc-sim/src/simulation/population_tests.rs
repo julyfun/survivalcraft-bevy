@@ -63,9 +63,10 @@ fn player(app: &mut App, id: u64, position: [f32; 3], online: bool) -> Entity {
     spawn_player(app.world_mut(), actor, online).unwrap()
 }
 fn creature(app: &mut App, id: u64, name: &str, position: [f32; 3], constant: bool) -> Entity {
-    let profile = app.world().resource::<Catalog>().bodies[name];
+    let defs = &app.world().resource::<Catalog>().creatures;
+    let profile = defs.bodies[name];
     let mut bundle = CreatureBundle::born(CreatureBirth {
-        models: app.world().resource(),
+        defs,
         id,
         template: name,
         position: Vec3::from_array(position),

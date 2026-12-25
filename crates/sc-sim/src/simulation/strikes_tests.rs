@@ -37,8 +37,9 @@ fn ecs_strikes_match_scalar_damage_impulse_death_cause_and_experience_random() {
     let entity = spawn_creature(app.world_mut(), creature).unwrap();
     let resilience = app
         .world()
-        .resource::<sc_world::health::Profiles>()
-        .get("Cow_Brown")
+        .resource::<Catalog>()
+        .creatures
+        .health_of("Cow_Brown")
         .attack;
     let mass = app
         .world()
@@ -149,8 +150,9 @@ fn ecs_strikes_player_action_phase_keeps_original_creature_model_timing() {
     let entity = spawn_creature(app.world_mut(), creature).unwrap();
     let resilience = app
         .world()
-        .resource::<sc_world::health::Profiles>()
-        .get("Cow_Brown")
+        .resource::<Catalog>()
+        .creatures
+        .health_of("Cow_Brown")
         .attack;
     let mut hit = request(BodyId::Creature(7), BodyId::Player(2), resilience * 2.);
     hit.experience = false;
@@ -287,8 +289,9 @@ fn ecs_strikes_share_armor_arithmetic_and_only_wake_vulnerable_players() {
             .resilience;
         let resilience = app
             .world()
-            .resource::<sc_world::health::Profiles>()
-            .get("Player")
+            .resource::<Catalog>()
+            .creatures
+            .health_of("Player")
             .attack;
         let mut expected = kernel::Target {
             health: 1.,
@@ -459,16 +462,12 @@ fn combat_catalog_reports_invalid_metadata_and_shares_validated_data() {
     let second = kernel::Profiles::load().unwrap();
     assert!(std::ptr::eq(first.data(), second.data()));
     assert!(kernel::Profiles::from_json("{").is_err());
-    for change in [0, 1, 2, 3, 4] {
+    for change in [0, 1, 2] {
         let mut bad: serde_json::Value = serde_json::from_str(json).unwrap();
         match change {
             0 => bad["blocks"] = serde_json::json!([]),
             1 => bad["blocks"][0]["power"] = serde_json::json!([]),
-            2 => bad["blocks"][1]["id"] = 0.into(),
-            3 => {
-                bad["profiles"].as_object_mut().unwrap().remove("Player");
-            }
-            _ => bad["profiles"]["Player"]["verbs"] = serde_json::json!([]),
+            _ => bad["blocks"][1]["id"] = 0.into(),
         }
         assert!(kernel::Profiles::from_json(&bad.to_string()).is_err());
     }
@@ -513,9 +512,9 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
     let verbs = vec!["killed".to_owned()];
     let resilience = core
         .simulation
-        .world
-        .resource::<sc_world::health::Profiles>()
-        .get("Cow_Brown")
+        .catalog()
+        .creatures
+        .health_of("Cow_Brown")
         .attack;
     for tick in 1..=180 {
         core.simulation.set_tick(tick);

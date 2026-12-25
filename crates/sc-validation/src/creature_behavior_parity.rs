@@ -4,7 +4,7 @@ use sc_world::{
     creature_motion::{Drive, Motion, Rotation},
     locomotion::{Body, BodyId, Control},
     material_audio,
-    navigation::{self, AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot},
+    navigation::{AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot},
 };
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec3};
@@ -144,7 +144,7 @@ pub fn verify() -> Result<Value, String> {
     if source.format != "BEHAVIOR24/1" {
         return Err("Wrong behavior fixture".into());
     }
-    let profiles = sc_world::body_profile::load(sc_world::body_profile::reference_xml()?)?;
+    let defs = sc_world::creatures::test_defs()?;
     let mut differences = Vec::new();
     let mut max = 0_f32;
     let mut frames = 0;
@@ -174,8 +174,8 @@ pub fn verify() -> Result<Value, String> {
     }
     for t in &source.traces {
         let w = crate::navigation_parity::world();
-        let p = &navigation::data().profiles[&t.case.template];
-        let voice_profile = &behavior::data().profiles[&t.case.template];
+        let p = &defs.navigation[&t.case.template];
+        let voice_profile = &defs.behavior[&t.case.template];
         let seed = t.case.seed;
         let mut s = State::new([seed, seed + 1, seed + 2, seed + 3]);
         let mut voice = Voice::new(seed + 4);
@@ -190,7 +190,7 @@ pub fn verify() -> Result<Value, String> {
             ..Default::default()
         };
         let mut body = Body {
-            profile: profiles[&t.case.template],
+            profile: defs.bodies[&t.case.template],
             position: t.initial.position,
             velocity: t.initial.velocity,
             standing: t.initial.standing,
@@ -224,7 +224,7 @@ pub fn verify() -> Result<Value, String> {
             for _ in 0..idle {
                 if let Some((directory, pitch, minimum)) = voice.idle(voice_profile, false, f.time)
                     && let Some(sound) = audio.select_paths(
-                        &behavior::data().directories[directory],
+                        &defs.behavior_directories[directory],
                         1.,
                         pitch,
                         position,
@@ -372,15 +372,16 @@ pub fn verify_voices() -> Result<Value, String> {
     let mut maximum = 0.;
     let mut calls = 0;
     let mut queued = 0;
+    let defs = sc_world::creatures::test_defs()?;
     for t in &source.traces {
-        let p = &behavior::data().profiles[&t.template];
+        let p = &defs.behavior[&t.template];
         let mut voice = Voice::new(t.seed);
         let mut audio = material_audio::State::new(0, t.seed + 17);
         for (i, f) in t.frames.iter().enumerate() {
             let mut sounds = Vec::new();
             if let Some((directory, pitch, minimum)) = voice.idle(p, f.skip, f.time)
                 && let Some(s) = audio.select_paths(
-                    &behavior::data().directories[directory],
+                    &defs.behavior_directories[directory],
                     1.,
                     pitch,
                     Vec3::new(0.5, 65., 0.5),

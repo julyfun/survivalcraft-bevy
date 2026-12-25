@@ -642,7 +642,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
             let (mut h, who, target) = setup_with(true, tcp, |c| {
                 let mut rules = c.rules();
                 rules.friendly_fire = friendly;
-                c.simulation.set_world_rules(Some(rules));
+                c.simulation.set_world_rules(Some(rules)).unwrap();
                 let mut target = c.player(2).unwrap().saved();
                 target.view.position = [0.5, 65. + sc_world::locomotion::EYE, -5.5];
                 target.view.level = 1.;

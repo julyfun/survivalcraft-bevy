@@ -122,13 +122,13 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let mut differences = Vec::new();
     let mut frames = 0;
     let mut maximum = 0_f32;
-    let profiles = sc_world::body_profile::load(sc_world::body_profile::reference_xml()?)?;
+    let defs = sc_world::creatures::test_defs()?;
     for t in &source.traces {
         let mut world = world();
         if t.case.wall {
             world.edit(IVec3::new(0, 65, 0), 3);
         }
-        let profile = &navigation::data().profiles[&t.profile];
+        let profile = &defs.navigation[&t.profile];
         let loaded = profile.loaded_speeds(&mut Random::new(43));
         if loaded != t.loaded_speeds {
             differences.push(format!("{} loaded speed", t.case.name));
@@ -151,7 +151,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         let mut bodies = vec![BodyInfo {
             id: BodyId::Creature(0),
             position: initial,
-            width: profiles[&t.profile].size[0],
+            width: defs.bodies[&t.profile].size[0],
         }];
         if let Some(p) = t.case.neighbor {
             bodies.push(BodyInfo {

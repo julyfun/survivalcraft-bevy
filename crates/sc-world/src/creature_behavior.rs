@@ -1,6 +1,5 @@
 //! Original WalkAround/LookAround and direct Pathfinding states on the authority.
 //! A-star, random escape, herd/fear/feeding/attack behaviors are separate callers.
-use sc_core::builtin::Json;
 use crate::{
     creature_motion::Motion,
     navigation::{self, Pilot, Target},
@@ -9,9 +8,9 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub walk: bool,
     pub look: bool,
@@ -20,24 +19,6 @@ pub struct Profile {
     pub minimum: f32,
     pub rare_minimum: f32,
     pub rare_probability: f32,
-}
-#[derive(Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, Profile>,
-    pub directories: BTreeMap<String, Vec<String>>,
-}
-static DATA: Json<Data> = Json::new("behavior metadata", include_bytes!("../../../data/behavior24.json"));
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        directories: BTreeMap::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
 }
 fn no_sound_time() -> f64 {
     -1000.

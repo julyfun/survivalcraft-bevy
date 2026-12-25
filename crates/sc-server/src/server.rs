@@ -769,6 +769,7 @@ impl Peer {
         self.sync.seed(core, id, core.tick());
         let bytes = self.io.send_counted(&ServerMessage::Welcome {
             world_id: core.online.as_ref().map_or(core.world_id, |o| o.id),
+            creatures: core.simulation.catalog().creatures.extra().to_vec(),
             view_directed_flight: true,
             seed_terrain_available: core.simulation.terrain().source.is_none(),
             view_radius_limit: Some(self.view_radius_limit),
@@ -2857,7 +2858,7 @@ fn share_map_obeys_rules_and_backfills_peers() {
 
     let mut rules = runtime.core.rules();
     rules.share_map = true;
-    runtime.core.simulation.set_world_rules(Some(rules));
+    runtime.core.simulation.set_world_rules(Some(rules)).unwrap();
     let (other, _) = runtime.core.join("Other".into(), None).unwrap();
     let mut receiver = runtime.attach_local();
     runtime.peers[1].id = Some(other);

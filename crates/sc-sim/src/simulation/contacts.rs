@@ -4,74 +4,8 @@ use sc_world::{
     creature_chase,
     creature_escape,
     creature_motion::Rotation,
+    creatures::CreatureDefs,
 };
-use std::sync::{Arc, OnceLock};
-
-#[derive(Resource, Clone)]
-pub struct Profiles(Arc<Data>);
-struct Data {
-    chase: BTreeMap<String, creature_chase::Profile>,
-    escape: BTreeMap<String, creature_escape::Profile>,
-    player_category: u32,
-}
-impl Profiles {
-    pub fn load() -> Result<Self, String> {
-        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
-        DATA.get_or_init(|| {
-            Self::from_sources(
-                include_str!("../../../../data/chase24.json"),
-                include_str!("../../../../data/escape24.json"),
-                include_str!("../../../../data/combat24.json"),
-            )
-        })
-        .clone()
-    }
-    pub fn from_sources(chase: &str, escape: &str, combat: &str) -> Result<Self, String> {
-        let chase: BTreeMap<String, creature_chase::Profile> = serde_json::from_str(chase)
-            .map_err(|error| format!("Invalid chase profiles: {error}"))?;
-        for (name, profile) in &chase {
-            for (field, value) in [
-                ("day_range", profile.day_range),
-                ("night_range", profile.night_range),
-                ("day_time", profile.day_time),
-                ("night_time", profile.night_time),
-                ("non_player", profile.non_player),
-                ("attacked", profile.attacked),
-                ("touch", profile.touch),
-                ("auto_interact", profile.auto_interact),
-            ] {
-                if !value.is_finite() || value < 0. {
-                    return Err(format!(
-                        "Chase {name}.{field} must be finite and nonnegative"
-                    ));
-                }
-            }
-        }
-        let escape: creature_escape::Data = serde_json::from_str(escape)
-            .map_err(|error| format!("Invalid escape profiles: {error}"))?;
-        for (name, profile) in &escape.profiles {
-            // Abstract templates can have no category; concrete categories are bits.
-            if profile.category.count_ones() > 1 {
-                return Err(format!("Invalid collision category for {name}"));
-            }
-        }
-        let combat = sc_world::combat::Profiles::from_json(combat)?;
-        let player_category = combat
-            .data()
-            .profiles
-            .get("Player")
-            .ok_or("Player combat profile is missing")?
-            .category;
-        if player_category.count_ones() != 1 {
-            return Err("Invalid player collision category".into());
-        }
-        Ok(Self(Arc::new(Data {
-            chase,
-            escape: escape.profiles,
-            player_category,
-        })))
-    }
-}
 
 pub fn configure(app: &mut App) {
     app.add_systems(AuthorityStep, react.in_set(FixturePhase::Contacts));
@@ -94,17 +28,7 @@ type ContactData = (
 type Geometry<'w, 's> = Query<'w, 's, FrameData, With<Simulated>>;
 type Behaviors<'w, 's> = Query<'w, 's, ContactData, With<Simulated>>;
 
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct Catalogs<'w> {
-    behavior: Res<'w, Profiles>,
-    models: Res<'w, models::Profiles>,
-}
-
-fn body_frame(
-    data: FrameDataItem<'_>,
-    profiles: &Data,
-    fish: &sc_world::fish_profile::Profiles,
-) -> Option<creature_chase::Body> {
+fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_chase::Body> {
     let (identity, physical, life, values, creature, behavior, facing) = data;
     let body = &physical.body;
     let (min, max) = body.bounds();
@@ -115,7 +39,7 @@ fn body_frame(
             (
                 body.eye_with_yaw(yaw),
                 Rotation::yaw(yaw),
-                profiles.player_category,
+                defs.combat.get("Player")?.category,
                 true,
             )
         }
@@ -127,7 +51,7 @@ fn body_frame(
                 .as_ref()
                 .map_or_else(|| Rotation::yaw(yaw), |n| n.rotation);
             let axes = rotation.axes();
-            let eye = if fish.contains_key(&creature.model) {
+            let eye = if defs.fish.contains_key(&creature.model) {
                 sc_core::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
             } else {
                 position
@@ -137,10 +61,7 @@ fn body_frame(
             (
                 eye,
                 rotation,
-                profiles
-                    .escape
-                    .get(&creature.model)
-                    .map_or(2, |p| p.category),
+                defs.escape.get(&creature.model).map_or(2, |p| p.category),
                 false,
             )
         }
@@ -178,12 +99,12 @@ pub(super) fn react(
     frame: Res<Frame>,
     rules: Res<Rules>,
     terrain: Res<Terrain>,
-    catalogs: Catalogs,
+    catalog: Res<Catalog>,
     identities: Res<Identities>,
     events: Res<motion::Events>,
     mut bodies: ParamSet<(Geometry, Behaviors)>,
 ) {
-    let profiles = &catalogs.behavior.0;
+    let defs = &catalog.creatures;
     // Only contact participants need geometry snapshots. No actor/save DTOs are
     // constructed, and mutation starts after releasing the geometry query.
     let ids: BTreeSet<_> = events.contacts.iter().flat_map(|&(a, b)| [a, b]).collect();
@@ -197,7 +118,7 @@ pub(super) fn react(
             };
             if let Some(&entity) = entity
                 && let Ok(data) = geometry.get(entity)
-                && let Some(frame) = body_frame(data, profiles, &catalogs.models.fish)
+                && let Some(frame) = body_frame(data, defs)
             {
                 frames.insert(id, frame);
             }
@@ -218,7 +139,7 @@ pub(super) fn react(
             let Ok((creature, facing, mut behavior)) = creatures.get_mut(entity) else {
                 continue;
             };
-            if profiles.escape.get(&creature.model).is_some_and(|p| p.fly) {
+            if defs.escape.get(&creature.model).is_some_and(|p| p.fly) {
                 let seed = rules.seed ^ id as u32;
                 let state = behavior.navigation.get_or_insert_with(|| {
                     sc_world::creature_navigation::State::new(
@@ -232,7 +153,7 @@ pub(super) fn react(
                     .get_or_insert_with(|| creature_escape::Fly::new(seed ^ 0x464c5941))
                     .collided(me.health);
             }
-            let Some(profile) = profiles.chase.get(&creature.model).filter(|p| p.chase) else {
+            let Some(profile) = defs.chase.get(&creature.model).filter(|p| p.chase) else {
                 continue;
             };
             let Some(navigation) = behavior.navigation.as_mut() else {

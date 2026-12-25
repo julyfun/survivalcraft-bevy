@@ -1,5 +1,4 @@
 //! Reference flightless bird animation, bone transforms, and queued-sound fixture checks.
-use super::data;
 use crate::{
     material_audio,
     quadruped::{Context, State},
@@ -96,10 +95,11 @@ pub fn verify() -> Result<serde_json::Value, String> {
             differences.push(format!("original radians {}", case["degrees"]));
         }
     }
+    let defs = crate::creatures::test_defs()?;
     let mut gaits = std::collections::BTreeSet::new();
     let mut maximum_linear_error = 0_f32;
     for t in &source.traces {
-        let profile = &data().profiles[&t.template];
+        let profile = &defs.flightless[&t.template];
         let bones = &source.models[&profile.model];
         assert_eq!(profile.neck, Some(bones.iter().any(|b| b.name == "Neck")));
         let mut state = State::new(42, 0.);
@@ -241,7 +241,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"original_math_cases":math["cases"].as_array().unwrap().len(),"original_load_reset_cases":source.traces.len(),"profiles":data().profiles.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
+        serde_json::json!({"original_math_cases":math["cases"].as_array().unwrap().len(),"original_load_reset_cases":source.traces.len(),"profiles":defs.flightless.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
     )
 }
 #[test]

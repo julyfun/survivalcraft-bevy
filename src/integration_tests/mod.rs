@@ -6,6 +6,7 @@ mod escape_schema_tests;
 mod stats_inventory_tests;
 mod frontend_tests;
 mod animal_eating_tests;
+mod creature_defs_tests;
 mod creature_escape_tests;
 mod creature_roaming_tests;
 mod electric_parameter_tests;

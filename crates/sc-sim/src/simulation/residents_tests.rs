@@ -22,7 +22,7 @@ fn removed(
 fn course_edit_preserves_creature_order_components_and_pending_body() {
     let mut authority = AuthorityWorld::new().unwrap();
     let mut creature = CreatureBundle::born(CreatureBirth {
-        models: authority.model_profiles(),
+        defs: &authority.catalog().creatures,
         id: 5,
         template: "Cow_Brown",
         position: Vec3::splat(3.),
@@ -123,9 +123,9 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
     let mut despawned = false;
     let corpse = core
         .simulation
-        .world
-        .resource::<sc_world::health::Profiles>()
-        .get("Cow_Brown")
+        .catalog()
+        .creatures
+        .health_of("Cow_Brown")
         .corpse;
     assert!(corpse > 0.);
     let final_tick = 120 + (f64::from(corpse + 3.) / f64::from(DT)).ceil() as u64;

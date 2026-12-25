@@ -1,12 +1,13 @@
 //! Original four-legged model update and pose, evaluated by the shared authority.
-use sc_core::builtin::Json;
 pub use crate::creature_model::{State, View};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub model: String,
     pub height: f32,
+    #[serde(default)]
     pub neck: Option<bool>,
     pub walk: f32,
     pub front: f32,
@@ -17,29 +18,6 @@ pub struct Profile {
     pub can_trot: bool,
     pub canter_sound: bool,
     pub custom: BTreeMap<String, String>,
-}
-#[derive(Clone, Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, Profile>,
-    pub canter: Vec<String>,
-    pub directories: BTreeMap<String, Vec<String>>,
-}
-static DATA: Json<Data> = Json::new(
-    "quadruped metadata",
-    include_bytes!("../../../data/quadruped24.json"),
-);
-
-pub fn validate_metadata() -> Result<(), &'static str> {
-    DATA.validate()
-}
-
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        canter: Vec::new(),
-        directories: BTreeMap::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
 }
 #[derive(Clone, Deserialize)]
 pub struct Context {

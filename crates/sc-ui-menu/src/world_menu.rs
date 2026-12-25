@@ -604,7 +604,7 @@ impl Browser {
         scroll
     }
 
-    pub(crate) fn show_error_dialog(&mut self, error: String) {
+    pub fn show_error_dialog(&mut self, error: String) {
         self.error_dialogs.push_back(error);
     }
 
@@ -1000,9 +1000,14 @@ pub fn lifecycle(world: &mut World) {
                     browser.join_password.clear();
                 }
                 let (client, welcome) = *connection;
-                if let Some(hooks) = world.get_resource::<sc_client::bridge::WorldSessionHooks>().copied() {
-                (hooks.enter)(world, client, welcome);
-            }
+                if let Some(hooks) = world
+                    .get_resource::<sc_client::bridge::WorldSessionHooks>()
+                    .copied()
+                    && let Err(error) = (hooks.enter)(world, client, welcome)
+                {
+                    world.resource_mut::<Browser>().show_error_dialog(error);
+                    return;
+                }
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
                     let mut game = world.resource_mut::<Session>();
                     game.resume();
@@ -2357,6 +2362,7 @@ pub fn draw(
     locale: Res<I18n>,
     roots: Query<Entity, With<Root>>,
     assets: Res<AssetServer>,
+    catalog: Res<sc_world::catalog::Catalog>,
     directory: Option<Res<crate::server_directory::Directory>>,
     portrait: Option<Res<sc_render::clothing_view::Presentation>>,
     busy_dialog: Option<Single<&mut sc_ui_hud::ui::panel_motion::Motion, With<BusyDialog>>>,
@@ -2501,9 +2507,9 @@ pub fn draw(
             })
             .with_children(|p| {
                 if game.page == Page::WorldOptions {
-                    options::draw(p, &browser, &locale, &assets, scroll);
+                    options::draw(p, &browser, &locale, &assets, &catalog.creatures, scroll);
                 } else if game.page == Page::BalanceWeapons {
-                    balance_ui::draw(p, &browser, &locale, scroll);
+                    balance_ui::draw(p, &browser, &locale, &catalog.creatures, scroll);
                 } else if game.page == Page::CharacterManagement {
                     let local_tokens = browser.properties.as_ref().map(|d| &d.character_tokens);
                     characters::draw(p, browser.characters(), local_tokens, &locale, &assets, scroll);
@@ -2652,6 +2658,7 @@ fn activate(
     active_panels: sc_ui_hud::ui::panel_motion::ActivePanel,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
+    catalog: Res<sc_world::catalog::Catalog>,
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
@@ -3204,7 +3211,7 @@ fn activate(
             if game.page == Page::BalanceWeapons && browser.balance_ui.editing.is_none() =>
         {
             if browser.balance_ui.select(id, Instant::now()) {
-                match browser.form.balance.resolve(None) {
+                match browser.form.balance.resolve(&catalog.creatures) {
                     Ok(resolved) => {
                         browser.balance_ui.editing =
                             Some(balance_ui::BalanceWeaponDraft::from_resolved(id, &resolved));
@@ -3222,7 +3229,7 @@ fn activate(
         Action::SaveBalanceWeapon if game.page == Page::BalanceWeapons => {
             let browser = &mut *browser;
             if let Some(draft) = &browser.balance_ui.editing
-                && balance_ui::apply_edit(&mut browser.form.balance, draft).is_ok()
+                && balance_ui::apply_edit(&mut browser.form.balance, draft, &catalog.creatures).is_ok()
             {
                 browser.balance_ui.editing = None;
                 browser.dirty = true;
@@ -3968,6 +3975,14 @@ mod loading_tests {
     }
 
     fn action(app: &mut App, action: Action) {
+        if !app
+            .world()
+            .contains_resource::<sc_world::catalog::Catalog>()
+        {
+            app.insert_resource(
+                sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+            );
+        }
         let entity = app
             .world_mut()
             .spawn((Button, action))
@@ -4194,6 +4209,7 @@ mod loading_tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
+            .insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap())
             .insert_resource(browser)
             .insert_resource(game)
             .insert_resource(I18n::new(Some("en-US"), None).unwrap())
@@ -4734,6 +4750,7 @@ mod loading_tests {
         game.page = Page::Worlds;
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
+            .insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap())
             .insert_resource(browser)
             .insert_resource(game)
             .insert_resource(I18n::new(Some("en-US"), None).unwrap())

@@ -8,17 +8,15 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 #[derive(Deserialize)]
-pub struct Data {
-    pub profiles: BTreeMap<String, [f32; 6]>,
-    pub food_types: Vec<u8>,
+struct RawData {
+    food_types: Vec<u8>,
 }
-static DATA: Json<Data> = Json::new(
+static DATA: Json<RawData> = Json::new(
     "animal food metadata",
     include_bytes!("../../../data/animal-food24.json"),
 )
-.checked(|data: &Data| {
+.checked(|data: &RawData| {
     if data.food_types.len() != 1024 || data.food_types.iter().any(|&kind| kind >= 6) {
         return Err("Invalid food type table");
     }
@@ -29,16 +27,11 @@ pub fn validate_metadata() -> Result<(), &'static str> {
     DATA.validate()
 }
 
-pub fn data() -> &'static Data {
-    static EMPTY: Data = Data {
-        profiles: BTreeMap::new(),
-        food_types: Vec::new(),
-    };
-    DATA.get().unwrap_or(&EMPTY)
+pub fn food_types() -> &'static [u8] {
+    DATA.get().map_or(&[], |d| d.food_types.as_slice())
 }
 pub fn accepts(profile: &[f32; 6], value: u32) -> bool {
-    data()
-        .food_types
+    food_types()
         .get((value & 1023) as usize)
         .is_some_and(|&kind| profile[usize::from(kind)] > 0.)
 }

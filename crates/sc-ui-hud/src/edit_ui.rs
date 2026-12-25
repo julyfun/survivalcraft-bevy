@@ -324,13 +324,13 @@ fn resolve(
             position: (Vec3::from_array(v.position)
                 - sc_world::locomotion::eye_offset(v.crouch, v.yaw))
             .to_array(),
-            profile: catalog.bodies.get("Player").copied().unwrap_or_default(),
+            profile: catalog.creatures.bodies.get("Player").copied().unwrap_or_default(),
             crouch: v.crouch,
             ..default()
         })
         .chain(client.creatures.iter().map(|v| sc_world::locomotion::Body {
             position: v.position,
-            profile: catalog.bodies.get(&v.model).copied().unwrap_or_default(),
+            profile: catalog.creatures.bodies.get(&v.model).copied().unwrap_or_default(),
             ..default()
         }));
     let nearest = bodies

@@ -70,7 +70,6 @@ struct HabitatWorld<'a, 'w, 's> {
     terrain: &'a Terrain,
     light: &'a sc_world::lighting::State,
     catalog: &'a Catalog,
-    models: &'a models::Profiles,
     frame: &'a Frame,
     rules: &'a Rules,
     policy: &'a Policy,
@@ -136,7 +135,7 @@ impl natural_groups::World for HabitatWorld<'_, '_, '_> {
         self.residents
             .iter()
             .filter(|(_, _, kind, _, _, _, pending)| {
-                pending.is_none() && sc_world::chase_server::template(&kind.model) == name
+                pending.is_none() && kind.model == name
             })
             .count()
             + self.born.iter().filter(|r| r.template == name).count()
@@ -148,7 +147,7 @@ impl natural_groups::World for HabitatWorld<'_, '_, '_> {
         constant: bool,
         random: &mut Random,
     ) -> bool {
-        let Some(&profile) = self.catalog.bodies.get(template) else {
+        let Some(&profile) = self.catalog.creatures.bodies.get(template) else {
             return false;
         };
         // Source template validation precedes yaw, but exhaustion is checked after it.
@@ -165,7 +164,7 @@ impl natural_groups::World for HabitatWorld<'_, '_, '_> {
         }
         self.allocation.next = Some(id + 1);
         let mut bundle = CreatureBundle::born(CreatureBirth {
-            models: self.models,
+            defs: &self.catalog.creatures,
             id,
             template,
             position: Vec3::from_array(position),
@@ -237,12 +236,14 @@ impl original::World for HabitatWorld<'_, '_, '_> {
                 let BodyId::Creature(id) = identity.id else {
                     return None;
                 };
-                let template = sc_world::chase_server::template(&kind.model);
+                let template = kind.model.as_str();
                 (pending.is_none()
                     && !self.excluded.contains(&id)
                     && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none())
-                    && rules::data()
-                        .defaults
+                    && self
+                        .catalog
+                        .creatures
+                        .natural_defaults
                         .get(template)
                         .is_some_and(|d| d.auto_despawn))
                 .then(|| {
@@ -264,8 +265,10 @@ impl original::World for HabitatWorld<'_, '_, '_> {
                     .iter()
                     .filter(|r| {
                         !self.excluded.contains(&r.id)
-                            && rules::data()
-                                .defaults
+                            && self
+                                .catalog
+                                .creatures
+                                .natural_defaults
                                 .get(&r.template)
                                 .is_some_and(|d| d.auto_despawn)
                     })
@@ -324,7 +327,6 @@ struct Environment<'w, 's> {
     terrain: Res<'w, Terrain>,
     light: Res<'w, LogicalLight>,
     catalog: Res<'w, Catalog>,
-    models: Res<'w, models::Profiles>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     preset: Res<'w, sc_world::balance::Preset>,
@@ -345,7 +347,6 @@ fn advance(environment: Environment) {
         terrain,
         light,
         catalog,
-        models,
         frame,
         rules,
         preset,
@@ -425,7 +426,6 @@ fn advance(environment: Environment) {
         terrain: &terrain,
         light: &light.0,
         catalog: &catalog,
-        models: &models,
         frame: &frame,
         rules: &rules,
         policy: &policy,
@@ -545,9 +545,10 @@ pub(super) fn init_shapeshifter(
     let Some(kind) = world.get::<CreatureIdentity>(entity) else {
         return;
     };
-    let template = sc_world::chase_server::template(&kind.model);
+    let template = kind.model.as_str();
     let Some(profile) = world
-        .resource::<models::Profiles>()
+        .resource::<Catalog>()
+        .creatures
         .shapeshifters
         .get(template)
     else {
@@ -577,7 +578,7 @@ pub(super) fn update_shapeshifters(world: &mut World, supernatural: bool) -> Res
         tick,
     } = *world.resource::<Frame>();
     let seed = world.resource::<Rules>().seed;
-    let profiles = world.resource::<models::Profiles>().shapeshifters.clone();
+    let profiles = world.resource::<Catalog>().creatures.shapeshifters.clone();
     let mut query = world.query_filtered::<(
         &Identity,
         &CreatureIdentity,
@@ -599,7 +600,7 @@ pub(super) fn update_shapeshifters(world: &mut World, supernatural: bool) -> Res
         {
             continue;
         }
-        let Some(profile) = profiles.get(sc_world::chase_server::template(&kind.model)) else {
+        let Some(profile) = profiles.get(&kind.model) else {
             continue;
         };
         let remaining = match &mut *shift {

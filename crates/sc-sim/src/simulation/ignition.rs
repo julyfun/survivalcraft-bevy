@@ -1,7 +1,7 @@
 //! Body fire is owned by the character entity.
 use super::{entities::*, *};
 use sc_core::noise::Random;
-use sc_world::on_fire::{self, Profiles, State, World as FireWorld};
+use sc_world::on_fire::{self, State, World as FireWorld};
 
 #[derive(Component)]
 pub struct BodyFire(pub State);
@@ -114,19 +114,26 @@ fn validate(
         events.error = Some("Body fire requires finite clocks and nonnegative delta/duration".into());
     }
 }
+type EnsureRow = (
+    Entity,
+    &'static Identity,
+    Option<&'static CreatureIdentity>,
+    Option<&'static BodyFire>,
+    Has<Simulated>,
+);
 fn ensure(
     (requests, identities): (Res<Requests>, Res<Identities>),
-    profiles: Res<Profiles>,
+    catalog: Res<Catalog>,
     rules: Res<Rules>,
     events: Res<Events>,
     mut saved: ResMut<Saved>,
-    bodies: Query<(Entity, &Identity, Option<&BodyFire>, Has<Simulated>)>,
+    bodies: Query<EnsureRow>,
     mut commands: Commands,
 ) {
     if events.error.is_some() {
         return;
     }
-    for (entity, identity, existing, simulated) in &bodies {
+    for (entity, identity, creature, existing, simulated) in &bodies {
         if !requests.0.iter().any(|request| match request {
             Operation::Update => simulated,
             Operation::Set { target, .. } | Operation::Match { target, .. } => {
@@ -139,9 +146,9 @@ fn ensure(
         }
         let template = match identity.id {
             BodyId::Player(_) => "Player",
-            BodyId::Creature(_) => &identity.name,
+            BodyId::Creature(_) => creature.map_or(identity.name.as_str(), |c| c.model.as_str()),
         };
-        if !profiles.supports(template) || existing.is_some() {
+        if !catalog.creatures.supports_ignition(template) || existing.is_some() {
             continue;
         }
         let state = take_saved_state(&mut saved, rules.seed, identity.id);
@@ -457,15 +464,15 @@ pub(super) fn update_body_fire(world: &mut World) -> Result<(), String> {
 }
 
 pub(super) fn supports(world: &World, target: BodyId) -> bool {
-    let profiles = world.resource::<Profiles>();
+    let defs = &world.resource::<Catalog>().creatures;
     match target {
-        BodyId::Player(_) => profiles.supports("Player"),
+        BodyId::Player(_) => defs.supports_ignition("Player"),
         BodyId::Creature(id) => world
             .resource::<Identities>()
             .creatures
             .get(&id)
             .and_then(|&entity| world.get::<CreatureIdentity>(entity))
-            .is_some_and(|creature| profiles.supports(&creature.model)),
+            .is_some_and(|creature| defs.supports_ignition(&creature.model)),
     }
 }
 

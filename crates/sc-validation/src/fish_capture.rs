@@ -36,7 +36,7 @@ impl Capture {
 struct Shot(usize);
 
 pub fn prepare(core: &mut sc_sim::authority::Core, template: &str) -> Result<(), String> {
-    if !core.simulation.model_profiles().fish.contains_key(template) {
+    if !core.simulation.catalog().creatures.fish.contains_key(template) {
         return Err("Unknown fish template".into());
     }
     crate::hotbar_capture::prepare(core)?;
@@ -92,7 +92,7 @@ pub fn prepare(core: &mut sc_sim::authority::Core, template: &str) -> Result<(),
 /// Ordinary device-event adapter; the production player controller owns the camera.
 pub fn track(
     state: Res<Capture>,
-    profiles: Res<sc_sim::simulation::models::Profiles>,
+    catalog: Res<sc_world::catalog::Catalog>,
     game: Res<Session>,
     options: Res<sc_client::options::Options>,
     client: Res<Client>,
@@ -105,7 +105,7 @@ pub fn track(
     let Some(fish) = client.creatures.first() else {
         return;
     };
-    let Some(profile) = profiles.fish.get(&fish.model) else {
+    let Some(profile) = catalog.creatures.fish.get(&fish.model) else {
         return;
     };
     let height = profile.size[1];
@@ -131,7 +131,7 @@ pub fn drive(state: Res<Capture>, mut client: ResMut<Client>) {
     reason = "read-only native rig/material observer"
 )]
 pub fn observe(
-    profiles: Res<sc_sim::simulation::models::Profiles>,
+    catalog: Res<sc_world::catalog::Catalog>,
     mut commands: Commands,
     mut state: ResMut<Capture>,
     game: Res<Session>,
@@ -193,7 +193,7 @@ pub fn observe(
     let Some(texture) = sc_client::capture_output::require_option(
         &mut exit,
         format!("Missing fish texture for {template}"),
-        sc_render::creature_visual::texture(&template),
+        sc_render::creature_visual::texture(&catalog, &template),
     ) else {
         return;
     };
@@ -225,7 +225,7 @@ pub fn observe(
     if mesh_count == 0 || visible == 0 || pose.opacity < 0.99 {
         return;
     }
-    let Some(profile) = profiles.fish.get(&template) else {
+    let Some(profile) = catalog.creatures.fish.get(&template) else {
         return;
     };
     let height = profile.size[1];

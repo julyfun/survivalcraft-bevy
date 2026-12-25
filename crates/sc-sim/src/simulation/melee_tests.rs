@@ -46,7 +46,7 @@ fn ecs_melee_source_rng_statistics_and_wear_match_the_original_swing_kernel() {
             &combat::Hit {
                 time: 10.,
                 item: 29,
-                power: metadata.data().profiles["Player"].power,
+                power: app.world().resource::<Catalog>().creatures.combat["Player"].power,
                 strength,
                 target_velocity: Vec3::ZERO,
                 player: true,

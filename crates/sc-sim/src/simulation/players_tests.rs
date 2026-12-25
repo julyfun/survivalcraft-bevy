@@ -77,7 +77,7 @@ fn online_limit_counts_connections_including_resumes() {
     let (_directory, mut core) = core();
     let mut rules = core.rules();
     rules.max_players = 1;
-    core.simulation.set_world_rules(Some(rules));
+    core.simulation.set_world_rules(Some(rules)).unwrap();
     let (first, token) = core.join("First".into(), None).unwrap();
     assert_eq!(core.join("Second".into(), None).unwrap_err(), "Server is full");
     core.disconnect(first);

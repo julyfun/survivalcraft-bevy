@@ -1,19 +1,7 @@
-//! Validated immutable inherited bird model properties, cached across worlds.
+//! Validated immutable inherited bird model properties.
 use sc_core::bird_model::Profile;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock};
 pub type Profiles = BTreeMap<String, Profile>;
-pub fn profiles() -> Result<Arc<Profiles>, String> {
-    static DATA: OnceLock<Result<Arc<Profiles>, String>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        from_xml(
-            crate::body_profile::reference_xml()?,
-            include_str!("../../../data/bird_bones24.json"),
-        )
-        .map(Arc::new)
-    })
-    .clone()
-}
 pub fn from_xml(xml: &str, bones: &str) -> Result<Profiles, String> {
     let doc = roxmltree::Document::parse(xml)
         .map_err(|error| format!("Invalid bird model database: {error}"))?;
