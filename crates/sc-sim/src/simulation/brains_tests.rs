@@ -512,3 +512,205 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     );
     assert_eq!(authority.pickable_entity(1), retained);
 }
+
+#[test]
+fn mod_brain_wins_over_walk_drives_edge_triggered_move_and_melee_attack() {
+    use sc_mod_api::{BodyId as ApiBodyId, BrainComponent, BrainContext, Pilot};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    struct TestBrain {
+        calls: Arc<AtomicU32>,
+        seen_food: Arc<AtomicU32>,
+        seen_attacker: Arc<AtomicU32>,
+        target: ApiBodyId,
+        dest: [f32; 3],
+    }
+    impl BrainComponent for TestBrain {
+        fn update(&mut self, ctx: &BrainContext<'_>, pilot: &mut Pilot) -> f32 {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if ctx.nearby.iter().any(|b| b.player && b.holding_food) {
+                self.seen_food.fetch_add(1, Ordering::Relaxed);
+            }
+            if ctx.last_attacker.is_some() {
+                self.seen_attacker.fetch_add(1, Ordering::Relaxed);
+            }
+            assert!(ctx.world.is_collidable(0, 64, 0));
+            if ctx.active {
+                pilot.move_to(self.dest, 1.0, 0.5, 64);
+                pilot.look_at(self.dest);
+                pilot.attack(self.target);
+            }
+            500.
+        }
+    }
+
+    let (mut app, mut actor) = fixture();
+    // Slot 0 holds bread (block 177 has nutrition > 0).
+    let food_id = (1u32..300)
+        .find(|&id| sc_world::food::properties(id).is_some_and(|p| p.nutrition > 0.))
+        .expect("expected a vanilla food item");
+    actor.view.selected = 0;
+    actor.view.inventory.slots[0] = sc_world::inventory::Slot {
+        value: food_id,
+        count: 1,
+    };
+    actor.view.position = [1.5, 65., 0.5];
+    actor.body = Some(sc_world::locomotion::Body {
+        position: [1.5, 65., 0.5],
+        ..Default::default()
+    });
+    spawn_player(app.world_mut(), actor, true).unwrap();
+
+    let calls = Arc::new(AtomicU32::new(0));
+    let seen_food = Arc::new(AtomicU32::new(0));
+    let seen_attacker = Arc::new(AtomicU32::new(0));
+    let target_id = 77u64;
+    app.world_mut()
+        .resource_mut::<BrainRegistry>()
+        .register("Wolf_Gray", "test_mod", {
+            let calls = calls.clone();
+            let seen_food = seen_food.clone();
+            let seen_attacker = seen_attacker.clone();
+            move |_| {
+                Box::new(TestBrain {
+                    calls: calls.clone(),
+                    seen_food: seen_food.clone(),
+                    seen_attacker: seen_attacker.clone(),
+                    target: ApiBodyId::Creature(target_id),
+                    dest: [0.5, 65., -1.5],
+                })
+            }
+        })
+        .unwrap();
+
+    let wolf = creature(&mut app, 10, "Wolf_Gray", Vec3::new(0.5, 65., 0.5));
+    let prey = creature(&mut app, target_id, "Cow_Brown", Vec3::new(0.5, 65., -0.5));
+    // Force wolf to face -Z (toward prey) and enable hit_moment.
+    app.world_mut().get_mut::<CreatureFacing>(wolf).unwrap().0 = 0.;
+    app.world_mut()
+        .get_mut::<CreatureModel>(wolf)
+        .unwrap()
+        .0
+        .get_or_insert_with(|| sc_world::creature_model::State::new(1, 0.))
+        .hit = true;
+
+    // Tick 1: update called exactly once, returns importance 500 for next tick.
+    run(&mut app);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(seen_food.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        app.world()
+            .get::<ModBrains>(wolf)
+            .unwrap()
+            .slots[0]
+            .importance,
+        500.
+    );
+    assert!(
+        !app.world()
+            .get::<CreatureBehavior>(wolf)
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap()
+            .attack_order
+    );
+
+    // Tick 2: Mod(0) beats Walk (importance folded into `other`), sets path, triggers melee hit.
+    app.world_mut().resource_mut::<Frame>().game_time += f64::from(DT);
+    app.world_mut()
+        .get_mut::<CreatureModel>(wolf)
+        .unwrap()
+        .0
+        .as_mut()
+        .unwrap()
+        .hit = true;
+    run(&mut app);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let nav = app
+        .world()
+        .get::<CreatureBehavior>(wolf)
+        .unwrap()
+        .navigation
+        .as_ref()
+        .unwrap();
+    assert!(nav.attack_order, "expected Mod(0) pilot.attack to set attack_order");
+    assert_eq!(
+        nav.behavior.as_ref().unwrap().path.target.point,
+        Some(Vec3::new(0.5, 65., -1.5))
+    );
+    assert!(!nav.behavior.as_ref().unwrap().walk.active);
+    assert!(!nav.behavior.as_ref().unwrap().walk.running);
+    assert!(
+        app.world().get::<Life>(prey).unwrap().health < 1.,
+        "expected Mod(0) melee hit to damage prey"
+    );
+
+    // Tick 3: Edge-triggered move_to does NOT reset DirectPath.changed to true when order is unchanged.
+    app.world_mut()
+        .get_mut::<CreatureBehavior>(wolf)
+        .unwrap()
+        .navigation
+        .as_mut()
+        .unwrap()
+        .behavior
+        .as_mut()
+        .unwrap()
+        .path
+        .changed = false;
+    app.world_mut()
+        .get_mut::<CreatureBehavior>(wolf)
+        .unwrap()
+        .navigation
+        .as_mut()
+        .unwrap()
+        .behavior
+        .as_mut()
+        .unwrap()
+        .path
+        .next = 999.;
+    let _ = reactions::apply(
+        app.world_mut(),
+        reactions::Operation::Attacked {
+            creature: 10,
+            attacker: BodyId::Player(1),
+            position: Vec3::new(1.5, 65., 0.5),
+            frame: None,
+        },
+    );
+    app.world_mut().resource_mut::<Frame>().game_time += f64::from(DT);
+    run(&mut app);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(seen_attacker.load(Ordering::Relaxed), 1);
+    assert!(
+        !app.world()
+            .get::<CreatureBehavior>(wolf)
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap()
+            .behavior
+            .as_ref()
+            .unwrap()
+            .path
+            .changed,
+        "unchanged move_to must be edge-triggered"
+    );
+    assert!(
+        !app.world()
+            .get::<CreatureBehavior>(wolf)
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap()
+            .behavior
+            .as_ref()
+            .unwrap()
+            .walk
+            .active,
+        "Walk must remain suppressed while Mod(0) is active"
+    );
+}

@@ -1,5 +1,6 @@
 //! Ordered default-component AI operates on the same entities as damage and motion.
 use super::{entities::*, *};
+pub use super::mod_brains::{BrainEntry, BrainRegistry, ModBrainSlot, ModBrains};
 use sc_world::{
     animal_eating, combat,
     creature_chase::{self, Body},
@@ -38,6 +39,7 @@ pub fn configure(app: &mut App) {
     app.init_resource::<Paths>()
         .init_resource::<Policy>()
         .init_resource::<Events>()
+        .init_resource::<BrainRegistry>()
         .init_schedule(BrainStep)
         .add_systems(BrainStep, advance)
         .add_systems(
@@ -427,9 +429,37 @@ impl Engine<'_> {
                 Some((rider.mount, e))
             })
             .collect();
+        let player_held: BTreeMap<BodyId, (u32, bool)> =
+            if self.ecs.resource::<BrainRegistry>().is_empty() {
+                BTreeMap::new()
+            } else {
+                ids.players
+                    .iter()
+                    .filter_map(|(&pid, &e)| {
+                        self.ecs.get::<Simulated>(e)?;
+                        let selected = self.ecs.get::<CharacterValues>(e)?.selected as usize;
+                        let value = self
+                            .ecs
+                            .get::<Equipment>(e)?
+                            .inventory
+                            .slot(selected)
+                            .value;
+                        let holding_food = value != 0
+                            && sc_world::food::properties(value).is_some_and(|p| p.nutrition > 0.);
+                        Some((BodyId::Player(pid), (value, holding_food)))
+                    })
+                    .collect()
+            };
         let mut frames = frames;
         for (id, entity) in creatures {
-            self.update(id, entity, riders.get(&id).copied(), &mut frames, &herds)?;
+            self.update(
+                id,
+                entity,
+                riders.get(&id).copied(),
+                &mut frames,
+                &herds,
+                &player_held,
+            )?;
             if self.events.error.is_some() {
                 break;
             }
@@ -443,6 +473,7 @@ impl Engine<'_> {
         rider: Option<Entity>,
         frames: &mut BTreeMap<BodyId, Body>,
         herds: &BTreeMap<BodyId, String>,
+        player_held: &BTreeMap<BodyId, (u32, bool)>,
     ) -> Result<(), String> {
         use crate::creature_reactions::{VoiceCall, select_voice};
         use sc_world::herding::Behavior::*;
@@ -479,6 +510,32 @@ impl Engine<'_> {
         let egg_index = defs.egg_type(&name).map(|e| e.index);
         let mount_profile = defs.mounts.get(&name).cloned();
         let seed = self.rules.seed ^ id as u32;
+        let mod_importances: Vec<f32> = if !self.ecs.resource::<BrainRegistry>().is_empty() {
+            let missing = self.ecs.get::<ModBrains>(entity).is_none();
+            if missing
+                && let Some(entries) = self
+                    .ecs
+                    .resource::<BrainRegistry>()
+                    .get(&name)
+                    .filter(|e| !e.is_empty())
+                    .map(<[_]>::to_vec)
+            {
+                self.ecs
+                    .entity_mut(entity)
+                    .insert(ModBrains::from_entries(&entries, seed));
+            }
+            self.ecs
+                .get::<ModBrains>(entity)
+                .map(|mb| mb.slots.iter().map(|s| s.importance).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let radius = if mod_importances.is_empty() {
+            radius
+        } else {
+            radius.max(24.)
+        };
         let yaw = self
             .ecs
             .get::<CreatureFacing>(entity)
@@ -645,8 +702,17 @@ impl Engine<'_> {
             ),
             (Mount, mount_behavior.importance()),
         ];
-        let selected =
-            sc_world::herding::select(me.health > 0., idle_candidates.into_iter().chain(actions));
+        let mod_candidates = mod_importances
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| (Mod(i as u8), value));
+        let selected = sc_world::herding::select(
+            me.health > 0.,
+            idle_candidates
+                .into_iter()
+                .chain(actions)
+                .chain(mod_candidates),
+        );
         let mount_active = selected == Some(Mount);
         let mut idle = b.update_components(
             self.terrain,
@@ -662,7 +728,9 @@ impl Engine<'_> {
             },
             actions
                 .iter()
-                .fold(0_f32, |best, &(_, value)| best.max(value)),
+                .map(|&(_, value)| value)
+                .chain(mod_importances.iter().copied())
+                .fold(0_f32, f32::max),
             [idle_walk, idle_look],
         );
         for (kind, state) in [(Fly, n.fly.as_mut()), (Swim, n.swim.as_mut())] {
@@ -848,6 +916,7 @@ impl Engine<'_> {
             );
         }
         let mut voices = Vec::new();
+        let reach = if self.rules.survival { 5. } else { 7.5 };
         if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp.as_ref()) {
             chase.active = selected == Some(Chase);
             let context = creature_chase::Context {
@@ -860,28 +929,22 @@ impl Engine<'_> {
                 fixed: true,
                 hit_moment: hit,
                 feed_available: n.random_feed.is_some(),
-                reach: if self.rules.survival { 5. } else { 7.5 },
+                reach,
             };
             let mut actions = chase.begin_update(&context, self.terrain);
             if let Some((target, point, direction)) = actions.hit {
-                let miner = n
-                    .combat
-                    .get_or_insert_with(|| sc_world::combat::Miner::new(seed ^ 0x4d494e52));
-                let health = self.npc_melee(
-                    &sc_world::npc_combat::Source {
-                        body: &me,
-                        mass,
-                        template: &name,
-                    },
-                    miner,
+                let health = self.apply_melee_hit(
+                    &mut n.combat,
+                    seed,
+                    &me,
+                    mass,
+                    &name,
+                    frames,
                     target,
                     point,
                     direction,
                 );
                 chase.complete_hit(target, health);
-                if let Some(body) = frames.get_mut(&target) {
-                    body.health = health;
-                }
             }
             chase.finish_update(p, &context, &mut b.path, &mut n.pilot, &mut actions);
             if let Some(time) = actions.feed_at
@@ -1005,6 +1068,157 @@ impl Engine<'_> {
         };
         if let Some(look) = laying.look {
             n.motion.look_order = look;
+        }
+        if !mod_importances.is_empty() {
+            let has_combat = self
+                .ecs
+                .resource::<Catalog>()
+                .creatures
+                .combat
+                .contains_key(&name);
+            let nearby: Vec<sc_mod_api::PerceivedBody> = bodies
+                .iter()
+                .filter(|body| body.id != me.id && body.added)
+                .map(|body| {
+                    let (held_item, holding_food) =
+                        player_held.get(&body.id).copied().unwrap_or((0, false));
+                    sc_mod_api::PerceivedBody {
+                        id: mod_brains::to_api_id(body.id),
+                        position: body.position.to_array(),
+                        velocity: body.velocity.to_array(),
+                        health: body.health,
+                        category: body.category,
+                        player: body.player,
+                        held_item,
+                        holding_food,
+                    }
+                })
+                .collect();
+            let world_view = mod_brains::TerrainWorld(self.terrain);
+            let mut pending_hits: Vec<(BodyId, Vec3)> = Vec::new();
+            if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(entity) {
+                let last_attacker = mb.last_attacker;
+                for (i, slot) in mb.slots.iter_mut().enumerate() {
+                    let active = selected == Some(Mod(i as u8));
+                    let input = sc_mod_api::BrainInput {
+                        id,
+                        seed: slot.seed,
+                        active,
+                        dt,
+                        game_time: self.frame.game_time,
+                        sky_light: self.sky,
+                        position: me.position.to_array(),
+                        velocity: me.velocity.to_array(),
+                        forward: me.rotation.forward().to_array(),
+                        size: size.to_array(),
+                        health: me.health,
+                        health_change: change,
+                        standing,
+                        climbing: false,
+                        immersion,
+                        chase_mask: cp.as_ref().map_or(0, |p| p.mask),
+                        flee_mask: 0,
+                        path_stuck: b.path.stuck,
+                        path_idle: b.path.target.point.is_none(),
+                        hit_moment: hit,
+                        last_attacker,
+                        nearby: nearby.clone(),
+                    };
+                    let ctx = sc_mod_api::BrainContext {
+                        input: &input,
+                        world: &world_view,
+                    };
+                    let mut pilot = sc_mod_api::Pilot::default();
+                    let next = slot.brain.update(&ctx, &mut pilot);
+                    slot.importance = if next.is_finite() && next > 0. {
+                        next
+                    } else {
+                        0.
+                    };
+                    if !active {
+                        slot.last_move = None;
+                        continue;
+                    }
+                    match pilot.movement {
+                        sc_mod_api::MoveIntent::Keep => {}
+                        sc_mod_api::MoveIntent::Stop => {
+                            b.path.stop(&mut n.pilot, me.position);
+                            slot.last_move = None;
+                        }
+                        sc_mod_api::MoveIntent::MoveTo(order) => {
+                            if mod_brains::finite3(order.point)
+                                && order.speed.is_finite()
+                                && order.range.is_finite()
+                            {
+                                let dest = Vec3::from_array(order.point);
+                                let changed = b.path.target.point.is_none()
+                                    || slot.last_move.is_none_or(|prev| {
+                                        Vec3::from_array(prev.point).distance_squared(dest) > 0.0625
+                                            || (prev.speed - order.speed).abs() > 0.05
+                                            || (prev.range - order.range).abs() > 0.05
+                                            || prev.max_positions != order.max_positions
+                                    });
+                                if changed {
+                                    b.path.set_search(
+                                        sc_world::navigation::Target {
+                                            point: Some(dest),
+                                            speed: order.speed.clamp(0., 1.5),
+                                            range: order.range.max(0.1),
+                                            ..Default::default()
+                                        },
+                                        order.max_positions as usize,
+                                        false,
+                                    );
+                                    slot.last_move = Some(order);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(p) = pilot.look_at.filter(|&p| mod_brains::finite3(p)) {
+                        n.look_at = Some(Vec3::from_array(p));
+                    }
+                    if pilot.jump.is_finite() && pilot.jump > 0. {
+                        n.collision_jump = n.collision_jump.max(pilot.jump.clamp(0., 1.));
+                    }
+                    if let Some(api_target) = pilot.attack {
+                        let target_id = mod_brains::from_api_id(api_target);
+                        if let Some(target_body) = frames.get(&target_id).cloned() {
+                            if !bodies.iter().any(|body| body.id == target_id) {
+                                bodies.push(target_body.clone());
+                            }
+                            if creature_chase::in_range(&me, &target_body, &bodies) {
+                                n.attack_order = true;
+                            }
+                            if has_combat
+                                && hit
+                                && let Some((hit_id, point)) = creature_chase::get_hit(
+                                    self.terrain,
+                                    &me,
+                                    &target_body,
+                                    &bodies,
+                                    reach,
+                                )
+                            {
+                                pending_hits.push((hit_id, point));
+                            }
+                        }
+                    }
+                }
+            }
+            for (hit_id, point) in pending_hits {
+                self.apply_melee_hit(
+                    &mut n.combat,
+                    seed,
+                    &me,
+                    mass,
+                    &name,
+                    frames,
+                    hit_id,
+                    point,
+                    me.rotation.forward(),
+                );
+                voices.push(creature_chase::Voice::Attack);
+            }
         }
         let mut stubborn_refused = false;
         if mount_active && let Some(steed) = n.steed.as_mut() {
@@ -1220,6 +1434,36 @@ impl Engine<'_> {
         entity(self.ecs, id)
             .and_then(|entity| self.ecs.get::<Life>(entity))
             .map_or(0., |life| life.health)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn apply_melee_hit(
+        &mut self,
+        combat: &mut Option<sc_world::combat::Miner>,
+        seed: u32,
+        me: &Body,
+        mass: f32,
+        template: &str,
+        frames: &mut BTreeMap<BodyId, Body>,
+        target: BodyId,
+        point: Vec3,
+        direction: Vec3,
+    ) -> f32 {
+        let miner = combat.get_or_insert_with(|| sc_world::combat::Miner::new(seed ^ 0x4d494e52));
+        let health = self.npc_melee(
+            &sc_world::npc_combat::Source {
+                body: me,
+                mass,
+                template,
+            },
+            miner,
+            target,
+            point,
+            direction,
+        );
+        if let Some(body) = frames.get_mut(&target) {
+            body.health = health;
+        }
+        health
     }
     fn npc_melee(
         &mut self,

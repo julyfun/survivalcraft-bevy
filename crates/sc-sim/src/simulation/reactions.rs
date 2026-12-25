@@ -126,6 +126,7 @@ type Data = (
     &'static mut CreatureBehavior,
     &'static CreatureProjection,
     Option<&'static BodyPending>,
+    Option<&'static mut mod_brains::ModBrains>,
 );
 type Creatures<'w, 's> = Query<'w, 's, Data, With<Simulated>>;
 fn navigation(
@@ -161,7 +162,7 @@ fn herd_help(
     };
     let mut save = false;
     // Recruitment has no RNG and includes dead/cold bodies, as in the source.
-    for (identity, kind, body, _, facing, mut behavior, _, _) in creatures.iter_mut() {
+    for (identity, kind, body, _, facing, mut behavior, _, _, _) in creatures.iter_mut() {
         let Some(herd) = context
             .defs
             .milking
@@ -208,9 +209,13 @@ fn attacked(
     let Some(&entity) = context.identities.creatures.get(&id) else {
         return save;
     };
-    let Ok((_, kind, _, _, facing, mut behavior, _, _)) = creatures.get_mut(entity) else {
+    let Ok((_, kind, _, _, facing, mut behavior, _, _, mod_brains)) = creatures.get_mut(entity)
+    else {
         return save;
     };
+    if let Some(mut mb) = mod_brains {
+        mb.last_attacker = Some(mod_brains::to_api_id(attacker));
+    }
     let run = context
         .defs
         .fear
@@ -265,7 +270,8 @@ fn noise(
         let Some(&entity) = context.identities.creatures.get(&id) else {
             continue;
         };
-        let Ok((_, kind, body, life, facing, mut behavior, _, pending)) = creatures.get_mut(entity)
+        let Ok((_, kind, body, life, facing, mut behavior, _, pending, _)) =
+            creatures.get_mut(entity)
         else {
             continue;
         };
@@ -301,7 +307,13 @@ fn noise(
     }
 }
 fn removed(creatures: &mut Creatures, id: BodyId, last: Option<&creature_chase::Body>) {
-    for (_, _, _, _, _, mut behavior, _, _) in creatures.iter_mut() {
+    let api_id = mod_brains::to_api_id(id);
+    for (_, _, _, _, _, mut behavior, _, _, mod_brains) in creatures.iter_mut() {
+        if let Some(mut mb) = mod_brains
+            && mb.last_attacker == Some(api_id)
+        {
+            mb.last_attacker = None;
+        }
         if let Some(n) = behavior.navigation.as_mut() {
             if let Some(fear) = n.fear.as_mut() {
                 fear.entity_removed(id);
@@ -314,7 +326,7 @@ fn removed(creatures: &mut Creatures, id: BodyId, last: Option<&creature_chase::
 }
 fn food(creatures: &mut Creatures, context: &Context, events: Vec<pickables::Event>) {
     for event in events {
-        for (identity, kind, body, _, facing, mut behavior, _, _) in creatures.iter_mut() {
+        for (identity, kind, body, _, facing, mut behavior, _, _, _) in creatures.iter_mut() {
             let name = kind.model.as_str();
             let Some(profile) = context.defs.animal_food.get(name) else {
                 continue;
@@ -526,7 +538,7 @@ fn process(
                 let Some(&entity) = identities.creatures.get(&creature) else {
                     continue;
                 };
-                let Ok((_, kind, _, _, facing, mut behavior, projection, _)) =
+                let Ok((_, kind, _, _, facing, mut behavior, projection, _, _)) =
                     creatures.get_mut(entity)
                 else {
                     continue;

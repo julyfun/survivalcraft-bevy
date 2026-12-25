@@ -911,7 +911,19 @@ pub(super) fn spawn_creature_bundle(
     if world.resource::<Identities>().creatures.contains_key(&id) {
         return Err(format!("Duplicate creature identity {id}"));
     }
+    let entries = world
+        .get_resource::<super::mod_brains::BrainRegistry>()
+        .and_then(|r| r.get(&bundle.creature.model))
+        .filter(|e| !e.is_empty())
+        .map(<[_]>::to_vec);
+    let seed = world.get_resource::<super::Rules>().map_or(0, |r| r.seed);
     let mut entity = world.spawn((bundle, super::Simulated));
+    if let Some(entries) = entries {
+        entity.insert(super::mod_brains::ModBrains::from_entries(
+            &entries,
+            seed ^ id as u32,
+        ));
+    }
     if pending {
         entity.insert(BodyPending);
     }

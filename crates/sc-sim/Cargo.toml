@@ -10,6 +10,7 @@ web-preview = []
 
 [dependencies]
 sc-core = { path = "../sc-core" }
+sc-mod-api = { workspace = true }
 sc-electric = { path = "../sc-electric" }
 sc-world = { path = "../sc-world" }
 bevy = { workspace = true }

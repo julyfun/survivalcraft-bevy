@@ -1,8 +1,17 @@
 //! Compile-time composition for the authority and presentation apps.
 
-pub(super) fn register() {
+const AUTHORITY_OPTIONS: &[sc_world::extensions::WorldOption] = &[
     #[cfg(feature = "wind")]
-    sc_sim::simulation::register_authority_plugins(&[sc_wind::ENABLED], sc_wind::authority);
+    sc_wind::ENABLED,
+];
+
+fn authority(_app: &mut bevy::app::App) {
+    #[cfg(feature = "wind")]
+    sc_wind::authority(_app);
+}
+
+pub(super) fn register() {
+    sc_sim::simulation::register_authority_plugins(AUTHORITY_OPTIONS, authority);
 }
 
 #[cfg(feature = "client")]

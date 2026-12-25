@@ -45,6 +45,7 @@ pub enum Behavior {
     FlyEscape,
     SwimEscape,
     Mount,
+    Mod(u8),
 }
 
 pub fn selected<const N: usize>(alive: bool, levels: [f32; N]) -> Option<usize> {

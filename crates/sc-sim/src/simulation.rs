@@ -24,6 +24,7 @@ pub mod items;
 pub mod life;
 pub mod melee;
 pub mod mining;
+pub mod mod_brains;
 pub mod models;
 pub mod motion;
 pub mod moving;
@@ -1176,6 +1177,14 @@ impl AuthorityWorld {
     }
     pub fn combat_profiles(&self) -> &sc_world::combat::Profiles {
         self.world.resource::<sc_world::combat::Profiles>()
+    }
+    pub fn brain_registry(&self) -> &mod_brains::BrainRegistry {
+        self.world.resource::<mod_brains::BrainRegistry>()
+    }
+    pub fn brain_registry_mut(&mut self) -> &mut mod_brains::BrainRegistry {
+        self.world
+            .resource_mut::<mod_brains::BrainRegistry>()
+            .into_inner()
     }
 }
 #[cfg(test)]
