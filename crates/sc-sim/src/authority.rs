@@ -207,6 +207,8 @@ struct Stored {
     world_settings: Option<sc_world::world_browser::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     world_rules: Option<sc_world::world_rules::Rules>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mods: Vec<sc_world::mods::SavedMod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +260,7 @@ pub struct Core {
     pub local_owner: Option<PlayerId>,
     pub world_id: [u8; 16],
     pub online: Option<sc_world::server_management::Identity>,
+    pub active_mods: Vec<sc_world::mods::LoadedMod>,
     chat_limiters: BTreeMap<PlayerId, sc_world::chat::RateLimiter>,
     #[cfg(target_arch = "wasm32")]
     adventure_baseline: Option<Vec<u8>>,
@@ -437,11 +440,40 @@ impl Core {
 
     fn build(
         config: Config,
-        catalog: Catalog,
+        mut catalog: Catalog,
         saved: Option<Stored>,
         preload_chunks: bool,
         continent: sc_core::noise::Continent,
     ) -> Result<Self, String> {
+        let active_mods = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                match sc_world::mods::mods_dir_for_save(&config.save) {
+                    Some(mods_dir) => match saved.as_ref() {
+                        Some(save) => sc_world::mods::load_saved_mods(&mods_dir, &save.mods)?,
+                        None => sc_world::mods::discover_server_mods(&mods_dir)?,
+                    },
+                    None if saved.as_ref().is_some_and(|s| !s.mods.is_empty()) => {
+                        return Err("Saved world requires mods, but no save directory is available".into());
+                    }
+                    None => Vec::new(),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                if saved.as_ref().is_some_and(|s| !s.mods.is_empty()) {
+                    return Err("Saved world requires mods unsupported on wasm32".into());
+                }
+                Vec::new()
+            }
+        };
+        if !active_mods.is_empty() {
+            let mut defs: Vec<_> = catalog.creatures.extra().to_vec();
+            for m in &active_mods {
+                defs.extend(m.creatures.iter().cloned());
+            }
+            catalog.creatures = catalog.creatures.base().extend(&defs)?;
+        }
         let mut world = Terrain::with_continent(config.seed, config.flat, continent);
         *world.storage_mut() = region_store::Store::open(
             &config.save,
@@ -482,6 +514,7 @@ impl Core {
                 None => sc_world::server_management::random()?,
             },
             online: saved.as_ref().and_then(|saved| saved.online.clone()),
+            active_mods,
             chat_limiters: BTreeMap::new(),
             #[cfg(target_arch = "wasm32")]
             adventure_baseline: None,
@@ -1139,6 +1172,11 @@ impl Core {
             players: self.simulation.connected().len(),
             character: None,
             managed,
+            mods: self
+                .active_mods
+                .iter()
+                .map(sc_world::mods::LoadedMod::summary)
+                .collect(),
         }
     }
 
@@ -1723,6 +1761,11 @@ impl Core {
             electric_memory: self.simulation.circuit().state.persistent.save(),
             world_settings: self.simulation.world_settings().cloned(),
             world_rules: self.simulation.world_rules().cloned(),
+            mods: self
+                .active_mods
+                .iter()
+                .map(sc_world::mods::LoadedMod::saved_mod)
+                .collect(),
             source: self.storage.source.clone(),
             online: self.online.clone(),
             world_id: self.world_id,

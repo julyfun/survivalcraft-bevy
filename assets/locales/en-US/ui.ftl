@@ -649,3 +649,5 @@ ui-character-key-invalid = Invalid key (expected 64 hex chars).
 ui-player-login = Sign In
 ui-player-login-prompt = Paste your character key to sign in.
 ui-player-login-confirm = Sign In
+ui-server-mod-download-title = Download Server Mods
+ui-server-mod-download-prompt = Download required server content before joining? { $mods }

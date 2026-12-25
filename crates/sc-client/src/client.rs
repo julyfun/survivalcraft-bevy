@@ -38,6 +38,7 @@ struct HandshakeOptions<'a> {
     expected_world: Option<[u8; 16]>,
     credentials: Option<&'a Path>,
     join_password: Option<String>,
+    allow_mod_download: bool,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
@@ -51,7 +52,12 @@ struct RemoteConnection {
 
 type ReconnectResult = Result<(Client, Welcome), String>;
 #[cfg(not(target_arch = "wasm32"))]
-type JoinInspection = (Option<Vec<u8>>, Option<String>, Option<[u8; 16]>);
+type JoinInspection = (
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<[u8; 16]>,
+    Vec<sc_world::mods::ClientModMount>,
+);
 
 struct Reconnect {
     resume_playing: bool,
@@ -130,6 +136,7 @@ pub struct Client {
 pub struct Welcome {
     pub world_id: [u8; 16],
     pub creatures: Vec<sc_world::creatures::CreatureDef>,
+    pub mods: Vec<sc_world::mods::ClientModMount>,
     pub stats: Option<sc_world::vital_stats::View>,
     pub rules: sc_world::world_rules::Rules,
     pub lightning: Option<sc_world::lightning::View>,
@@ -149,6 +156,7 @@ impl Welcome {
         Self {
             world_id: [0; 16],
             creatures: Vec::new(),
+            mods: Vec::new(),
             stats: None,
             rules: Default::default(),
             lightning: None,
@@ -303,6 +311,23 @@ impl Client {
     ) -> Result<(Self, Welcome), String> {
         Self::local_locked_with_profile(core, bind, lease, None, None)
     }
+    fn collect_local_mods(core: &Core) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
+        let mut mounts: Vec<_> = core
+            .active_mods
+            .iter()
+            .map(sc_world::mods::LoadedMod::client_mount)
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(mods_dir) = sc_world::mods::mods_dir_for_save(&core.storage.save) {
+            for client_mod in sc_world::mods::discover_client_only_mods(&mods_dir)? {
+                if !mounts.iter().any(|m| m.id == client_mod.id) {
+                    mounts.push(client_mod);
+                }
+            }
+        }
+        Ok(mounts)
+    }
+
     pub fn local_locked_with_profile(
         core: Core,
         bind: Option<std::net::SocketAddr>,
@@ -310,6 +335,7 @@ impl Client {
         profile: Option<(String, bool, String)>,
         resume_override: Option<String>,
     ) -> Result<(Self, Welcome), String> {
+        let local_mods = Self::collect_local_mods(&core)?;
         let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
         let profile = profile.unwrap_or_else(|| {
             (
@@ -318,7 +344,7 @@ impl Client {
                 sc_core::player_profile::default_skin(false).into(),
             )
         });
-        Self::handshake(
+        let (client, mut welcome) = Self::handshake(
             io,
             Some(host),
             profile,
@@ -326,7 +352,9 @@ impl Client {
                 token: resume_override.or(resume),
                 ..Default::default()
             },
-        )
+        )?;
+        welcome.mods = local_mods;
+        Ok((client, welcome))
     }
     /// Called by the lifecycle worker or final app drop. Flush requests and observe the
     /// Save result before Goodbye; the owned ServerApp then performs its final
@@ -402,8 +430,9 @@ impl Client {
         core: Core,
         bind: Option<std::net::SocketAddr>,
     ) -> Result<(Self, Welcome), String> {
+        let local_mods = Self::collect_local_mods(&core)?;
         let (host, io, resume) = LocalHost::start(core, bind)?;
-        Self::handshake(
+        let (client, mut welcome) = Self::handshake(
             io,
             Some(host),
             ("Player".into(), false, String::new()),
@@ -411,7 +440,9 @@ impl Client {
                 token: resume,
                 ..Default::default()
             },
-        )
+        )?;
+        welcome.mods = local_mods;
+        Ok((client, welcome))
     }
     pub fn remote(
         address: std::net::SocketAddr,
@@ -451,6 +482,33 @@ impl Client {
         join_password: Option<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Welcome), String> {
+        Self::remote_with_options(
+            address,
+            profile,
+            credentials,
+            token,
+            auto_resume,
+            manual_resume,
+            expected_world,
+            join_password,
+            false,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn remote_with_options(
+        address: std::net::SocketAddr,
+        profile: (String, bool, String),
+        credentials: &Path,
+        token: Option<String>,
+        auto_resume: bool,
+        manual_resume: bool,
+        expected_world: Option<[u8; 16]>,
+        join_password: Option<String>,
+        allow_mod_download: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(Self, Welcome), String> {
         Self::handshake(
             ClientIo::connect(address)?,
             None,
@@ -462,6 +520,7 @@ impl Client {
                 expected_world,
                 credentials: Some(credentials),
                 join_password,
+                allow_mod_download,
                 cancel,
             },
         )
@@ -479,19 +538,27 @@ impl Client {
             expected_world,
             credentials,
             join_password,
+            allow_mod_download,
             cancel,
         } = options;
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
             return Err("Connection canceled".into());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let (sealed_join_password, used_join_password, discovered_world) = if host.is_none()
-            && let Some(cred_path) = credentials
-        {
-            Self::inspect_for_join(&mut io, cred_path, join_password, cancel)?
-        } else {
-            (None, None, None)
-        };
+        let (sealed_join_password, used_join_password, discovered_world, mod_mounts) =
+            if host.is_none()
+                && let Some(cred_path) = credentials
+            {
+                Self::inspect_for_join(
+                    &mut io,
+                    cred_path,
+                    join_password,
+                    allow_mod_download,
+                    cancel,
+                )?
+            } else {
+                (None, None, None, Vec::new())
+            };
         #[cfg(not(target_arch = "wasm32"))]
         if host.is_none()
             && credentials.is_some()
@@ -501,9 +568,13 @@ impl Client {
             return Err("Server returned a different world".into());
         }
         #[cfg(target_arch = "wasm32")]
-        let (sealed_join_password, discovered_world): (Option<Vec<u8>>, Option<[u8; 16]>) = {
-            let _ = join_password;
-            (None, None)
+        let (sealed_join_password, discovered_world, mod_mounts): (
+            Option<Vec<u8>>,
+            Option<[u8; 16]>,
+            Vec<sc_world::mods::ClientModMount>,
+        ) = {
+            let _ = (join_password, allow_mod_download);
+            (None, None, Vec::new())
         };
         let token = if auto_resume && token.is_none() {
             #[cfg(not(target_arch = "wasm32"))]
@@ -580,7 +651,8 @@ impl Client {
                             return Err("Connection canceled".into());
                         }
                         incoming.extend(messages);
-                        let (mut client, welcome, _) = Self::accept(io, host, m, incoming)?;
+                        let (mut client, mut welcome, _) = Self::accept(io, host, m, incoming)?;
+                        welcome.mods = mod_mounts;
                         if let Some(remote) = &mut client.remote {
                             remote.credentials = credentials.map(Path::to_path_buf);
                         }
@@ -614,10 +686,123 @@ impl Client {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn resolve_join_mods(
+        io: &mut ClientIo,
+        credentials: &Path,
+        world_mods: &[sc_world::mods::ModSummary],
+        allow_mod_download: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
+        let save_root = credentials.parent().filter(|p| !p.as_os_str().is_empty());
+        let mut mounts = Vec::new();
+        if !world_mods.is_empty() {
+            if world_mods.len() > sc_world::mods::MAX_SERVER_MODS {
+                return Err("Server advertised too many mods".into());
+            }
+            let mut seen_ids = BTreeSet::new();
+            for summary in world_mods {
+                if !sc_world::mods::valid_mod_id(&summary.id)
+                    || !sc_world::mods::valid_version(&summary.version)
+                    || !sc_world::mods::valid_hash(&summary.content_hash)
+                    || !seen_ids.insert(summary.id.as_str())
+                {
+                    return Err("Server advertised an invalid or duplicate mod entry".into());
+                }
+            }
+            let cache_root = save_root
+                .ok_or("Missing save directory for mod cache")?
+                .join("mod_cache");
+            let mut by_id = HashMap::new();
+            let mut uncached = Vec::new();
+            for summary in world_mods {
+                if let Some(mount) = sc_world::mods::verify_cached_mod(&cache_root, summary) {
+                    by_id.insert(summary.id.clone(), mount);
+                } else {
+                    uncached.push(summary);
+                }
+            }
+            if !uncached.is_empty() && !allow_mod_download {
+                let list = uncached
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "{} v{} ({})",
+                            m.id,
+                            m.version,
+                            sc_world::world_browser::format_size(m.size_bytes, 3)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!("ui-server-mod-download-required:{list}"));
+            }
+            for summary in uncached {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                    return Err("Connection canceled".into());
+                }
+                io.send(&ClientMessage::FetchMod {
+                    id: summary.id.clone(),
+                    content_hash: summary.content_hash.clone(),
+                })?;
+                let started = Instant::now();
+                let mut fetched = None;
+                while started.elapsed() < Duration::from_secs(15) {
+                    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                        return Err("Connection canceled".into());
+                    }
+                    for message in io.receive()? {
+                        match message {
+                            ServerMessage::Error(error) => return Err(error),
+                            ServerMessage::ModBundle {
+                                id,
+                                content_hash,
+                                data,
+                            } => {
+                                if id != summary.id || content_hash != summary.content_hash {
+                                    return Err("Server returned unexpected mod bundle".into());
+                                }
+                                let bytes = sc_world::mods::decode_base64(&data)?;
+                                fetched = Some(sc_world::mods::unpack_client_bundle_to_cache(
+                                    &bytes,
+                                    &summary.id,
+                                    &summary.content_hash,
+                                    &cache_root,
+                                )?);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if fetched.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                let mount = fetched.ok_or("Server mod download timed out")?;
+                by_id.insert(summary.id.clone(), mount);
+            }
+            for summary in world_mods {
+                if let Some(mount) = by_id.remove(&summary.id) {
+                    mounts.push(mount);
+                }
+            }
+        }
+        if let Some(root) = save_root {
+            for client_mod in sc_world::mods::discover_client_only_mods(&root.join("mods"))? {
+                if !mounts.iter().any(|m| m.id == client_mod.id) {
+                    mounts.push(client_mod);
+                }
+            }
+        }
+        Ok(mounts)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn inspect_for_join(
         io: &mut ClientIo,
         credentials: &Path,
         join_password: Option<String>,
+        allow_mod_download: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<JoinInspection, String> {
         use sc_server::server_management::{JoinAccess, seal_join_password};
@@ -640,32 +825,50 @@ impl Client {
                             if world.rules.join_access == JoinAccess::NotAllowed {
                                 return Err("ui-server-join-not-allowed".into());
                             }
-                            if world.rules.join_access == JoinAccess::PasswordRequired {
-                                let password = join_password
-                                    .filter(|p| !p.is_empty())
-                                    .or_else(|| {
-                                        sc_server::server_connection::read_join_password(
-                                            credentials,
-                                        )
-                                    })
-                                    .ok_or("ui-server-join-password-required")?;
-                                let sealed = seal_join_password(challenge, &password)?;
-                                return Ok((Some(sealed), Some(password), Some(world.id)));
-                            }
-                            return Ok((None, None, Some(world.id)));
+                            let (sealed, used_password) =
+                                if world.rules.join_access == JoinAccess::PasswordRequired {
+                                    let password = join_password
+                                        .filter(|p| !p.is_empty())
+                                        .or_else(|| {
+                                            sc_server::server_connection::read_join_password(
+                                                credentials,
+                                            )
+                                        })
+                                        .ok_or("ui-server-join-password-required")?;
+                                    (Some(seal_join_password(challenge, &password)?), Some(password))
+                                } else {
+                                    (None, None)
+                                };
+                            let mounts = Self::resolve_join_mods(
+                                io,
+                                credentials,
+                                &world.mods,
+                                allow_mod_download,
+                                cancel,
+                            )?;
+                            return Ok((sealed, used_password, Some(world.id), mounts));
                         }
                         if credentials.with_extension("public-key").exists() {
                             return Err("ui-server-key-changed".into());
                         }
                         let Some(world) = status.world else {
-                            return Ok((None, None, None));
+                            return Ok((None, None, None, Vec::new()));
                         };
                         return match world.rules.join_access {
                             JoinAccess::NotAllowed => Err("ui-server-join-not-allowed".into()),
                             JoinAccess::PasswordRequired => {
                                 Err("ui-server-join-password-required".into())
                             }
-                            JoinAccess::Allowed => Ok((None, None, Some(world.id))),
+                            JoinAccess::Allowed => {
+                                let mounts = Self::resolve_join_mods(
+                                    io,
+                                    credentials,
+                                    &world.mods,
+                                    allow_mod_download,
+                                    cancel,
+                                )?;
+                                Ok((None, None, Some(world.id), mounts))
+                            }
                         };
                     }
                     _ => {}
@@ -759,6 +962,7 @@ impl Client {
             Welcome {
                 world_id,
                 creatures,
+                mods: Vec::new(),
                 stats,
                 rules,
                 lightning,

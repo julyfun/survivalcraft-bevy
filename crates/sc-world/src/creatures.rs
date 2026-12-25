@@ -104,7 +104,7 @@ fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
     }
 }
 
-fn valid_asset_ref(path: &str) -> bool {
+fn valid_plain_asset_ref(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
         && !path.starts_with('/')
@@ -112,6 +112,13 @@ fn valid_asset_ref(path: &str) -> bool {
         && path
             .split('/')
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+fn valid_asset_ref(path: &str) -> bool {
+    valid_plain_asset_ref(path)
+        || path
+            .split_once(':')
+            .is_some_and(|(ns, rel)| crate::mods::valid_mod_id(ns) && valid_plain_asset_ref(rel))
 }
 
 fn patch_entry<T: Serialize + DeserializeOwned>(
@@ -1120,6 +1127,13 @@ mod tests {
             &json!({ "udder": { "regeneration": 100.0, "last": 0.0, "removed": null } }),
         );
         assert_eq!(target, json!({ "udder": { "regeneration": 100.0, "last": 0.0 } }));
+
+        // Namespaced mod visual paths are allowed with valid mod IDs and safe relative paths.
+        assert!(valid_asset_ref("fox:Textures/Creatures/Fox"));
+        assert!(valid_asset_ref("fox:Wolf"));
+        for bad_ns in ["C:/evil", "c:evil", "fox:../evil", "fox:/abs"] {
+            assert!(!valid_asset_ref(bad_ns), "expected rejection for {bad_ns}");
+        }
 
         // Visual asset path validation rejects traversal and empty textures.
         for bad_visual in [

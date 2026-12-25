@@ -123,30 +123,71 @@ pub fn clear(world: &mut World) {
     {
         catalog.creatures = catalog.creatures.base().clone();
     }
+    if let Some(mod_assets) = world.get_resource::<sc_client::asset_pack::ModAssetRoots>() {
+        mod_assets.clear();
+    }
+    if let Some(mut locale) = world.get_resource_mut::<sc_i18n::i18n::I18n>() {
+        locale.clear_mod_locales();
+    }
     let menu = Welcome::menu();
     let replica = menu.replica(world.resource::<sc_world::catalog::Catalog>());
     world.insert_resource(replica);
     let session = loading_session(world, &menu, false);
     world.insert_resource(session);
 }
+pub fn apply_welcome_mods(
+    catalog: &mut sc_world::catalog::Catalog,
+    mod_assets: Option<&sc_client::asset_pack::ModAssetRoots>,
+    locale: Option<&mut sc_i18n::i18n::I18n>,
+    welcome: &Welcome,
+) -> Result<(), String> {
+    let previous = catalog.creatures.clone();
+    if !welcome.creatures.is_empty() || !catalog.creatures.extra().is_empty() {
+        catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;
+    }
+    if let Some(locale) = locale {
+        let overlays: Vec<_> = welcome
+            .mods
+            .iter()
+            .map(|m| (m.locale_en.as_deref(), m.locale_zh.as_deref()))
+            .collect();
+        if let Err(error) = locale.set_mod_locales(&overlays) {
+            catalog.creatures = previous;
+            return Err(error);
+        }
+    }
+    if let Some(mod_assets) = mod_assets {
+        mod_assets.set_roots(
+            welcome
+                .mods
+                .iter()
+                .map(|m| (m.id.clone(), m.root.join("assets"))),
+        );
+    }
+    Ok(())
+}
+
 pub fn enter(
     world: &mut World,
     mut client: sc_client::client::Client,
     welcome: Welcome,
 ) -> Result<(), String> {
-    if let Some(catalog) = world.get_resource::<sc_world::catalog::Catalog>()
-        && (!welcome.creatures.is_empty() || !catalog.creatures.extra().is_empty())
-    {
-        let extended = match catalog.creatures.base().extend(&welcome.creatures) {
-            Ok(creatures) => creatures,
-            Err(error) => {
-                let _ = client.shutdown();
-                return Err(error);
+    let applied = if world.contains_resource::<sc_world::catalog::Catalog>() {
+        world.resource_scope(|world, mut catalog: Mut<sc_world::catalog::Catalog>| {
+            let mod_assets = world.get_resource::<sc_client::asset_pack::ModAssetRoots>().cloned();
+            match world.get_resource_mut::<sc_i18n::i18n::I18n>() {
+                Some(mut locale) => {
+                    apply_welcome_mods(&mut catalog, mod_assets.as_ref(), Some(&mut locale), &welcome)
+                }
+                None => apply_welcome_mods(&mut catalog, mod_assets.as_ref(), None, &welcome),
             }
-        };
-        world
-            .resource_mut::<sc_world::catalog::Catalog>()
-            .creatures = extended;
+        })
+    } else {
+        Ok(())
+    };
+    if let Err(error) = applied {
+        let _ = client.shutdown();
+        return Err(error);
     }
     if let Some(mut ready) = world.get_resource_mut::<sc_render::world_ready::Bridge>() {
         ready.invalidate();

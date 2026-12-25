@@ -642,3 +642,5 @@ ui-character-key-invalid = 密钥格式无效（需为 64 位十六进制字符�
 ui-player-login = 登录角色
 ui-player-login-prompt = 粘贴你的角色密钥以登录已有角色。
 ui-player-login-confirm = 确定
+ui-server-mod-download-title = 下载服务器模组
+ui-server-mod-download-prompt = 加入前需下载该服务器的数据与素材：{ $mods }

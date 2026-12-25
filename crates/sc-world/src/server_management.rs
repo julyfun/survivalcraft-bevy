@@ -116,6 +116,8 @@ pub struct WorldInfo {
     pub players: usize,
     pub character: Option<CharacterSummary>,
     pub managed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<crate::mods::ModSummary>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

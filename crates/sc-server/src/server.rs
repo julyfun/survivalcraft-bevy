@@ -1373,6 +1373,25 @@ impl Runtime {
                         }
                     }
                     #[cfg(not(target_arch = "wasm32"))]
+                    ClientMessage::FetchMod { id, content_hash } if peer.id.is_none() => {
+                        let reply = if let Some(found) = self.core.active_mods.iter().find(|m| {
+                            m.manifest.id == id && m.content_hash == content_hash
+                        }) {
+                            ServerMessage::ModBundle {
+                                id,
+                                content_hash,
+                                data: sc_world::mods::encode_base64(&found.client_bundle),
+                            }
+                        } else {
+                            ServerMessage::Error("Requested mod bundle is unavailable".into())
+                        };
+                        let failed = matches!(reply, ServerMessage::Error(_));
+                        if peer.io.send(&reply).is_err() || failed {
+                            dead.push(i);
+                            break;
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
                     ClientMessage::ManageServer { ciphertext } if peer.id.is_none() => {
                         let challenge = peer.management_challenge.take();
                         let result = self.manage(challenge, &ciphertext);

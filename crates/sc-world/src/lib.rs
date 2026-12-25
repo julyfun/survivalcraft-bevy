@@ -77,6 +77,7 @@ pub mod material_audio;
 pub mod metabolism;
 pub mod milking;
 pub mod models;
+pub mod mods;
 pub mod miner;
 pub mod movement_prediction;
 pub mod moving_blocks;

@@ -389,8 +389,16 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
-    if connection.connected && !welcome.creatures.is_empty() {
-        catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;
+    let language_preference = config_root.join("client-settings.json");
+    let mut locale = crate::plugins::locale(locale.as_deref(), Some(&language_preference))?;
+    let mod_assets = asset_pack::ModAssetRoots::default();
+    if connection.connected {
+        world_session::apply_welcome_mods(
+            &mut catalog,
+            Some(&mod_assets),
+            Some(&mut locale),
+            &welcome,
+        )?;
     }
     let mut game = Session::from_welcome(&welcome);
     game.allow_intro = connection.connected && connect_address.is_none() && source.is_none();
@@ -417,15 +425,12 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if connection.connected {
         browser.begin_entry(&mut game);
     }
-    let language_preference = config_root.join("client-settings.json");
-    let locale = crate::plugins::locale(locale.as_deref(), Some(&language_preference))?;
     let resolution: bevy::window::WindowResolution = (1180, 720).into();
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(pack) = presentation_pack {
-        asset_pack::install(&mut app, assets.clone(), pack)?;
-    }
-    app.insert_resource(world_ready::Diagnostics(false))
+    asset_pack::install_with_mods(&mut app, assets.clone(), presentation_pack, mod_assets.clone())?;
+    app.insert_resource(mod_assets)
+        .insert_resource(world_ready::Diagnostics(false))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(CaptureWindow(false))

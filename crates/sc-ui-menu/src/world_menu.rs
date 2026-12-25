@@ -266,6 +266,10 @@ pub struct Browser {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     storage: web::Storage,
     connecting: Option<ServerTarget>,
+    connecting_profile: Option<JoinProfile>,
+    connecting_join_password: Option<String>,
+    mod_download_prompt: Option<(ServerTarget, JoinProfile, Option<String>, String)>,
+    mod_download_confirmed: bool,
     admin_prompt: Option<AdminPrompt>,
     pub player_setup: Option<PlayerForm>,
     server_address: String,
@@ -314,6 +318,10 @@ impl Browser {
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             storage: web::Storage::default(),
             connecting: None,
+            connecting_profile: None,
+            connecting_join_password: None,
+            mod_download_prompt: None,
+            mod_download_confirmed: false,
             admin_prompt: None,
             player_setup: None,
             server_address: String::new(),
@@ -573,6 +581,10 @@ impl Browser {
             self.request = None;
         }
         self.connecting = None;
+        self.connecting_profile = None;
+        self.connecting_join_password = None;
+        self.mod_download_prompt = None;
+        self.mod_download_confirmed = false;
         self.admin_prompt = None;
         self.join_password.clear();
         self.join_password_prompt = None;
@@ -715,6 +727,7 @@ pub enum MenuDialog {
     Skin(bool),
     BalanceWeaponEdit(u16),
     JoinPassword,
+    ModDownload,
     ServerPassword,
     LoginCharacterKey,
     PlayerDelete,
@@ -780,6 +793,7 @@ pub enum Action {
     SaveBalanceWeapon,
     CloseBalanceEdit,
     ConfirmJoinPassword,
+    ConfirmModDownload,
 }
 impl Action {
     fn option_enabled(self, page: Page, browser: &Browser) -> bool {
@@ -997,6 +1011,10 @@ pub fn lifecycle(world: &mut World) {
                     let mut browser = world.resource_mut::<Browser>();
                     browser.player_setup = None;
                     browser.connecting = None;
+                    browser.connecting_profile = None;
+                    browser.connecting_join_password = None;
+                    browser.mod_download_prompt = None;
+                    browser.mod_download_confirmed = false;
                     browser.join_password.clear();
                 }
                 let (client, welcome) = *connection;
@@ -1077,7 +1095,26 @@ pub fn lifecycle(world: &mut World) {
                 report_local_failure(world, failure_mode, error);
             }
             Err(error) => {
-                let target = world.resource_mut::<Browser>().connecting.take();
+                let (target, profile, pending_password) = {
+                    let mut browser = world.resource_mut::<Browser>();
+                    (
+                        browser.connecting.take(),
+                        browser.connecting_profile.take(),
+                        browser.connecting_join_password.take(),
+                    )
+                };
+                if let Some(list) = error.strip_prefix("ui-server-mod-download-required:")
+                    && let (Some(target), Some(profile)) = (target, profile)
+                {
+                    if world.resource::<Session>().page == Page::Loading {
+                        frontend::fade_to(&mut world.resource_mut::<Session>(), Page::Multiplayer);
+                    }
+                    let mut browser = world.resource_mut::<Browser>();
+                    browser.mod_download_prompt =
+                        Some((target, profile, pending_password, list.to_owned()));
+                    browser.dirty = true;
+                    return;
+                }
                 let manual_login = world
                     .resource::<Browser>()
                     .player_setup
@@ -1243,19 +1280,25 @@ fn run_desktop(world: &mut World, request: Request) {
     let failure_mode = request.failure_mode();
     if let Request::Connect(target, profile) = request {
         let credential = target.credentials(&world.resource::<Browser>().library.root);
-        let join_password = {
+        let (join_password, allow_mod_download) = {
             let mut browser = world.resource_mut::<Browser>();
+            let allow = std::mem::take(&mut browser.mod_download_confirmed);
             let value = if profile.is_manual_resume() {
                 browser.join_password.clone()
             } else {
                 std::mem::take(&mut browser.join_password)
             };
-            (!value.is_empty()).then_some(value)
+            ((!value.is_empty()).then_some(value), allow)
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        world.resource_mut::<Browser>().connecting = Some(target);
+        {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.connecting = Some(target);
+            browser.connecting_profile = Some(profile.clone());
+            browser.connecting_join_password.clone_from(&join_password);
+        }
         let expected_world = world
             .get_resource::<crate::server_directory::Directory>()
             .and_then(|dir| match target {
@@ -1271,7 +1314,7 @@ fn run_desktop(world: &mut World, request: Request) {
                 let manual = profile.is_manual_resume();
                 let auto_resume = profile.is_auto();
                 let (name, female, skin, token) = profile.into_parts();
-                let result = Client::remote_with_join_password(
+                let result = Client::remote_with_options(
                     target.address(),
                     (name, female, skin),
                     &credential,
@@ -1280,6 +1323,7 @@ fn run_desktop(world: &mut World, request: Request) {
                     manual,
                     expected_world,
                     join_password,
+                    allow_mod_download,
                     Some(&worker_cancel),
                 )
                 .map(|c| Job::World(Box::new(c)));
@@ -2094,6 +2138,8 @@ fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
         Some(MenuDialog::Skin(form.female))
     } else if browser.join_password_prompt.is_some() {
         Some(MenuDialog::JoinPassword)
+    } else if browser.mod_download_prompt.is_some() {
+        Some(MenuDialog::ModDownload)
     } else if browser.admin_prompt.is_some() {
         Some(MenuDialog::ServerPassword)
     } else if browser
@@ -2198,6 +2244,22 @@ fn message_dialog(
                 ("ui-server-cancel", Action::Back),
             ],
         ),
+        MenuDialog::ModDownload => {
+            let mods = browser
+                .mod_download_prompt
+                .as_ref()
+                .map_or("", |(_, _, _, list)| list.as_str());
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("mods", mods);
+            (
+                "ui-server-mod-download-title",
+                locale.format("ui-server-mod-download-prompt", Some(&args)),
+                &[
+                    ("ui-world-play", Action::ConfirmModDownload),
+                    ("ui-server-cancel", Action::Back),
+                ],
+            )
+        }
         MenuDialog::ServerPassword => (
             "ui-server-password",
             locale.text("ui-server-password-prompt"),
@@ -2723,6 +2785,8 @@ fn activate(
             ))
         || (browser.join_password_prompt.is_some()
             && !matches!(action, Action::ConfirmJoinPassword | Action::Back))
+        || (browser.mod_download_prompt.is_some()
+            && !matches!(action, Action::ConfirmModDownload | Action::Back))
         || directory.as_ref().is_some_and(|directory| directory.busy())
         || ((browser.delete_confirmation.is_some()
             || browser.server_delete
@@ -2763,6 +2827,16 @@ fn activate(
         Action::PlayServer if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref() {
                 play_server(&mut browser, directory, &mut game);
+            }
+        }
+        Action::ConfirmModDownload => {
+            if let Some((target, profile, password, _)) = browser.mod_download_prompt.take() {
+                if let Some(password) = password {
+                    browser.join_password = password;
+                }
+                browser.mod_download_confirmed = true;
+                browser.request = Some(Request::Connect(target, profile));
+                browser.dirty = true;
             }
         }
         Action::ConfirmJoinPassword if game.page == Page::Multiplayer => {
@@ -3473,6 +3547,11 @@ fn back(browser: &mut Browser, game: &mut Session) {
     if browser.join_password_prompt.take().is_some() {
         browser.join_password.clear();
         browser.error.clear();
+    } else if browser.mod_download_prompt.take().is_some() {
+        browser.connecting_join_password = None;
+        browser.join_password.clear();
+        browser.mod_download_confirmed = false;
+        browser.error.clear();
     } else if game.page == Page::PlayerSetup {
         if let Some(form) = browser.player_setup.as_mut()
             && (form.skin_open || form.delete_open || form.login_open)
@@ -4094,6 +4173,7 @@ mod loading_tests {
             players: 0,
             character: None,
             managed: false,
+            mods: Vec::new(),
         };
         let mut game = Session::from_welcome(&Welcome::menu());
         game.page = Page::Multiplayer;
@@ -4239,6 +4319,7 @@ mod loading_tests {
                 players: 0,
                 character: None,
                 managed: false,
+                mods: Vec::new(),
             };
             browser.open_read_only_server_properties("127.0.0.1:40101".parse().unwrap(), world, &mut game);
         }

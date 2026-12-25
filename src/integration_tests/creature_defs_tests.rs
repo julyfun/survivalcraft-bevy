@@ -378,3 +378,165 @@ fn climber_ascends_tree_walks_canopy_and_descends_with_pitch() {
     }
     assert!(reached_ground, "climber failed to descend to ground");
 }
+
+#[test]
+fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let guest_dir = tempfile::tempdir().unwrap();
+    let fox_dir = host_dir.path().join("mods/fox");
+    let write = |rel: &str, bytes: &[u8]| {
+        let p = fox_dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    write(
+        "mod.toml",
+        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 1\n",
+    );
+    write(
+        "creatures.json",
+        br#"[{"name":"fox:Fox","parent":"Wolf_Gray","tables":{"navigation":{"climb":true},"visual":{"texture":"fox:Textures/Creatures/Fox"}}}]"#,
+    );
+    write("assets/Textures/Creatures/Fox.png", b"fakepng");
+    write("locales/en-US.ftl", b"fox-title = Red Fox\n");
+    write("locales/zh-CN.ftl", "fox-title = 赤狐\n".as_bytes());
+    write("server.wasm", b"\x00asm\x01\x00\x00\x00");
+
+    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
+    let save_path = host_dir.path().join("Worlds/ModWorld/world.server.json");
+    std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
+    let cfg = Config {
+        natural_spawning: false,
+        seed: 9,
+        flat: true,
+        survival: true,
+        save: save_path,
+        source: None,
+    };
+
+    // Create, verify active mod loaded, and persist.
+    let core = Core::open(cfg.clone(), base_catalog.clone()).unwrap();
+    assert_eq!(core.active_mods.len(), 1);
+    assert!(
+        core.simulation
+            .catalog()
+            .creatures
+            .bodies
+            .contains_key("fox:Fox")
+    );
+    let content_hash = core.active_mods[0].content_hash.clone();
+    core.save().unwrap();
+    drop(core);
+
+    // Tampering with server.wasm must reject reopening the saved world.
+    write("server.wasm", b"\x00asm\x01\x00\x00\x01");
+    assert!(Core::open(cfg.clone(), base_catalog.clone()).is_err());
+
+    // Restore server.wasm and reopen cleanly.
+    write("server.wasm", b"\x00asm\x01\x00\x00\x00");
+    let core = Core::open(cfg.clone(), base_catalog.clone()).unwrap();
+
+    // Start TCP server and verify remote download requires explicit confirmation.
+    let stop = Arc::new(AtomicBool::new(false));
+    let runtime = sc_server::server::Runtime::new(
+        core,
+        Some("127.0.0.1:0".parse().unwrap()),
+        stop.clone(),
+        None,
+    )
+    .unwrap();
+    let addr = runtime.address().unwrap();
+    let thread = std::thread::spawn(move || sc_server::server::run(runtime, false));
+
+    let guest_cred = guest_dir.path().join("server.json");
+    let err = Client::remote(addr, "Guest".into(), &guest_cred)
+        .err()
+        .expect("expected confirmation prompt error");
+    assert!(
+        err.starts_with("ui-server-mod-download-required:"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !guest_dir.path().join("mod_cache").exists(),
+        "nothing may be downloaded before player confirmation"
+    );
+
+    // Confirm download: fetches bundle, verifies content_hash, omits server.wasm.
+    let (client, welcome) = Client::remote_with_options(
+        addr,
+        ("Guest".into(), false, String::new()),
+        &guest_cred,
+        None,
+        true,
+        false,
+        None,
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    let cached_root = guest_dir.path().join("mod_cache").join(&content_hash);
+    assert!(cached_root.is_dir());
+    assert!(!cached_root.join("server.wasm").exists());
+    assert!(cached_root.join("assets/Textures/Creatures/Fox.png").is_file());
+    assert_eq!(welcome.mods.len(), 1);
+    assert_eq!(welcome.mods[0].id, "fox");
+
+    let mod_assets = sc_client::asset_pack::ModAssetRoots::default();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(base_catalog)
+        .insert_resource(mod_assets)
+        .insert_resource(Session::from_welcome(&sc_client::client::Welcome::menu()))
+        .insert_resource(Terrain::new(1, true))
+        .init_resource::<sc_client::options::Options>()
+        .insert_resource(Time::<()>::default())
+        .insert_resource(Time::<Real>::default())
+        .insert_resource(sc_i18n::i18n::I18n::new(Some("zh-CN"), None).unwrap());
+
+    crate::world_session::enter(app.world_mut(), client, welcome).unwrap();
+    assert!(
+        app.world()
+            .resource::<Catalog>()
+            .creatures
+            .bodies
+            .contains_key("fox:Fox")
+    );
+    assert_eq!(
+        app.world()
+            .resource::<sc_i18n::i18n::I18n>()
+            .text("fox-title"),
+        "赤狐"
+    );
+    assert_eq!(
+        sc_render::creature_visual::texture_asset_path(
+            app.world().resource::<Catalog>(),
+            "fox:Fox"
+        )
+        .as_deref(),
+        Some("mods/fox/Textures/Creatures/Fox.png")
+    );
+
+    crate::world_session::clear(app.world_mut());
+    assert!(
+        !app.world()
+            .resource::<Catalog>()
+            .creatures
+            .bodies
+            .contains_key("fox:Fox")
+    );
+    assert!(
+        app.world()
+            .resource::<sc_i18n::i18n::I18n>()
+            .try_format("fox-title", None)
+            .is_none()
+    );
+
+    drop(app);
+    stop.store(true, Ordering::Release);
+    thread.join().unwrap().unwrap();
+
+    // Deleting the mod directory must reject reopening the saved world.
+    std::fs::remove_dir_all(&fox_dir).unwrap();
+    assert!(Core::open(cfg, Catalog::load(Path::new("assets")).unwrap()).is_err());
+}

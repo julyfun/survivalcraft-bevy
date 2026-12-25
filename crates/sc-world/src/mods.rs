@@ -1,0 +1,914 @@
+//! Runtime mod packages: manifest validation, dual BLAKE3 hashing, dependency
+//! ordering, and bounded client content archives (excluding server code).
+use crate::creatures::CreatureDef;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+pub const API_FLOOR: u32 = 1;
+pub const API_LEVEL: u32 = 1;
+pub const MAX_MOD_COMPRESSED_BYTES: usize = 1024 * 1024;
+pub const MAX_MOD_UNCOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_MOD_FILES: usize = 64;
+pub const MAX_SERVER_MODS: usize = 32;
+
+pub use crate::wire_codec::{decode_base64, encode_base64};
+
+const ARCHIVE_MAGIC: &[u8; 4] = b"SCM1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModKind {
+    ClientOnly,
+    ServerClient,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModManifest {
+    pub id: String,
+    pub version: String,
+    pub kind: ModKind,
+    pub min_api: u32,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedMod {
+    pub id: String,
+    pub version: String,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModSummary {
+    pub id: String,
+    pub version: String,
+    pub content_hash: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientModMount {
+    pub id: String,
+    pub root: PathBuf,
+    pub locale_en: Option<String>,
+    pub locale_zh: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedMod {
+    pub manifest: ModManifest,
+    pub root: PathBuf,
+    pub creatures: Vec<CreatureDef>,
+    pub wasm: Option<Vec<u8>>,
+    pub client_bundle: Vec<u8>,
+    pub full_hash: String,
+    pub content_hash: String,
+    pub locale_en: Option<String>,
+    pub locale_zh: Option<String>,
+}
+
+impl LoadedMod {
+    pub fn saved_mod(&self) -> SavedMod {
+        SavedMod {
+            id: self.manifest.id.clone(),
+            version: self.manifest.version.clone(),
+            hash: self.full_hash.clone(),
+        }
+    }
+
+    pub fn summary(&self) -> ModSummary {
+        ModSummary {
+            id: self.manifest.id.clone(),
+            version: self.manifest.version.clone(),
+            content_hash: self.content_hash.clone(),
+            size_bytes: self.client_bundle.len() as u64,
+        }
+    }
+
+    pub fn client_mount(&self) -> ClientModMount {
+        ClientModMount {
+            id: self.manifest.id.clone(),
+            root: self.root.clone(),
+            locale_en: self.locale_en.clone(),
+            locale_zh: self.locale_zh.clone(),
+        }
+    }
+}
+
+pub fn valid_mod_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (2..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+        && id != "imported"
+        && id != "mods"
+}
+
+pub fn valid_version(v: &str) -> bool {
+    let bytes = v.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && bytes.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_' | b'-' | b'+')
+        })
+}
+
+pub fn valid_rel_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 240
+        && !path.bytes().any(|b| b < 0x20)
+        && !path.contains('\\')
+        && !path.contains(':')
+        && !path.starts_with('/')
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+fn is_wasm_path(rel: &str) -> bool {
+    rel.to_ascii_lowercase().ends_with(".wasm")
+}
+
+fn allowed_rel_path(rel: &str, kind: ModKind) -> bool {
+    if !valid_rel_path(rel) {
+        return false;
+    }
+    match rel {
+        "mod.toml" | "locales/en-US.ftl" | "locales/zh-CN.ftl" => true,
+        "creatures.json" | "server.wasm" => kind == ModKind::ServerClient,
+        _ => {
+            if is_wasm_path(rel) {
+                return false;
+            }
+            rel.starts_with("assets/")
+                && Path::new(rel)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext == "glb" || ext == "png")
+        }
+    }
+}
+
+fn validate_manifest(manifest: &ModManifest) -> Result<(), String> {
+    if !valid_mod_id(&manifest.id) {
+        return Err(format!("Invalid mod id '{}'", manifest.id));
+    }
+    if !valid_version(&manifest.version) {
+        return Err(format!(
+            "Mod '{}': invalid version '{}'",
+            manifest.id, manifest.version
+        ));
+    }
+    if manifest.min_api < API_FLOOR || manifest.min_api > API_LEVEL {
+        return Err(format!(
+            "Mod '{}' requires API level {}, supported range is {}..={}",
+            manifest.id, manifest.min_api, API_FLOOR, API_LEVEL
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for dep in &manifest.dependencies {
+        if !valid_mod_id(dep) || dep == &manifest.id || !seen.insert(dep.as_str()) {
+            return Err(format!(
+                "Mod '{}': invalid or duplicate dependency '{}'",
+                manifest.id, dep
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn hash_entries<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for (path, bytes) in entries {
+        hasher.update(&(path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn parse_creatures(id: &str, bytes: &[u8]) -> Result<Vec<CreatureDef>, String> {
+    let defs: Vec<CreatureDef> = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Mod '{id}': invalid creatures.json: {e}"))?;
+    let prefix = format!("{id}:");
+    let mut names = BTreeSet::new();
+    for def in &defs {
+        let Some(suffix) = def.name.strip_prefix(&prefix) else {
+            return Err(format!(
+                "Mod '{id}': creature '{}' must use namespace '{prefix}'",
+                def.name
+            ));
+        };
+        if suffix.is_empty() || !names.insert(def.name.as_str()) {
+            return Err(format!(
+                "Mod '{id}': invalid or duplicate creature name '{}'",
+                def.name
+            ));
+        }
+    }
+    Ok(defs)
+}
+
+fn parse_locale(id: &str, path: &str, bytes: &[u8]) -> Result<String, String> {
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|e| format!("Mod '{id}': {path} is not valid UTF-8: {e}"))
+}
+
+fn collect_dir_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, Vec<u8>>,
+    total_bytes: &mut usize,
+) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot read entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        let meta =
+            fs::symlink_metadata(&path).map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("Symlinks are forbidden in mod packages: {}", path.display()));
+        }
+        if meta.is_dir() {
+            collect_dir_files(root, &path, out, total_bytes)?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(format!("Unsupported file type in mod package: {}", path.display()));
+        }
+        if out.len() >= MAX_MOD_FILES {
+            return Err(format!("Mod package exceeds file limit ({MAX_MOD_FILES})"));
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .components()
+            .map(|c| c.as_os_str().to_str().ok_or("Non-UTF-8 path in mod package"))
+            .collect::<Result<Vec<_>, _>>()?
+            .join("/");
+        if !valid_rel_path(&rel) {
+            return Err(format!("Invalid relative path in mod package: '{rel}'"));
+        }
+        let len = meta.len() as usize;
+        *total_bytes = total_bytes
+            .checked_add(len)
+            .filter(|&total| total <= MAX_MOD_UNCOMPRESSED_BYTES)
+            .ok_or_else(|| {
+                format!("Mod package exceeds uncompressed size limit ({MAX_MOD_UNCOMPRESSED_BYTES} bytes)")
+            })?;
+        let bytes = fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        if bytes.len() != len {
+            return Err(format!("File changed while reading mod package: {rel}"));
+        }
+        if out.insert(rel, bytes).is_some() {
+            return Err("Duplicate path in mod package".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_manifest(root: &Path) -> Result<(ModManifest, Vec<u8>), String> {
+    let manifest_path = root.join("mod.toml");
+    let meta = fs::symlink_metadata(&manifest_path)
+        .map_err(|e| format!("Missing or unreadable {}: {e}", manifest_path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("Invalid mod.toml at {}", manifest_path.display()));
+    }
+    if meta.len() as usize > MAX_MOD_UNCOMPRESSED_BYTES {
+        return Err("mod.toml exceeds size limit".into());
+    }
+    let bytes =
+        fs::read(&manifest_path).map_err(|e| format!("Cannot read {}: {e}", manifest_path.display()))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|e| format!("mod.toml is not valid UTF-8: {e}"))?;
+    let manifest: ModManifest =
+        toml::from_str(text).map_err(|e| format!("Invalid mod.toml in {}: {e}", root.display()))?;
+    validate_manifest(&manifest)?;
+    Ok((manifest, bytes))
+}
+
+struct ParsedPackage {
+    manifest: ModManifest,
+    creatures: Vec<CreatureDef>,
+    wasm: Option<Vec<u8>>,
+    locale_en: Option<String>,
+    locale_zh: Option<String>,
+}
+
+fn parse_package_files(
+    id: &str,
+    kind: ModKind,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<ParsedPackage, String> {
+    let Some(manifest_bytes) = files.get("mod.toml") else {
+        return Err(format!("Mod '{id}': missing mod.toml"));
+    };
+    let manifest_text = std::str::from_utf8(manifest_bytes)
+        .map_err(|e| format!("Mod '{id}': mod.toml is not valid UTF-8: {e}"))?;
+    let manifest: ModManifest =
+        toml::from_str(manifest_text).map_err(|e| format!("Mod '{id}': invalid mod.toml: {e}"))?;
+    validate_manifest(&manifest)?;
+    if manifest.id != id {
+        return Err(format!(
+            "Mod manifest id '{}' does not match expected '{id}'",
+            manifest.id
+        ));
+    }
+    if manifest.kind != kind {
+        return Err(format!("Mod '{id}': unexpected mod kind"));
+    }
+    for rel in files.keys() {
+        if !allowed_rel_path(rel, kind) {
+            return Err(format!("Mod '{id}': disallowed package file '{rel}'"));
+        }
+    }
+    let creatures = match files.get("creatures.json") {
+        Some(bytes) => parse_creatures(id, bytes)?,
+        None => Vec::new(),
+    };
+    let wasm = files.get("server.wasm").cloned();
+    let locale_en = files
+        .get("locales/en-US.ftl")
+        .map(|b| parse_locale(id, "locales/en-US.ftl", b))
+        .transpose()?;
+    let locale_zh = files
+        .get("locales/zh-CN.ftl")
+        .map(|b| parse_locale(id, "locales/zh-CN.ftl", b))
+        .transpose()?;
+    Ok(ParsedPackage {
+        manifest,
+        creatures,
+        wasm,
+        locale_en,
+        locale_zh,
+    })
+}
+
+pub fn pack_client_bundle(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+    let client_entries: Vec<_> = files
+        .iter()
+        .filter(|(rel, _)| rel.as_str() != "server.wasm")
+        .collect();
+    if client_entries.len() > MAX_MOD_FILES {
+        return Err(format!("Mod bundle exceeds file limit ({MAX_MOD_FILES})"));
+    }
+    let mut raw = Vec::new();
+    raw.extend_from_slice(ARCHIVE_MAGIC);
+    raw.extend_from_slice(&(client_entries.len() as u32).to_le_bytes());
+    for (rel, data) in client_entries {
+        if is_wasm_path(rel) || !valid_rel_path(rel) {
+            return Err(format!("Disallowed entry in client mod bundle: '{rel}'"));
+        }
+        let path_bytes = rel.as_bytes();
+        let path_len = u16::try_from(path_bytes.len())
+            .map_err(|_| "Mod entry path too long".to_owned())?;
+        let data_len =
+            u32::try_from(data.len()).map_err(|_| "Mod entry data too large".to_owned())?;
+        raw.extend_from_slice(&path_len.to_le_bytes());
+        raw.extend_from_slice(path_bytes);
+        raw.extend_from_slice(&data_len.to_le_bytes());
+        raw.extend_from_slice(data);
+        if raw.len() > MAX_MOD_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "Mod bundle exceeds uncompressed limit ({MAX_MOD_UNCOMPRESSED_BYTES} bytes)"
+            ));
+        }
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&raw).map_err(|e| e.to_string())?;
+    let compressed = encoder.finish().map_err(|e| e.to_string())?;
+    if compressed.len() > MAX_MOD_COMPRESSED_BYTES {
+        return Err(format!(
+            "Mod bundle exceeds compressed limit ({MAX_MOD_COMPRESSED_BYTES} bytes)"
+        ));
+    }
+    Ok(compressed)
+}
+
+fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], String> {
+    if input.len() < len {
+        return Err("Truncated mod bundle".into());
+    }
+    let (head, tail) = input.split_at(len);
+    *input = tail;
+    Ok(head)
+}
+
+fn unpack_entries(compressed: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    if compressed.len() > MAX_MOD_COMPRESSED_BYTES {
+        return Err(format!(
+            "Mod bundle exceeds compressed limit ({MAX_MOD_COMPRESSED_BYTES} bytes)"
+        ));
+    }
+    let mut raw = Vec::new();
+    GzDecoder::new(compressed)
+        .take((MAX_MOD_UNCOMPRESSED_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Invalid gzip mod bundle: {e}"))?;
+    if raw.len() > MAX_MOD_UNCOMPRESSED_BYTES {
+        return Err(format!(
+            "Mod bundle exceeds uncompressed limit ({MAX_MOD_UNCOMPRESSED_BYTES} bytes)"
+        ));
+    }
+    let mut input = raw.as_slice();
+    if take_bytes(&mut input, 4)? != ARCHIVE_MAGIC {
+        return Err("Invalid mod bundle magic".into());
+    }
+    let count_bytes: [u8; 4] = take_bytes(&mut input, 4)?
+        .try_into()
+        .map_err(|_| "Truncated mod bundle count".to_owned())?;
+    let count = u32::from_le_bytes(count_bytes) as usize;
+    if count > MAX_MOD_FILES {
+        return Err(format!("Mod bundle exceeds file limit ({MAX_MOD_FILES})"));
+    }
+    let mut files = BTreeMap::new();
+    let mut previous: Option<String> = None;
+    for _ in 0..count {
+        let plen_bytes: [u8; 2] = take_bytes(&mut input, 2)?
+            .try_into()
+            .map_err(|_| "Truncated mod entry path length".to_owned())?;
+        let plen = u16::from_le_bytes(plen_bytes) as usize;
+        let path_str = std::str::from_utf8(take_bytes(&mut input, plen)?)
+            .map_err(|_| "Non-UTF-8 path in mod bundle".to_owned())?
+            .to_owned();
+        if !valid_rel_path(&path_str) || is_wasm_path(&path_str) {
+            return Err(format!("Disallowed path in mod bundle: '{path_str}'"));
+        }
+        if previous.as_deref().is_some_and(|prev| prev >= path_str.as_str()) {
+            return Err("Mod bundle paths must be strictly sorted and unique".into());
+        }
+        let dlen_bytes: [u8; 4] = take_bytes(&mut input, 4)?
+            .try_into()
+            .map_err(|_| "Truncated mod entry length".to_owned())?;
+        let dlen = u32::from_le_bytes(dlen_bytes) as usize;
+        let data = take_bytes(&mut input, dlen)?.to_vec();
+        previous = Some(path_str.clone());
+        files.insert(path_str, data);
+    }
+    if !input.is_empty() {
+        return Err("Trailing bytes in mod bundle".into());
+    }
+    Ok(files)
+}
+
+fn load_server_mod_dir(root: &Path) -> Result<LoadedMod, String> {
+    let (manifest, _) = read_manifest(root)?;
+    if manifest.kind != ModKind::ServerClient {
+        return Err(format!("Mod '{}' is not a server_client mod", manifest.id));
+    }
+    let mut files = BTreeMap::new();
+    let mut total_bytes = 0usize;
+    collect_dir_files(root, root, &mut files, &mut total_bytes)?;
+    let ParsedPackage {
+        manifest,
+        creatures,
+        wasm,
+        locale_en,
+        locale_zh,
+    } = parse_package_files(&manifest.id, ModKind::ServerClient, &files)?;
+    let full_hash = hash_entries(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())));
+    let content_hash = hash_entries(
+        files
+            .iter()
+            .filter(|(k, _)| k.as_str() != "server.wasm")
+            .map(|(k, v)| (k.as_str(), v.as_slice())),
+    );
+    let client_bundle = pack_client_bundle(&files)?;
+    Ok(LoadedMod {
+        manifest,
+        root: root.to_path_buf(),
+        creatures,
+        wasm,
+        client_bundle,
+        full_hash,
+        content_hash,
+        locale_en,
+        locale_zh,
+    })
+}
+
+pub fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn verify_cached_mod(cache_root: &Path, summary: &ModSummary) -> Option<ClientModMount> {
+    if !valid_mod_id(&summary.id) || !valid_hash(&summary.content_hash) {
+        return None;
+    }
+    let root = cache_root.join(&summary.content_hash);
+    let meta = fs::symlink_metadata(&root).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let mut files = BTreeMap::new();
+    let mut total_bytes = 0usize;
+    collect_dir_files(&root, &root, &mut files, &mut total_bytes).ok()?;
+    if files.keys().any(|k| is_wasm_path(k)) {
+        return None;
+    }
+    let ParsedPackage {
+        manifest,
+        locale_en,
+        locale_zh,
+        ..
+    } = parse_package_files(&summary.id, ModKind::ServerClient, &files).ok()?;
+    let actual_hash = hash_entries(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())));
+    if actual_hash != summary.content_hash || manifest.version != summary.version {
+        return None;
+    }
+    Some(ClientModMount {
+        id: manifest.id,
+        root,
+        locale_en,
+        locale_zh,
+    })
+}
+
+pub fn unpack_client_bundle_to_cache(
+    compressed: &[u8],
+    expected_id: &str,
+    expected_content_hash: &str,
+    cache_root: &Path,
+) -> Result<ClientModMount, String> {
+    if !valid_mod_id(expected_id) || !valid_hash(expected_content_hash) {
+        return Err("Invalid mod id or content hash".into());
+    }
+    let files = unpack_entries(compressed)?;
+    let ParsedPackage {
+        manifest,
+        locale_en,
+        locale_zh,
+        ..
+    } = parse_package_files(expected_id, ModKind::ServerClient, &files)?;
+    let actual_hash = hash_entries(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())));
+    if actual_hash != expected_content_hash {
+        return Err(format!(
+            "Mod '{expected_id}': content hash mismatch (expected {expected_content_hash}, got {actual_hash})"
+        ));
+    }
+    fs::create_dir_all(cache_root).map_err(|e| e.to_string())?;
+    let target = cache_root.join(expected_content_hash);
+    let summary = ModSummary {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        content_hash: expected_content_hash.to_owned(),
+        size_bytes: compressed.len() as u64,
+    };
+    if let Some(existing) = verify_cached_mod(cache_root, &summary) {
+        return Ok(existing);
+    }
+    let staging = tempfile::tempdir_in(cache_root).map_err(|e| e.to_string())?;
+    for (rel, data) in &files {
+        let dest = staging.path().join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&dest, data).map_err(|e| e.to_string())?;
+    }
+    if target.exists() {
+        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+    }
+    let temp_path = staging.keep();
+    if let Err(err) = fs::rename(&temp_path, &target) {
+        let _ = fs::remove_dir_all(&temp_path);
+        if let Some(existing) = verify_cached_mod(cache_root, &summary) {
+            return Ok(existing);
+        }
+        return Err(format!("Cannot install cached mod '{expected_id}': {err}"));
+    }
+    Ok(ClientModMount {
+        id: manifest.id,
+        root: target,
+        locale_en,
+        locale_zh,
+    })
+}
+
+fn topo_sort<T>(
+    items: BTreeMap<String, T>,
+    deps_of: impl Fn(&T) -> &[String],
+    label: &str,
+) -> Result<Vec<T>, String> {
+    let mut indegree: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (id, item) in &items {
+        indegree.entry(id.clone()).or_insert(0);
+        for dep in deps_of(item) {
+            if !items.contains_key(dep) {
+                return Err(format!("{label} '{id}' requires missing dependency '{dep}'"));
+            }
+            *indegree.entry(id.clone()).or_insert(0) += 1;
+            dependents.entry(dep.clone()).or_default().push(id.clone());
+        }
+    }
+    let mut ready: BTreeSet<String> = indegree
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut ordered = Vec::with_capacity(items.len());
+    let mut remaining = items;
+    while let Some(id) = ready.pop_first() {
+        if let Some(item) = remaining.remove(&id) {
+            ordered.push(item);
+        }
+        if let Some(children) = dependents.remove(&id) {
+            for child in children {
+                if let Some(count) = indegree.get_mut(&child) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        ready.insert(child);
+                    }
+                }
+            }
+        }
+    }
+    if ordered.len() != indegree.len() {
+        return Err(format!("Cyclic dependency detected among {label}s"));
+    }
+    Ok(ordered)
+}
+
+fn list_mod_dirs(mods_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = match fs::read_dir(mods_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Cannot read {}: {e}", mods_dir.display())),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if path.join("mod.toml").exists() {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+fn scan_server_mods(
+    mods_dir: &Path,
+    only: Option<&BTreeSet<&str>>,
+) -> Result<BTreeMap<String, LoadedMod>, String> {
+    let mut mods = BTreeMap::new();
+    for dir in list_mod_dirs(mods_dir)? {
+        let (manifest, _) = read_manifest(&dir)?;
+        if manifest.kind != ModKind::ServerClient {
+            continue;
+        }
+        if only.is_some_and(|filter| !filter.contains(manifest.id.as_str())) {
+            continue;
+        }
+        let loaded = load_server_mod_dir(&dir)?;
+        if mods.insert(loaded.manifest.id.clone(), loaded).is_some() {
+            return Err(format!("Duplicate mod id in {}", mods_dir.display()));
+        }
+    }
+    Ok(mods)
+}
+
+pub fn discover_server_mods(mods_dir: &Path) -> Result<Vec<LoadedMod>, String> {
+    topo_sort(scan_server_mods(mods_dir, None)?, |m| &m.manifest.dependencies, "Mod")
+}
+
+pub fn load_saved_mods(mods_dir: &Path, saved: &[SavedMod]) -> Result<Vec<LoadedMod>, String> {
+    if saved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let filter: BTreeSet<&str> = saved.iter().map(|s| s.id.as_str()).collect();
+    let mut available = scan_server_mods(mods_dir, Some(&filter))?;
+    let mut selected = BTreeMap::new();
+    for req in saved {
+        let Some(loaded) = available.remove(&req.id) else {
+            return Err(format!(
+                "Required mod '{}' v{} is missing from {}",
+                req.id,
+                req.version,
+                mods_dir.display()
+            ));
+        };
+        if loaded.manifest.version != req.version || loaded.full_hash != req.hash {
+            return Err(format!(
+                "Mod '{}' does not match saved world (expected v{} {}, found v{} {})",
+                req.id, req.version, req.hash, loaded.manifest.version, loaded.full_hash
+            ));
+        }
+        selected.insert(req.id.clone(), loaded);
+    }
+    topo_sort(selected, |m| &m.manifest.dependencies, "Mod")
+}
+
+pub fn discover_client_only_mods(mods_dir: &Path) -> Result<Vec<ClientModMount>, String> {
+    let mut mounts = BTreeMap::new();
+    for dir in list_mod_dirs(mods_dir)? {
+        let (manifest, _) = read_manifest(&dir)?;
+        if manifest.kind != ModKind::ClientOnly {
+            continue;
+        }
+        let mut files = BTreeMap::new();
+        let mut total_bytes = 0usize;
+        collect_dir_files(&dir, &dir, &mut files, &mut total_bytes)?;
+        let ParsedPackage {
+            manifest,
+            locale_en,
+            locale_zh,
+            ..
+        } = parse_package_files(&manifest.id, ModKind::ClientOnly, &files)?;
+        if mounts.contains_key(&manifest.id) {
+            return Err(format!("Duplicate client_only mod '{}'", manifest.id));
+        }
+        mounts.insert(
+            manifest.id.clone(),
+            ClientModMount {
+                id: manifest.id,
+                root: dir,
+                locale_en,
+                locale_zh,
+            },
+        );
+    }
+    Ok(mounts.into_values().collect())
+}
+
+pub fn save_root_for_world(save_path: &Path) -> Option<PathBuf> {
+    let parent = save_path.parent()?;
+    if parent.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(worlds) = parent.parent()
+        && worlds.file_name().is_some_and(|name| name == "Worlds")
+    {
+        return worlds
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+    }
+    Some(parent.to_path_buf())
+}
+
+pub fn mods_dir_for_save(save_path: &Path) -> Option<PathBuf> {
+    save_root_for_world(save_path).map(|root| root.join("mods"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(root: &Path, rel: &str, data: &[u8]) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    fn make_mod(root: &Path, id: &str, version: &str, deps: &[&str], wasm: Option<&[u8]>) {
+        let deps_toml = deps
+            .iter()
+            .map(|d| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write_file(
+            root,
+            "mod.toml",
+            format!(
+                "id = \"{id}\"\nversion = \"{version}\"\nkind = \"server_client\"\nmin_api = 1\ndependencies = [{deps_toml}]\n"
+            )
+            .as_bytes(),
+        );
+        write_file(
+            root,
+            "creatures.json",
+            format!(
+                r#"[{{"name":"{id}:Beast","parent":"Wolf_Gray","tables":{{"navigation":{{"climb":true}}}}}}]"#
+            )
+            .as_bytes(),
+        );
+        write_file(root, "assets/Textures/Creatures/Beast.png", b"pngdata");
+        write_file(root, "locales/en-US.ftl", b"fox-name = Fox\n");
+        if let Some(wasm) = wasm {
+            write_file(root, "server.wasm", wasm);
+        }
+    }
+
+    #[test]
+    fn manifest_deps_and_dual_hashing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path().join("mods");
+        make_mod(&mods_dir.join("beta"), "beta", "1.0.0", &["alpha"], Some(b"v1"));
+        make_mod(&mods_dir.join("alpha"), "alpha", "1.0.0", &[], Some(b"a1"));
+
+        let loaded = discover_server_mods(&mods_dir).unwrap();
+        let ids: Vec<_> = loaded.iter().map(|m| m.manifest.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "beta"]);
+        let beta_v1 = &loaded[1];
+
+        // Changing server.wasm changes full_hash ONLY, leaving content_hash & bundle identical.
+        write_file(&mods_dir.join("beta"), "server.wasm", b"v2");
+        let loaded_v2 = discover_server_mods(&mods_dir).unwrap();
+        let beta_v2 = &loaded_v2[1];
+        assert_ne!(beta_v1.full_hash, beta_v2.full_hash);
+        assert_eq!(beta_v1.content_hash, beta_v2.content_hash);
+        assert_eq!(beta_v1.client_bundle, beta_v2.client_bundle);
+
+        // Save lock rejects tampered wasm and missing mods.
+        assert!(load_saved_mods(&mods_dir, &[beta_v1.saved_mod()]).is_err());
+        assert!(load_saved_mods(&mods_dir, &[beta_v2.saved_mod()]).is_err()); // missing alpha dep
+        assert!(
+            load_saved_mods(
+                &mods_dir,
+                &[loaded_v2[0].saved_mod(), beta_v2.saved_mod()],
+            )
+            .is_ok()
+        );
+
+        // Reject cyclic dependencies and bad min_api.
+        make_mod(&mods_dir.join("alpha"), "alpha", "1.0.0", &["beta"], None);
+        assert!(discover_server_mods(&mods_dir).is_err());
+
+        let bad_api = tempfile::tempdir().unwrap();
+        write_file(
+            bad_api.path(),
+            "mod.toml",
+            b"id = \"future\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 99\n",
+        );
+        assert!(load_server_mod_dir(bad_api.path()).is_err());
+    }
+
+    #[test]
+    fn bundle_rejects_wasm_traversal_bombs_and_hash_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mod_dir = dir.path().join("fox");
+        let cache = dir.path().join("cache");
+        make_mod(&mod_dir, "fox", "1.0.0", &[], Some(b"secret"));
+        let loaded = load_server_mod_dir(&mod_dir).unwrap();
+
+        // Valid unpack omits server.wasm and verifies content_hash.
+        let mount = unpack_client_bundle_to_cache(
+            &loaded.client_bundle,
+            "fox",
+            &loaded.content_hash,
+            &cache,
+        )
+        .unwrap();
+        assert!(!mount.root.join("server.wasm").exists());
+        assert!(mount.root.join("assets/Textures/Creatures/Beast.png").is_file());
+
+        // Mismatched hash fails without leaving junk in a fresh cache.
+        let bad_cache = dir.path().join("bad_cache");
+        let wrong_hash = "0".repeat(64);
+        assert!(
+            unpack_client_bundle_to_cache(&loaded.client_bundle, "fox", &wrong_hash, &bad_cache)
+                .is_err()
+        );
+        assert!(!bad_cache.join(&wrong_hash).exists());
+
+        // Craft raw bundles containing .wasm or traversal paths.
+        for bad_path in ["evil.wasm", "../escape.png", "assets/a\\b.png", "/abs.png"] {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(ARCHIVE_MAGIC);
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            raw.extend_from_slice(&(bad_path.len() as u16).to_le_bytes());
+            raw.extend_from_slice(bad_path.as_bytes());
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            raw.push(0);
+            let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+            gz.write_all(&raw).unwrap();
+            let compressed = gz.finish().unwrap();
+            assert!(unpack_entries(&compressed).is_err(), "accepted {bad_path}");
+        }
+
+        // Gzip bomb (> MAX_MOD_UNCOMPRESSED_BYTES) is rejected.
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        let chunk = vec![0u8; 64 * 1024];
+        for _ in 0..((MAX_MOD_UNCOMPRESSED_BYTES / chunk.len()) + 2) {
+            gz.write_all(&chunk).unwrap();
+        }
+        let bomb = gz.finish().unwrap();
+        assert!(bomb.len() < MAX_MOD_COMPRESSED_BYTES);
+        assert!(unpack_entries(&bomb).is_err());
+
+        // Too many files rejected.
+        let mut many = BTreeMap::new();
+        for i in 0..=MAX_MOD_FILES {
+            many.insert(format!("assets/f{i}.png"), vec![1]);
+        }
+        assert!(pack_client_bundle(&many).is_err());
+    }
+}

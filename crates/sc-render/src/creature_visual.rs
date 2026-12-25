@@ -9,6 +9,20 @@ pub fn texture<'a>(catalog: &'a Catalog, template: &str) -> Option<&'a str> {
     catalog.creatures.visual_texture(template)
 }
 
+pub fn model_asset_path(catalog: &Catalog, template: &str) -> String {
+    match model(catalog, template).split_once(':') {
+        Some((ns, rel)) => format!("mods/{ns}/Models/{rel}.glb#Scene0"),
+        None => format!("imported/Models/{}.glb#Scene0", model(catalog, template)),
+    }
+}
+
+pub fn texture_asset_path(catalog: &Catalog, template: &str) -> Option<String> {
+    texture(catalog, template).map(|path| match path.split_once(':') {
+        Some((ns, rel)) => format!("mods/{ns}/{rel}.png"),
+        None => format!("imported/{path}.png"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

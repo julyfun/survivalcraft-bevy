@@ -116,6 +116,7 @@ pub struct I18n {
     current: &'static str,
     requested: String,
     catalogs: BTreeMap<&'static str, Catalog>,
+    overlays: BTreeMap<&'static str, FluentBundle<FluentResource>>,
     warnings: Mutex<BTreeSet<String>>,
     preference: Option<PathBuf>,
     fonts: BTreeMap<String, String>,
@@ -199,6 +200,7 @@ impl I18n {
             current,
             requested: requested.to_owned(),
             catalogs,
+            overlays: BTreeMap::new(),
             warnings: Mutex::new(BTreeSet::new()),
             preference: preference.map(Path::to_owned),
             fonts,
@@ -220,14 +222,52 @@ impl I18n {
             warn!("Localization {key}: {error}");
         }
     }
+    pub fn set_mod_locales(
+        &mut self,
+        locales: &[(Option<&str>, Option<&str>)],
+    ) -> Result<(), String> {
+        let mut en = Vec::new();
+        let mut zh = Vec::new();
+        for &(english, chinese) in locales {
+            if let Some(src) = english {
+                en.push(src);
+            }
+            if let Some(src) = chinese {
+                zh.push(src);
+            }
+        }
+        let mut overlays = BTreeMap::new();
+        if !en.is_empty() {
+            overlays.insert("en-US", catalog("en-US", &en)?.bundle);
+        }
+        if !zh.is_empty() {
+            overlays.insert("zh-CN", catalog("zh-CN", &zh)?.bundle);
+        }
+        self.overlays = overlays;
+        Ok(())
+    }
+
+    pub fn clear_mod_locales(&mut self) {
+        self.overlays.clear();
+    }
+
     fn in_catalog(
         &self,
         locale: &str,
         key: &str,
         args: Option<&FluentArgs>,
     ) -> Option<Result<String, String>> {
-        let bundle = &self.catalogs[locale].bundle;
-        let msg = bundle.get_message(key)?;
+        let (bundle, msg) = self.catalogs[locale]
+            .bundle
+            .get_message(key)
+            .map(|msg| (&self.catalogs[locale].bundle, msg))
+            .or_else(|| {
+                if self.catalogs.values().any(|c| c.bundle.has_message(key)) {
+                    return None;
+                }
+                let overlay = self.overlays.get(locale)?;
+                Some((overlay, overlay.get_message(key)?))
+            })?;
         let pattern = msg.value()?;
         let mut errors = Vec::new();
         let value = bundle
@@ -557,5 +597,20 @@ mod tests {
         assert_eq!(app.world().resource::<super::I18n>().code(), "zh-CN");
         check_font(&app);
         assert_eq!(app.world().get::<Text>(name).unwrap().0, "我的世界 A");
+    }
+
+    #[test]
+    fn mod_locales_overlay_without_shadowing_core_ui_keys() {
+        let mut i18n = super::I18n::new(Some("en-US"), None).unwrap();
+        let original = i18n.text("ui-chat-send");
+        i18n.set_mod_locales(&[(
+            Some("ui-chat-send = SPOOFED\nmod-fox-name = Red Fox\n"),
+            Some("ui-chat-send = SPOOFED\nmod-fox-name = 赤狐\n"),
+        )])
+        .unwrap();
+        assert_eq!(i18n.text("ui-chat-send"), original);
+        assert_eq!(i18n.text("mod-fox-name"), "Red Fox");
+        i18n.clear_mod_locales();
+        assert!(i18n.try_format("mod-fox-name", None).is_none());
     }
 }

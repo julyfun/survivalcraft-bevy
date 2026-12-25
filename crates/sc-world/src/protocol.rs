@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 87;
+pub const VERSION: u32 = 88;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -226,6 +226,10 @@ pub enum ClientMessage {
     ShareMapChunks(Vec<SharedMapChunk>),
     InspectServer {
         version: u32,
+    },
+    FetchMod {
+        id: String,
+        content_hash: String,
     },
     ManageServer {
         ciphertext: Vec<u8>,
@@ -500,6 +504,11 @@ pub enum ServerMessage {
     SharedMapChunks(Vec<SharedMapChunk>),
     SharedMapPlayers(Vec<SharedMapPlayer>),
     ServerInfo(crate::server_management::Status),
+    ModBundle {
+        id: String,
+        content_hash: String,
+        data: String,
+    },
     ManagementResult(Result<crate::server_management::ManagementReply, String>),
     MovingBlocks {
         tick: u64,

@@ -2250,8 +2250,27 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
-    if connection.connected && !welcome.creatures.is_empty() {
-        catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;
+    let language_preference = config_root.join("client-settings.json");
+    let mut locale = crate::plugins::locale(
+        if capture_i18n {
+            Some("en-US")
+        } else {
+            locale.as_deref()
+        },
+        if capture_i18n {
+            None
+        } else {
+            Some(&language_preference)
+        },
+    )?;
+    let mod_assets = asset_pack::ModAssetRoots::default();
+    if connection.connected {
+        world_session::apply_welcome_mods(
+            &mut catalog,
+            Some(&mod_assets),
+            Some(&mut locale),
+            &welcome,
+        )?;
     }
     let mut game = Session::from_welcome(&welcome);
     game.allow_intro =
@@ -2283,19 +2302,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if connection.connected && !capture_pause_menu {
         browser.begin_entry(&mut game);
     }
-    let language_preference = config_root.join("client-settings.json");
-    let locale = crate::plugins::locale(
-        if capture_i18n {
-            Some("en-US")
-        } else {
-            locale.as_deref()
-        },
-        if capture_i18n {
-            None
-        } else {
-            Some(&language_preference)
-        },
-    )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
     if capture_item_processing
         || capture_weapon_editor
@@ -2368,9 +2374,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || precache_icons);
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(pack) = presentation_pack {
-        asset_pack::install(&mut app, assets.clone(), pack)?;
-    }
+    asset_pack::install_with_mods(&mut app, assets.clone(), presentation_pack, mod_assets.clone())?;
+    app.insert_resource(mod_assets);
     app.insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))

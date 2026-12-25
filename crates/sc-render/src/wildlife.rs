@@ -275,10 +275,9 @@ pub fn update(
         let translation = placed(frame.position, height, rot, frame.pose.pitch);
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
-            WorldAssetRoot(assets.load(format!(
-                "imported/Models/{}.glb#Scene0",
-                crate::creature_visual::model(&catalog, &v.model)
-            ))),
+            WorldAssetRoot(
+                assets.load(crate::creature_visual::model_asset_path(&catalog, &v.model)),
+            ),
             Transform::from_translation(translation).with_rotation(rot),
             // Scene meshes can render before the first pose and per-instance materials are bound.
             Visibility::Hidden,
@@ -395,8 +394,7 @@ fn texture(
     catalog: &sc_world::catalog::Catalog,
     template: &str,
 ) -> Option<Handle<Image>> {
-    crate::creature_visual::texture(catalog, template)
-        .map(|texture| assets.load(format!("imported/{texture}.png")))
+    crate::creature_visual::texture_asset_path(catalog, template).map(|path| assets.load(path))
 }
 
 /// Release per-animal materials along with the model tree when changing worlds.
