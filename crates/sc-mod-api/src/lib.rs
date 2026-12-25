@@ -4,8 +4,54 @@
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
+/// Minimum host extension API level supported by this runtime.
+pub const API_FLOOR: u32 = 1;
 /// Current host extension API level. Increment when adding host capabilities.
 pub const API_LEVEL: u32 = 1;
+
+/// Read-only terrain query opcodes exported by the host as `"sc"."sc_host_call"`.
+pub mod host_op {
+    pub const BLOCK: i32 = 1;
+    pub const TOP_HEIGHT: i32 = 2;
+    pub const IS_LOG: i32 = 3;
+    pub const IS_LEAF: i32 = 4;
+    pub const IS_COLLIDABLE: i32 = 5;
+}
+
+/// Packs a `(ptr, len)` guest linear-memory slice into one `i64` ABI return value.
+pub const fn pack_slice(ptr: u32, len: u32) -> i64 {
+    ((ptr as u64) << 32 | (len as u64)) as i64
+}
+
+/// Unpacks an `i64` ABI return value into `(ptr, len)`.
+pub const fn unpack_slice(packed: i64) -> (u32, u32) {
+    let raw = packed as u64;
+    ((raw >> 32) as u32, (raw & 0xffff_ffff) as u32)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InitRequest {
+    pub host_api_level: u32,
+    pub mod_id: String,
+    pub encodings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InitResponse {
+    pub min_api: u32,
+    pub encoding: String,
+    pub brains: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrainTickOutput {
+    pub id: u64,
+    pub importance: f32,
+    pub pilot: Pilot,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BodyId {

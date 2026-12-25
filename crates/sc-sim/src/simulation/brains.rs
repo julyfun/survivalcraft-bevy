@@ -350,6 +350,118 @@ struct Engine<'a> {
     audience: BTreeMap<PlayerId, Vec3>,
     events: &'a mut Events,
 }
+struct QueuedBatchItem {
+    entity: Entity,
+    id: u64,
+    slot_index: usize,
+    base_seed: u32,
+    active: bool,
+    has_combat: bool,
+    hit: bool,
+    mass: f32,
+    reach: f32,
+    name: String,
+    me: Body,
+    bodies: Vec<Body>,
+    input: sc_mod_api::BrainInput,
+}
+
+struct PendingBatch {
+    batch: std::sync::Arc<dyn mod_brains::BrainBatch>,
+    items: Vec<QueuedBatchItem>,
+}
+
+fn sanitize_importance(value: f32) -> f32 {
+    if value.is_finite() && value > 0. {
+        value
+    } else {
+        0.
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_mod_output(
+    terrain: &Terrain,
+    slot: &mut ModBrainSlot,
+    b: &mut sc_world::creature_behavior::State,
+    n: &mut sc_world::creature_navigation::State,
+    me: &Body,
+    bodies: &mut Vec<Body>,
+    frames: &BTreeMap<BodyId, Body>,
+    active: bool,
+    has_combat: bool,
+    hit: bool,
+    reach: f32,
+    next: f32,
+    pilot: sc_mod_api::Pilot,
+    pending_hits: &mut Vec<(BodyId, Vec3)>,
+) {
+    slot.importance = sanitize_importance(next);
+    if !active {
+        slot.last_move = None;
+        return;
+    }
+    match pilot.movement {
+        sc_mod_api::MoveIntent::Keep => {}
+        sc_mod_api::MoveIntent::Stop => {
+            b.path.stop(&mut n.pilot, me.position);
+            slot.last_move = None;
+        }
+        sc_mod_api::MoveIntent::MoveTo(order) => {
+            if mod_brains::finite3(order.point)
+                && order.speed.is_finite()
+                && order.range.is_finite()
+            {
+                let dest = Vec3::from_array(order.point);
+                let changed = b.path.target.point.is_none()
+                    || slot.last_move.is_none_or(|prev| {
+                        Vec3::from_array(prev.point).distance_squared(dest) > 0.0625
+                            || (prev.speed - order.speed).abs() > 0.05
+                            || (prev.range - order.range).abs() > 0.05
+                            || prev.max_positions != order.max_positions
+                    });
+                if changed {
+                    b.path.set_search(
+                        sc_world::navigation::Target {
+                            point: Some(dest),
+                            speed: order.speed.clamp(0., 1.5),
+                            range: order.range.max(0.1),
+                            ..Default::default()
+                        },
+                        order.max_positions as usize,
+                        false,
+                    );
+                    slot.last_move = Some(order);
+                }
+            }
+        }
+    }
+    if let Some(p) = pilot.look_at.filter(|&p| mod_brains::finite3(p)) {
+        n.look_at = Some(Vec3::from_array(p));
+    }
+    if pilot.jump.is_finite() && pilot.jump > 0. {
+        n.collision_jump = n.collision_jump.max(pilot.jump.clamp(0., 1.));
+    }
+    if let Some(api_target) = pilot.attack {
+        let target_id = mod_brains::from_api_id(api_target);
+        if let Some(target_body) = frames.get(&target_id).cloned() {
+            if !bodies.iter().any(|body| body.id == target_id) {
+                bodies.push(target_body.clone());
+            }
+            if creature_chase::in_range(me, &target_body, bodies) {
+                n.attack_order = true;
+            }
+            if has_combat
+                && hit
+                && let Some((hit_id, point)) =
+                    creature_chase::get_hit(terrain, me, &target_body, bodies, reach)
+            {
+                pending_hits.push((hit_id, point));
+            }
+        }
+    }
+}
+
 impl Engine<'_> {
     fn run(&mut self, creatures: Vec<(u64, Entity)>) -> Result<(), String> {
         // Delayed feeds precede paths and every default-order component.
@@ -451,6 +563,7 @@ impl Engine<'_> {
                     .collect()
             };
         let mut frames = frames;
+        let mut pending_batches: BTreeMap<String, PendingBatch> = BTreeMap::new();
         for (id, entity) in creatures {
             self.update(
                 id,
@@ -459,13 +572,18 @@ impl Engine<'_> {
                 &mut frames,
                 &herds,
                 &player_held,
+                &mut pending_batches,
             )?;
             if self.events.error.is_some() {
                 break;
             }
         }
+        if self.events.error.is_none() && !pending_batches.is_empty() {
+            self.flush_mod_batches(pending_batches, &mut frames);
+        }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
         id: u64,
@@ -474,6 +592,7 @@ impl Engine<'_> {
         frames: &mut BTreeMap<BodyId, Body>,
         herds: &BTreeMap<BodyId, String>,
         player_held: &BTreeMap<BodyId, (u32, bool)>,
+        pending_batches: &mut BTreeMap<String, PendingBatch>,
     ) -> Result<(), String> {
         use crate::creature_reactions::{VoiceCall, select_voice};
         use sc_world::herding::Behavior::*;
@@ -1097,15 +1216,17 @@ impl Engine<'_> {
                 .collect();
             let world_view = mod_brains::TerrainWorld(self.terrain);
             let mut pending_hits: Vec<(BodyId, Vec3)> = Vec::new();
+            let mut batch_queue: Vec<(std::sync::Arc<dyn mod_brains::BrainBatch>, QueuedBatchItem)> =
+                Vec::new();
             if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(entity) {
                 let last_attacker = mb.last_attacker;
                 for (i, slot) in mb.slots.iter_mut().enumerate() {
                     let active = selected == Some(Mod(i as u8));
-                    let input = sc_mod_api::BrainInput {
+                    let make_input = |slot_dt: f32| sc_mod_api::BrainInput {
                         id,
                         seed: slot.seed,
                         active,
-                        dt,
+                        dt: slot_dt,
                         game_time: self.frame.game_time,
                         sky_light: self.sky,
                         position: me.position.to_array(),
@@ -1125,86 +1246,78 @@ impl Engine<'_> {
                         last_attacker,
                         nearby: nearby.clone(),
                     };
-                    let ctx = sc_mod_api::BrainContext {
-                        input: &input,
-                        world: &world_view,
-                    };
-                    let mut pilot = sc_mod_api::Pilot::default();
-                    let next = slot.brain.update(&ctx, &mut pilot);
-                    slot.importance = if next.is_finite() && next > 0. {
-                        next
-                    } else {
-                        0.
-                    };
-                    if !active {
-                        slot.last_move = None;
-                        continue;
-                    }
-                    match pilot.movement {
-                        sc_mod_api::MoveIntent::Keep => {}
-                        sc_mod_api::MoveIntent::Stop => {
-                            b.path.stop(&mut n.pilot, me.position);
-                            slot.last_move = None;
+                    match &mut slot.kind {
+                        mod_brains::SlotKind::Inline(brain) => {
+                            let input = make_input(dt);
+                            let ctx = sc_mod_api::BrainContext {
+                                input: &input,
+                                world: &world_view,
+                            };
+                            let mut pilot = sc_mod_api::Pilot::default();
+                            let next = brain.update(&ctx, &mut pilot);
+                            apply_mod_output(
+                                self.terrain,
+                                slot,
+                                &mut b,
+                                &mut n,
+                                &me,
+                                &mut bodies,
+                                frames,
+                                active,
+                                has_combat,
+                                hit,
+                                reach,
+                                next,
+                                pilot,
+                                &mut pending_hits,
+                            );
                         }
-                        sc_mod_api::MoveIntent::MoveTo(order) => {
-                            if mod_brains::finite3(order.point)
-                                && order.speed.is_finite()
-                                && order.range.is_finite()
-                            {
-                                let dest = Vec3::from_array(order.point);
-                                let changed = b.path.target.point.is_none()
-                                    || slot.last_move.is_none_or(|prev| {
-                                        Vec3::from_array(prev.point).distance_squared(dest) > 0.0625
-                                            || (prev.speed - order.speed).abs() > 0.05
-                                            || (prev.range - order.range).abs() > 0.05
-                                            || prev.max_positions != order.max_positions
-                                    });
-                                if changed {
-                                    b.path.set_search(
-                                        sc_world::navigation::Target {
-                                            point: Some(dest),
-                                            speed: order.speed.clamp(0., 1.5),
-                                            range: order.range.max(0.1),
-                                            ..Default::default()
-                                        },
-                                        order.max_positions as usize,
-                                        false,
-                                    );
-                                    slot.last_move = Some(order);
-                                }
+                        mod_brains::SlotKind::Batch(batch) => {
+                            slot.pending_dt += dt;
+                            let decimate = slot.ticked
+                                && !active
+                                && change >= 0.
+                                && nearby.is_empty()
+                                && ((self.frame.tick ^ id) & 3) != 0
+                                && slot.pending_dt < dt * 4.5;
+                            if decimate {
+                                slot.last_move = None;
+                                continue;
                             }
-                        }
-                    }
-                    if let Some(p) = pilot.look_at.filter(|&p| mod_brains::finite3(p)) {
-                        n.look_at = Some(Vec3::from_array(p));
-                    }
-                    if pilot.jump.is_finite() && pilot.jump > 0. {
-                        n.collision_jump = n.collision_jump.max(pilot.jump.clamp(0., 1.));
-                    }
-                    if let Some(api_target) = pilot.attack {
-                        let target_id = mod_brains::from_api_id(api_target);
-                        if let Some(target_body) = frames.get(&target_id).cloned() {
-                            if !bodies.iter().any(|body| body.id == target_id) {
-                                bodies.push(target_body.clone());
-                            }
-                            if creature_chase::in_range(&me, &target_body, &bodies) {
-                                n.attack_order = true;
-                            }
-                            if has_combat
-                                && hit
-                                && let Some((hit_id, point)) = creature_chase::get_hit(
-                                    self.terrain,
-                                    &me,
-                                    &target_body,
-                                    &bodies,
+                            let batch_dt = slot.pending_dt;
+                            slot.pending_dt = 0.;
+                            slot.ticked = true;
+                            batch_queue.push((
+                                batch.clone(),
+                                QueuedBatchItem {
+                                    entity,
+                                    id,
+                                    slot_index: i,
+                                    base_seed: seed,
+                                    active,
+                                    has_combat,
+                                    hit,
+                                    mass,
                                     reach,
-                                )
-                            {
-                                pending_hits.push((hit_id, point));
-                            }
+                                    name: name.clone(),
+                                    me: me.clone(),
+                                    bodies: bodies.clone(),
+                                    input: make_input(batch_dt),
+                                },
+                            ));
                         }
                     }
                 }
+            }
+            for (batch, item) in batch_queue {
+                pending_batches
+                    .entry(batch.mod_id().to_owned())
+                    .or_insert_with(|| PendingBatch {
+                        batch,
+                        items: Vec::new(),
+                    })
+                    .items
+                    .push(item);
             }
             for (hit_id, point) in pending_hits {
                 self.apply_melee_hit(
@@ -1435,6 +1548,94 @@ impl Engine<'_> {
         entity(self.ecs, id)
             .and_then(|entity| self.ecs.get::<Life>(entity))
             .map_or(0., |life| life.health)
+    }
+    fn flush_mod_batches(
+        &mut self,
+        pending_batches: BTreeMap<String, PendingBatch>,
+        frames: &mut BTreeMap<BodyId, Body>,
+    ) {
+        let world_view = mod_brains::TerrainWorld(self.terrain);
+        for pending in pending_batches.into_values() {
+            let inputs: Vec<sc_mod_api::BrainInput> =
+                pending.items.iter().map(|item| item.input.clone()).collect();
+            let raw_outputs = pending.batch.update_batch(&world_view, &inputs);
+            let mut outputs = BTreeMap::new();
+            for out in raw_outputs {
+                outputs.entry(out.id).or_insert(out);
+            }
+            for mut item in pending.items {
+                let Some(out) = outputs.remove(&item.id) else {
+                    if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(item.entity)
+                        && let Some(slot) = mb.slots.get_mut(item.slot_index)
+                    {
+                        slot.importance = 0.;
+                        slot.last_move = None;
+                    }
+                    continue;
+                };
+                if !item.active {
+                    if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(item.entity)
+                        && let Some(slot) = mb.slots.get_mut(item.slot_index)
+                    {
+                        slot.importance = sanitize_importance(out.importance);
+                        slot.last_move = None;
+                    }
+                    continue;
+                }
+                let Some(mut n) = self
+                    .ecs
+                    .get_mut::<CreatureBehavior>(item.entity)
+                    .and_then(|mut bh| bh.navigation.take())
+                else {
+                    continue;
+                };
+                let Some(mut b) = n.behavior.take() else {
+                    if let Some(mut bh) = self.ecs.get_mut::<CreatureBehavior>(item.entity) {
+                        bh.navigation = Some(n);
+                    }
+                    continue;
+                };
+                let mut pending_hits: Vec<(BodyId, Vec3)> = Vec::new();
+                if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(item.entity)
+                    && let Some(slot) = mb.slots.get_mut(item.slot_index)
+                {
+                    apply_mod_output(
+                        self.terrain,
+                        slot,
+                        &mut b,
+                        &mut n,
+                        &item.me,
+                        &mut item.bodies,
+                        frames,
+                        item.active,
+                        item.has_combat,
+                        item.hit,
+                        item.reach,
+                        out.importance,
+                        out.pilot,
+                        &mut pending_hits,
+                    );
+                }
+                for (hit_id, point) in pending_hits {
+                    self.apply_melee_hit(
+                        &mut n.combat,
+                        item.base_seed,
+                        &item.me,
+                        item.mass,
+                        &item.name,
+                        frames,
+                        hit_id,
+                        point,
+                        item.me.rotation.forward(),
+                    );
+                    self.creature_attack_voice(item.id);
+                }
+                n.behavior = Some(b);
+                if let Some(mut bh) = self.ecs.get_mut::<CreatureBehavior>(item.entity) {
+                    bh.navigation = Some(n);
+                }
+            }
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn apply_melee_hit(

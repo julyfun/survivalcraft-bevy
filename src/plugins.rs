@@ -12,6 +12,8 @@ fn authority(_app: &mut bevy::app::App) {
 
 pub(super) fn register() {
     sc_sim::simulation::register_authority_plugins(AUTHORITY_OPTIONS, authority);
+    #[cfg(feature = "modhost")]
+    sc_modhost::register();
 }
 
 #[cfg(feature = "client")]

@@ -381,6 +381,25 @@ fn climber_ascends_tree_walks_canopy_and_descends_with_pitch() {
 
 #[test]
 fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
+    crate::plugins::register();
+    let init_json = r#"{"min_api":1,"encoding":"json","brains":[]}"#;
+    let init_esc = init_json.replace('"', "\\\"");
+    let minimal_wasm = wat::parse_str(format!(
+        r#"(module
+            (memory (export "memory") 1)
+            (global $bump (mut i32) (i32.const 256))
+            (data (i32.const 0) "{init_esc}")
+            (func (export "sc_alloc") (param $n i32) (result i32)
+                (local $p i32)
+                (local.set $p (global.get $bump))
+                (global.set $bump (i32.add (local.get $p) (local.get $n)))
+                (local.get $p))
+            (func (export "sc_free") (param i32 i32))
+            (func (export "sc_init") (param i32 i32) (result i64)
+                (i64.const {})))"#,
+        init_json.len()
+    ))
+    .unwrap();
     let host_dir = tempfile::tempdir().unwrap();
     let guest_dir = tempfile::tempdir().unwrap();
     let fox_dir = host_dir.path().join("mods/fox");
@@ -400,7 +419,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     write("assets/Textures/Creatures/Fox.png", b"fakepng");
     write("locales/en-US.ftl", b"fox-title = Red Fox\n");
     write("locales/zh-CN.ftl", "fox-title = 赤狐\n".as_bytes());
-    write("server.wasm", b"\x00asm\x01\x00\x00\x00");
+    write("server.wasm", &minimal_wasm);
 
     let base_catalog = Catalog::load(Path::new("assets")).unwrap();
     let save_path = host_dir.path().join("Worlds/ModWorld/world.server.json");
@@ -433,7 +452,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     assert!(Core::open(cfg.clone(), base_catalog.clone()).is_err());
 
     // Restore server.wasm and reopen cleanly.
-    write("server.wasm", b"\x00asm\x01\x00\x00\x00");
+    write("server.wasm", &minimal_wasm);
     let core = Core::open(cfg.clone(), base_catalog.clone()).unwrap();
 
     // Start TCP server and verify remote download requires explicit confirmation.

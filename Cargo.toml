@@ -15,6 +15,7 @@ members = [
     "crates/sc-validation",
     "plugins/dawnlight",
     "plugins/complex",
+    "plugins/modhost",
     "plugins/wind",
     "plugins/worldmap",
 ]
@@ -50,6 +51,8 @@ wasm-bindgen = "0.2"
 js-sys = "0.3"
 blake3 = "1"
 toml = "1"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+wat = "1"
 sc-mod-api = { path = "crates/sc-mod-api" }
 
 [package]
@@ -94,10 +97,11 @@ path = "src/server_main.rs"
 required-features = ["server"]
 
 [features]
-default = ["client", "dawnlight", "complex", "worldmap"]
+default = ["client", "dawnlight", "complex", "worldmap", "modhost"]
 dawnlight = ["client", "dep:sc-dawnlight"]
 complex = ["client", "dep:sc-complex"]
 worldmap = ["client", "dep:sc-worldmap"]
+modhost = ["dep:sc-modhost"]
 wind = ["dep:sc-wind"]
 client = [
     "sc-wind?/client",
@@ -131,7 +135,7 @@ client = [
     "dep:windows-sys",
     "dep:wgpu",
 ]
-server = ["sc-server/server"]
+server = ["sc-server/server", "modhost"]
 validation = ["client", "dep:sc-validation"]
 android-profile = [
     "client",
@@ -157,7 +161,7 @@ web-preview = [
     "sc-ui-menu/web-preview",
 ]
 # Use `cargo dev` for fast iteration. Release builds keep Bevy statically linked.
-dev = ["client", "validation", "bevy/dynamic_linking"]
+dev = ["client", "validation", "modhost", "bevy/dynamic_linking"]
 
 [dependencies]
 sc-core = { path = "crates/sc-core" }
@@ -175,6 +179,7 @@ sc-validation = { path = "crates/sc-validation", optional = true }
 sc-dawnlight = { path = "plugins/dawnlight", optional = true }
 sc-complex = { path = "plugins/complex", optional = true }
 sc-worldmap = { path = "plugins/worldmap", optional = true }
+sc-modhost = { path = "plugins/modhost", optional = true }
 sc-wind = { path = "plugins/wind", optional = true }
 
 bevy = { workspace = true }
@@ -221,6 +226,7 @@ mimalloc = { workspace = true }
 [dev-dependencies]
 sc-mod-api = { workspace = true }
 sc-validation = { path = "crates/sc-validation" }
+wat = { workspace = true }
 
 [patch.crates-io]
 # Queue a nonspatial clip before Rodio reads its format (RustAudio/rodio#872).

@@ -217,8 +217,14 @@ pub struct BodyEvents {
     pub footfalls: Vec<(BodyId, sc_world::locomotion_state::Footfall)>,
 }
 
-// Only the installer is process-wide. Each world owns its plugin state.
+// Only the installers are process-wide. Each world owns its plugin and mod state.
 static AUTHORITY_PLUGINS: std::sync::OnceLock<fn(&mut App)> = std::sync::OnceLock::new();
+pub type AuthorityModLoader = fn(
+    &[sc_world::mods::LoadedMod],
+    &sc_world::creatures::CreatureDefs,
+    &mut mod_brains::BrainRegistry,
+) -> Result<(), String>;
+static AUTHORITY_MOD_LOADER: std::sync::OnceLock<AuthorityModLoader> = std::sync::OnceLock::new();
 
 pub fn register_authority_plugins(
     options: &'static [sc_world::extensions::WorldOption],
@@ -226,6 +232,10 @@ pub fn register_authority_plugins(
 ) {
     sc_world::extensions::register(options);
     AUTHORITY_PLUGINS.get_or_init(|| install);
+}
+
+pub fn register_authority_mod_loader(loader: AuthorityModLoader) {
+    AUTHORITY_MOD_LOADER.get_or_init(|| loader);
 }
 
 pub struct AuthorityPlugin;
@@ -1186,6 +1196,16 @@ impl AuthorityWorld {
         self.world
             .resource_mut::<mod_brains::BrainRegistry>()
             .into_inner()
+    }
+    pub fn install_mods(&mut self, mods: &[sc_world::mods::LoadedMod]) -> Result<(), String> {
+        if !mods.iter().any(|m| m.wasm.is_some()) {
+            return Ok(());
+        }
+        let Some(loader) = AUTHORITY_MOD_LOADER.get() else {
+            return Err("Server mod contains WASM logic, but no mod host is registered".into());
+        };
+        let creatures = self.world.resource::<Catalog>().creatures.clone();
+        loader(mods, &creatures, self.brain_registry_mut())
     }
 }
 #[cfg(test)]

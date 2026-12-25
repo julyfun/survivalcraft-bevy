@@ -1,0 +1,20 @@
+[package]
+name = "sc-modhost"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bevy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sc-mod-api.workspace = true
+sc-world = { path = "../../crates/sc-world" }
+sc-sim = { path = "../../crates/sc-sim" }
+wasmi.workspace = true
+
+[dev-dependencies]
+wat.workspace = true
+
+[lints]
+workspace = true

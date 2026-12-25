@@ -1,15 +1,34 @@
 //! Registry, per-creature component storage, and terrain view for extension brains.
 use bevy::prelude::*;
-use sc_mod_api::{BodyId as ApiBodyId, BrainComponent, BrainWorld, MoveOrder, mod_seed_hash};
+use sc_mod_api::{
+    BodyId as ApiBodyId, BrainComponent, BrainInput, BrainTickOutput, BrainWorld, MoveOrder,
+    mod_seed_hash,
+};
 use sc_world::{block_properties, locomotion::BodyId, navigation, terrain::Terrain};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub type BrainFactory = Arc<dyn Fn(u32) -> Box<dyn BrainComponent> + Send + Sync>;
 
+/// Shared per-mod brain evaluator invoked once per frame with all active creatures.
+pub trait BrainBatch: Send + Sync + 'static {
+    fn mod_id(&self) -> &str;
+    fn update_batch(
+        &self,
+        world: &dyn BrainWorld,
+        inputs: &[BrainInput],
+    ) -> Vec<BrainTickOutput>;
+}
+
+#[derive(Clone)]
+pub enum BrainRegistration {
+    Inline(BrainFactory),
+    Batch(Arc<dyn BrainBatch>),
+}
+
 #[derive(Clone)]
 pub struct BrainEntry {
     pub mod_id: String,
-    pub factory: BrainFactory,
+    pub registration: BrainRegistration,
 }
 
 #[derive(Resource, Clone, Default)]
@@ -39,10 +58,32 @@ impl BrainRegistry {
         }
         list.push(BrainEntry {
             mod_id: mod_id.into(),
-            factory: Arc::new(factory),
+            registration: BrainRegistration::Inline(Arc::new(factory)),
         });
         Ok(())
     }
+
+    pub fn register_batch(
+        &mut self,
+        template: impl Into<String>,
+        batch: Arc<dyn BrainBatch>,
+    ) -> Result<(), String> {
+        let template = template.into();
+        let list = self.templates.entry(template.clone()).or_default();
+        if list.len() >= usize::from(u8::MAX) {
+            return Err(format!("Too many mod brains registered for {template}"));
+        }
+        list.push(BrainEntry {
+            mod_id: batch.mod_id().to_owned(),
+            registration: BrainRegistration::Batch(batch),
+        });
+        Ok(())
+    }
+}
+
+pub enum SlotKind {
+    Inline(Box<dyn BrainComponent>),
+    Batch(Arc<dyn BrainBatch>),
 }
 
 pub struct ModBrainSlot {
@@ -50,7 +91,9 @@ pub struct ModBrainSlot {
     pub seed: u32,
     pub importance: f32,
     pub last_move: Option<MoveOrder>,
-    pub brain: Box<dyn BrainComponent>,
+    pub pending_dt: f32,
+    pub ticked: bool,
+    pub kind: SlotKind,
 }
 
 #[derive(Component, Default)]
@@ -65,12 +108,18 @@ impl ModBrains {
             .iter()
             .map(|entry| {
                 let seed = base_seed ^ mod_seed_hash(&entry.mod_id);
+                let kind = match &entry.registration {
+                    BrainRegistration::Inline(factory) => SlotKind::Inline(factory(seed)),
+                    BrainRegistration::Batch(batch) => SlotKind::Batch(batch.clone()),
+                };
                 ModBrainSlot {
                     mod_id: entry.mod_id.clone(),
                     seed,
                     importance: 0.,
                     last_move: None,
-                    brain: (entry.factory)(seed),
+                    pending_dt: 0.,
+                    ticked: false,
+                    kind,
                 }
             })
             .collect();

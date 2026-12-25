@@ -714,3 +714,81 @@ fn mod_brain_wins_over_walk_drives_edge_triggered_move_and_melee_attack() {
         "Walk must remain suppressed while Mod(0) is active"
     );
 }
+
+#[test]
+fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct RecordingBatch {
+        calls: AtomicUsize,
+        dts: Mutex<Vec<(u64, u64, f32)>>,
+    }
+    impl mod_brains::BrainBatch for RecordingBatch {
+        fn mod_id(&self) -> &str {
+            "rec"
+        }
+        fn update_batch(
+            &self,
+            _world: &dyn sc_mod_api::BrainWorld,
+            inputs: &[sc_mod_api::BrainInput],
+        ) -> Vec<sc_mod_api::BrainTickOutput> {
+            let call = self.calls.fetch_add(1, Ordering::Relaxed) as u64;
+            let mut dts = self.dts.lock().unwrap();
+            inputs
+                .iter()
+                .map(|input| {
+                    dts.push((call, input.id, input.dt));
+                    sc_mod_api::BrainTickOutput {
+                        id: input.id,
+                        importance: 0.,
+                        pilot: sc_mod_api::Pilot::default(),
+                    }
+                })
+                .collect()
+        }
+    }
+
+    let (mut app, _) = fixture();
+    let batch = Arc::new(RecordingBatch {
+        calls: AtomicUsize::new(0),
+        dts: Mutex::new(Vec::new()),
+    });
+    app.world_mut()
+        .resource_mut::<BrainRegistry>()
+        .register_batch("Wolf_Gray", batch.clone())
+        .unwrap();
+    let ids = [1u64, 2, 3, 4];
+    for (idx, id) in ids.into_iter().enumerate() {
+        let pos = Vec3::new(idx as f32 * 150. + 0.5, 65., 0.5);
+        creature(&mut app, id, "Wolf_Gray", pos);
+    }
+
+    app.world_mut().resource_mut::<Frame>().tick = 0;
+    run(&mut app);
+    assert_eq!(batch.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(batch.dts.lock().unwrap().len(), 4);
+
+    for tick in 1..=8u64 {
+        let mut frame = app.world_mut().resource_mut::<Frame>();
+        frame.tick = tick;
+        frame.game_time += f64::from(DT);
+        run(&mut app);
+    }
+    assert_eq!(batch.calls.load(Ordering::Relaxed), 9);
+    let entries = batch.dts.lock().unwrap().clone();
+    assert_eq!(entries.len(), 12);
+    for id in ids {
+        let creature_dts: Vec<f32> = entries
+            .iter()
+            .filter(|(_, cid, _)| *cid == id)
+            .map(|(_, _, d)| *d)
+            .collect();
+        assert_eq!(creature_dts.len(), 3, "creature {id} dts: {creature_dts:?}");
+        assert!((creature_dts[0] - DT).abs() < 1e-5);
+        assert!((creature_dts[1] - DT * id as f32).abs() < 1e-4);
+        assert!((creature_dts[2] - DT * 4.).abs() < 1e-4);
+    }
+}

@@ -10,8 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const API_FLOOR: u32 = 1;
-pub const API_LEVEL: u32 = 1;
+pub use sc_mod_api::{API_FLOOR, API_LEVEL};
 pub const MAX_MOD_COMPRESSED_BYTES: usize = 1024 * 1024;
 pub const MAX_MOD_UNCOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MOD_FILES: usize = 64;

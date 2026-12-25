@@ -497,6 +497,7 @@ impl Core {
         }
         world.configure_blocks(&catalog);
         let mut simulation = crate::simulation::AuthorityWorld::with_catalog(catalog)?;
+        simulation.install_mods(&active_mods)?;
         simulation.seed_weapon_randoms(config.seed);
         simulation.set_natural_spawning(config.natural_spawning);
         simulation.set_survival(config.survival);
