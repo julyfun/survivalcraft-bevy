@@ -29,6 +29,11 @@ mod tick_driver;
 
 pub const SAVE_VERSION: u32 = 20;
 
+enum ModSource<'a> {
+    DiscoverAll,
+    Selected(&'a BTreeSet<String>),
+}
+
 pub fn validate_save_version(version: u32) -> Result<(), String> {
     if version == SAVE_VERSION {
         return Ok(());
@@ -370,7 +375,24 @@ impl Core {
         catalog: Catalog,
         rules: sc_world::world_rules::Rules,
     ) -> Result<Self, String> {
-        let mut core = Self::build(config, catalog, None, true, rules.continent)?;
+        let mut core = Self::build(config, catalog, None, true, rules.continent, ModSource::DiscoverAll)?;
+        core.apply_initial_rules(rules)?;
+        Ok(core)
+    }
+    pub fn new_world_with_mods(
+        config: Config,
+        catalog: Catalog,
+        rules: sc_world::world_rules::Rules,
+        selected_mods: &BTreeSet<String>,
+    ) -> Result<Self, String> {
+        let mut core = Self::build(
+            config,
+            catalog,
+            None,
+            true,
+            rules.continent,
+            ModSource::Selected(selected_mods),
+        )?;
         core.apply_initial_rules(rules)?;
         Ok(core)
     }
@@ -435,7 +457,14 @@ impl Core {
             .as_ref()
             .and_then(|save| save.world_rules.as_ref())
             .map_or_else(Default::default, |rules| rules.continent);
-        Self::build(config, catalog, saved, preload_chunks, continent)
+        Self::build(
+            config,
+            catalog,
+            saved,
+            preload_chunks,
+            continent,
+            ModSource::DiscoverAll,
+        )
     }
 
     fn build(
@@ -444,27 +473,43 @@ impl Core {
         saved: Option<Stored>,
         preload_chunks: bool,
         continent: sc_core::noise::Continent,
+        mod_source: ModSource<'_>,
     ) -> Result<Self, String> {
         let active_mods = {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 match sc_world::mods::mods_dir_for_save(&config.save) {
-                    Some(mods_dir) => match saved.as_ref() {
-                        Some(save) => sc_world::mods::load_saved_mods(&mods_dir, &save.mods)?,
-                        None => sc_world::mods::discover_server_mods(&mods_dir)?,
+                    Some(mods_dir) => match (saved.as_ref(), mod_source) {
+                        (Some(save), _) => sc_world::mods::load_saved_mods(&mods_dir, &save.mods)?,
+                        (None, ModSource::Selected(selected)) => {
+                            sc_world::mods::load_selected_server_mods(&mods_dir, selected)?
+                        }
+                        (None, ModSource::DiscoverAll) => {
+                            sc_world::mods::discover_server_mods(&mods_dir)?
+                        }
                     },
-                    None if saved.as_ref().is_some_and(|s| !s.mods.is_empty()) => {
-                        return Err("Saved world requires mods, but no save directory is available".into());
-                    }
-                    None => Vec::new(),
+                    None => match (saved.as_ref(), mod_source) {
+                        (Some(save), _) if !save.mods.is_empty() => {
+                            return Err("Saved world requires mods, but no save directory is available".into());
+                        }
+                        (None, ModSource::Selected(selected)) if !selected.is_empty() => {
+                            return Err("Selected mods require a save directory".into());
+                        }
+                        _ => Vec::new(),
+                    },
                 }
             }
             #[cfg(target_arch = "wasm32")]
             {
-                if saved.as_ref().is_some_and(|s| !s.mods.is_empty()) {
-                    return Err("Saved world requires mods unsupported on wasm32".into());
+                match (saved.as_ref(), mod_source) {
+                    (Some(save), _) if !save.mods.is_empty() => {
+                        return Err("Saved world requires mods unsupported on wasm32".into());
+                    }
+                    (None, ModSource::Selected(selected)) if !selected.is_empty() => {
+                        return Err("Selected mods are unsupported on wasm32".into());
+                    }
+                    _ => Vec::new(),
                 }
-                Vec::new()
             }
         };
         if !active_mods.is_empty() {
@@ -2032,9 +2077,25 @@ impl Core {
         });
         saved.online = self.online.clone();
         saved.world_id = self.world_id;
+        let mut catalog = self.simulation.catalog().clone();
+        if !self.active_mods.is_empty() {
+            let mod_creatures: BTreeSet<&str> = self
+                .active_mods
+                .iter()
+                .flat_map(|m| m.creatures.iter().map(|c| c.name.as_str()))
+                .collect();
+            let retained: Vec<_> = catalog
+                .creatures
+                .extra()
+                .iter()
+                .filter(|c| !mod_creatures.contains(c.name.as_str()))
+                .cloned()
+                .collect();
+            catalog.creatures = catalog.creatures.base().extend(&retained)?;
+        }
         let mut fresh = Self::restore(
             self.launch_config(),
-            self.simulation.catalog().clone(),
+            catalog,
             Some(saved),
             true,
         )?;

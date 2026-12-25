@@ -22,6 +22,7 @@ fn create(library: &Library, mode: u8) -> std::path::PathBuf {
                 ..Default::default()
             },
             None,
+            &std::collections::BTreeSet::new(),
             catalog(),
             42,
         )
@@ -100,6 +101,7 @@ fn world_edit_seasons_follow_the_saved_calendar() {
             ..Default::default()
         },
         None,
+        &std::collections::BTreeSet::new(),
         cat.clone(),
         42,
     ).unwrap();

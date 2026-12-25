@@ -63,6 +63,43 @@ pub struct ClientModMount {
     pub locale_zh: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledModInfo {
+    pub manifest: ModManifest,
+    pub full_hash: String,
+    pub creature_count: usize,
+    pub has_wasm: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenModInfo {
+    pub dir_name: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalModInventory {
+    pub installed: Vec<InstalledModInfo>,
+    pub broken: Vec<BrokenModInfo>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModCacheStats {
+    pub packages: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedModStatus {
+    Ready,
+    Missing,
+    Mismatch {
+        found_version: String,
+        found_hash: String,
+    },
+    Invalid(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct LoadedMod {
     pub manifest: ModManifest,
@@ -500,7 +537,7 @@ fn load_server_mod_dir(root: &Path) -> Result<LoadedMod, String> {
 }
 
 pub fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 pub fn verify_cached_mod(cache_root: &Path, summary: &ModSummary) -> Option<ClientModMount> {
@@ -577,8 +614,12 @@ pub fn unpack_client_bundle_to_cache(
         }
         fs::write(&dest, data).map_err(|e| e.to_string())?;
     }
-    if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            fs::remove_file(&target).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
     }
     let temp_path = staging.keep();
     if let Err(err) = fs::rename(&temp_path, &target) {
@@ -669,7 +710,11 @@ fn scan_server_mods(
 ) -> Result<BTreeMap<String, LoadedMod>, String> {
     let mut mods = BTreeMap::new();
     for dir in list_mod_dirs(mods_dir)? {
-        let (manifest, _) = read_manifest(&dir)?;
+        let (manifest, _) = match read_manifest(&dir) {
+            Ok(parsed) => parsed,
+            Err(_) if only.is_some() => continue,
+            Err(error) => return Err(error),
+        };
         if manifest.kind != ModKind::ServerClient {
             continue;
         }
@@ -677,22 +722,297 @@ fn scan_server_mods(
             continue;
         }
         let loaded = load_server_mod_dir(&dir)?;
-        if mods.insert(loaded.manifest.id.clone(), loaded).is_some() {
-            return Err(format!("Duplicate mod id in {}", mods_dir.display()));
+        let id = loaded.manifest.id.clone();
+        if mods.insert(id.clone(), loaded).is_some() {
+            return Err(format!("Duplicate mod id '{id}' in {}", mods_dir.display()));
         }
     }
     Ok(mods)
 }
 
+fn valid_wasm_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\0asm\x01\x00\x00\x00")
+}
+
 pub fn discover_server_mods(mods_dir: &Path) -> Result<Vec<LoadedMod>, String> {
-    topo_sort(scan_server_mods(mods_dir, None)?, |m| &m.manifest.dependencies, "Mod")
+    let mods = scan_server_mods(mods_dir, None)?;
+    if mods.len() > MAX_SERVER_MODS {
+        return Err(format!("Too many server mods (limit is {MAX_SERVER_MODS})"));
+    }
+    topo_sort(mods, |m| &m.manifest.dependencies, "Mod")
+}
+
+pub fn load_selected_server_mods(
+    mods_dir: &Path,
+    selected: &BTreeSet<String>,
+) -> Result<Vec<LoadedMod>, String> {
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    if selected.len() > MAX_SERVER_MODS {
+        return Err(format!("Too many server mods (limit is {MAX_SERVER_MODS})"));
+    }
+    let filter: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    let mods = scan_server_mods(mods_dir, Some(&filter))?;
+    for id in selected {
+        if !mods.contains_key(id) {
+            return Err(format!(
+                "Selected mod '{id}' is missing from {}",
+                mods_dir.display()
+            ));
+        }
+    }
+    topo_sort(mods, |m| &m.manifest.dependencies, "Mod")
+}
+
+fn inspect_mod_dir(dir: &Path) -> Result<InstalledModInfo, String> {
+    let (manifest, _) = read_manifest(dir)?;
+    let mut files = BTreeMap::new();
+    let mut total_bytes = 0usize;
+    collect_dir_files(dir, dir, &mut files, &mut total_bytes)?;
+    let parsed = parse_package_files(&manifest.id, manifest.kind, &files)?;
+    if let Some(wasm) = parsed.wasm.as_deref()
+        && !valid_wasm_header(wasm)
+    {
+        return Err(format!(
+            "Mod '{}': server.wasm is not a valid WebAssembly binary module",
+            manifest.id
+        ));
+    }
+    let full_hash = hash_entries(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())));
+    Ok(InstalledModInfo {
+        manifest: parsed.manifest,
+        full_hash,
+        creature_count: parsed.creatures.len(),
+        has_wasm: parsed.wasm.is_some(),
+    })
+}
+
+pub fn inspect_local_mods(mods_dir: &Path) -> Result<LocalModInventory, String> {
+    let entries = match fs::read_dir(mods_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalModInventory::default());
+        }
+        Err(e) => return Err(format!("Cannot read {}: {e}", mods_dir.display())),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot read entry in {}: {e}", mods_dir.display()))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+
+    let mut installed_by_id: BTreeMap<String, (String, InstalledModInfo)> = BTreeMap::new();
+    let mut duplicate_ids: BTreeSet<String> = BTreeSet::new();
+    let mut broken: Vec<BrokenModInfo> = Vec::new();
+    for path in paths {
+        let dir_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) => {
+                broken.push(BrokenModInfo {
+                    dir_name,
+                    error: e.to_string(),
+                });
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            broken.push(BrokenModInfo {
+                dir_name,
+                error: "Symlinks are forbidden in mods directory".into(),
+            });
+            continue;
+        }
+        if !meta.is_dir() {
+            continue;
+        }
+        match inspect_mod_dir(&path) {
+            Ok(info) => {
+                let id = info.manifest.id.clone();
+                if duplicate_ids.contains(&id) {
+                    broken.push(BrokenModInfo {
+                        dir_name,
+                        error: format!("Duplicate mod id '{id}'"),
+                    });
+                } else if let Some((prev_dir, _)) = installed_by_id.remove(&id) {
+                    duplicate_ids.insert(id.clone());
+                    let msg = format!("Duplicate mod id '{id}'");
+                    broken.push(BrokenModInfo {
+                        dir_name: prev_dir,
+                        error: msg.clone(),
+                    });
+                    broken.push(BrokenModInfo {
+                        dir_name,
+                        error: msg,
+                    });
+                } else {
+                    installed_by_id.insert(id, (dir_name, info));
+                }
+            }
+            Err(error) => broken.push(BrokenModInfo { dir_name, error }),
+        }
+    }
+    broken.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
+    Ok(LocalModInventory {
+        installed: installed_by_id
+            .into_values()
+            .map(|(_, info)| info)
+            .collect(),
+        broken,
+    })
+}
+
+fn dependency_closure(
+    id: &str,
+    available: &BTreeMap<String, ModManifest>,
+) -> (BTreeSet<String>, BTreeSet<String>, bool) {
+    let mut resolved = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut cyclic = false;
+
+    fn dfs(
+        current: &str,
+        available: &BTreeMap<String, ModManifest>,
+        resolved: &mut BTreeSet<String>,
+        missing: &mut BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+        visited: &mut BTreeSet<String>,
+        cyclic: &mut bool,
+    ) {
+        if visited.contains(current) {
+            return;
+        }
+        if !visiting.insert(current.to_owned()) {
+            *cyclic = true;
+            return;
+        }
+        let Some(manifest) = available.get(current) else {
+            missing.insert(current.to_owned());
+            visiting.remove(current);
+            return;
+        };
+        resolved.insert(current.to_owned());
+        for dep in &manifest.dependencies {
+            dfs(dep, available, resolved, missing, visiting, visited, cyclic);
+        }
+        visiting.remove(current);
+        visited.insert(current.to_owned());
+    }
+
+    dfs(
+        id,
+        available,
+        &mut resolved,
+        &mut missing,
+        &mut visiting,
+        &mut visited,
+        &mut cyclic,
+    );
+    (resolved, missing, cyclic)
+}
+
+pub fn missing_dependencies(id: &str, available: &BTreeMap<String, ModManifest>) -> Vec<String> {
+    let (_, missing, _) = dependency_closure(id, available);
+    missing.into_iter().collect()
+}
+
+pub fn toggle_mod_with_deps(
+    selected: &mut BTreeSet<String>,
+    id: &str,
+    available: &BTreeMap<String, ModManifest>,
+) -> Result<(), String> {
+    if selected.contains(id) {
+        let mut removed: BTreeSet<String> = [id.to_owned()].into_iter().collect();
+        loop {
+            let mut added = false;
+            for candidate in selected.iter() {
+                if removed.contains(candidate) {
+                    continue;
+                }
+                if let Some(manifest) = available.get(candidate)
+                    && manifest.dependencies.iter().any(|dep| removed.contains(dep))
+                {
+                    removed.insert(candidate.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        selected.retain(|entry| !removed.contains(entry));
+        return Ok(());
+    }
+    if !available.contains_key(id) {
+        return Err(format!("Unknown mod '{id}'"));
+    }
+    let (closure, missing, cyclic) = dependency_closure(id, available);
+    if !missing.is_empty() {
+        let list = missing.into_iter().collect::<Vec<_>>().join(", ");
+        return Err(format!("Mod '{id}' is missing dependencies: {list}"));
+    }
+    if cyclic {
+        return Err(format!("Cyclic dependency involving mod '{id}'"));
+    }
+    let next_count = selected.union(&closure).count();
+    if next_count > MAX_SERVER_MODS {
+        return Err(format!("Too many server mods (limit is {MAX_SERVER_MODS})"));
+    }
+    selected.extend(closure);
+    Ok(())
+}
+
+pub fn diagnose_saved_mod(inventory: &LocalModInventory, saved: &SavedMod) -> SavedModStatus {
+    if let Some(info) = inventory
+        .installed
+        .iter()
+        .find(|m| m.manifest.id == saved.id)
+    {
+        if info.manifest.kind != ModKind::ServerClient {
+            return SavedModStatus::Invalid("Expected server_client mod, found client_only".into());
+        }
+        if info.manifest.version == saved.version && info.full_hash == saved.hash {
+            return SavedModStatus::Ready;
+        }
+        return SavedModStatus::Mismatch {
+            found_version: info.manifest.version.clone(),
+            found_hash: info.full_hash.clone(),
+        };
+    }
+    let id_colon = format!("Mod '{}':", saved.id);
+    let id_space = format!("Mod '{}' ", saved.id);
+    let id_dup = format!("Duplicate mod id '{}'", saved.id);
+    if let Some(broken) = inventory.broken.iter().find(|b| {
+        b.dir_name == saved.id
+            || b.error.starts_with(&id_colon)
+            || b.error.starts_with(&id_space)
+            || b.error == id_dup
+    }) {
+        return SavedModStatus::Invalid(broken.error.clone());
+    }
+    SavedModStatus::Missing
 }
 
 pub fn load_saved_mods(mods_dir: &Path, saved: &[SavedMod]) -> Result<Vec<LoadedMod>, String> {
     if saved.is_empty() {
         return Ok(Vec::new());
     }
-    let filter: BTreeSet<&str> = saved.iter().map(|s| s.id.as_str()).collect();
+    if saved.len() > MAX_SERVER_MODS {
+        return Err(format!("Too many saved mods (limit is {MAX_SERVER_MODS})"));
+    }
+    let mut filter = BTreeSet::new();
+    for req in saved {
+        if !filter.insert(req.id.as_str()) {
+            return Err(format!("Duplicate saved mod entry '{}'", req.id));
+        }
+    }
     let mut available = scan_server_mods(mods_dir, Some(&filter))?;
     let mut selected = BTreeMap::new();
     for req in saved {
@@ -715,11 +1035,16 @@ pub fn load_saved_mods(mods_dir: &Path, saved: &[SavedMod]) -> Result<Vec<Loaded
     topo_sort(selected, |m| &m.manifest.dependencies, "Mod")
 }
 
-pub fn discover_client_only_mods(mods_dir: &Path) -> Result<Vec<ClientModMount>, String> {
+pub fn discover_enabled_client_only_mods(
+    mods_dir: &Path,
+    disabled: &BTreeSet<String>,
+) -> Result<Vec<ClientModMount>, String> {
     let mut mounts = BTreeMap::new();
     for dir in list_mod_dirs(mods_dir)? {
-        let (manifest, _) = read_manifest(&dir)?;
-        if manifest.kind != ModKind::ClientOnly {
+        let Ok((manifest, _)) = read_manifest(&dir) else {
+            continue;
+        };
+        if manifest.kind != ModKind::ClientOnly || disabled.contains(&manifest.id) {
             continue;
         }
         let mut files = BTreeMap::new();
@@ -745,6 +1070,69 @@ pub fn discover_client_only_mods(mods_dir: &Path) -> Result<Vec<ClientModMount>,
         );
     }
     Ok(mounts.into_values().collect())
+}
+
+pub fn discover_client_only_mods(mods_dir: &Path) -> Result<Vec<ClientModMount>, String> {
+    discover_enabled_client_only_mods(mods_dir, &BTreeSet::new())
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&path));
+        } else if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+pub fn inspect_mod_cache(cache_root: &Path) -> ModCacheStats {
+    let Ok(meta) = fs::symlink_metadata(cache_root) else {
+        return ModCacheStats::default();
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return ModCacheStats::default();
+    }
+    let Ok(entries) = fs::read_dir(cache_root) else {
+        return ModCacheStats::default();
+    };
+    let mut stats = ModCacheStats::default();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() || !entry_meta.is_dir() {
+            continue;
+        }
+        stats.packages += 1;
+        stats.total_bytes = stats.total_bytes.saturating_add(dir_size_bytes(&path));
+    }
+    stats
+}
+
+pub fn clear_mod_cache(cache_root: &Path) -> Result<(), String> {
+    let meta = match fs::symlink_metadata(cache_root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Cannot inspect mod cache: {e}")),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Refusing to clear non-directory mod cache path".into());
+    }
+    fs::remove_dir_all(cache_root).map_err(|e| format!("Cannot clear mod cache: {e}"))
 }
 
 pub fn save_root_for_world(save_path: &Path) -> Option<PathBuf> {
@@ -909,5 +1297,147 @@ mod tests {
             many.insert(format!("assets/f{i}.png"), vec![1]);
         }
         assert!(pack_client_bundle(&many).is_err());
+    }
+
+    #[test]
+    fn inspect_toggle_selection_diagnose_and_cache_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path().join("mods");
+        let valid_wasm = b"\0asm\x01\x00\x00\x00";
+        make_mod(&mods_dir.join("base"), "base", "1.0.0", &[], Some(valid_wasm));
+        make_mod(
+            &mods_dir.join("addon"),
+            "addon",
+            "1.0.0",
+            &["base"],
+            Some(valid_wasm),
+        );
+        make_mod(
+            &mods_dir.join("orphan"),
+            "orphan",
+            "1.0.0",
+            &["ghost"],
+            Some(valid_wasm),
+        );
+        make_mod(
+            &mods_dir.join("dup_base"),
+            "base",
+            "1.0.0",
+            &[],
+            Some(valid_wasm),
+        );
+        write_file(
+            &mods_dir.join("ui_pack"),
+            "mod.toml",
+            b"id = \"ui_pack\"\nversion = \"2.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        );
+        write_file(&mods_dir.join("ui_pack"), "locales/zh-CN.ftl", "hi = 你好\n".as_bytes());
+        write_file(
+            &mods_dir.join("bad_api"),
+            "mod.toml",
+            b"id = \"bad_api\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 99\n",
+        );
+        write_file(&mods_dir.join("empty_dir"), "README.txt", b"ignored?");
+
+        let dup_inv = inspect_local_mods(&mods_dir).unwrap();
+        let dup_ids: Vec<_> = dup_inv
+            .installed
+            .iter()
+            .map(|m| m.manifest.id.as_str())
+            .collect();
+        assert_eq!(dup_ids, ["addon", "orphan", "ui_pack"]);
+        let dup_broken: Vec<_> = dup_inv.broken.iter().map(|b| b.dir_name.as_str()).collect();
+        assert_eq!(dup_broken, ["bad_api", "base", "dup_base", "empty_dir"]);
+
+        // Remove colliding directory before testing selection and diagnostics.
+        fs::remove_dir_all(mods_dir.join("dup_base")).unwrap();
+
+        let inv = inspect_local_mods(&mods_dir).unwrap();
+        let ids: Vec<_> = inv.installed.iter().map(|m| m.manifest.id.as_str()).collect();
+        assert_eq!(ids, ["addon", "base", "orphan", "ui_pack"]);
+        let broken_names: Vec<_> = inv.broken.iter().map(|b| b.dir_name.as_str()).collect();
+        assert_eq!(broken_names, ["bad_api", "empty_dir"]);
+
+        // Empty selection succeeds even when broken/orphan mods exist on disk.
+        assert!(load_selected_server_mods(&mods_dir, &BTreeSet::new()).unwrap().is_empty());
+
+        // Toggle with transitive dependencies and reverse-uncheck.
+        let avail: BTreeMap<_, _> = inv
+            .installed
+            .iter()
+            .filter(|m| m.manifest.kind == ModKind::ServerClient)
+            .map(|m| (m.manifest.id.clone(), m.manifest.clone()))
+            .collect();
+        assert_eq!(missing_dependencies("orphan", &avail), vec!["ghost"]);
+        let mut selected = BTreeSet::new();
+        assert!(toggle_mod_with_deps(&mut selected, "orphan", &avail).is_err());
+        assert!(selected.is_empty());
+        toggle_mod_with_deps(&mut selected, "addon", &avail).unwrap();
+        assert_eq!(
+            selected.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["addon", "base"]
+        );
+        let loaded = load_selected_server_mods(&mods_dir, &selected).unwrap();
+        assert_eq!(
+            loaded.iter().map(|m| m.manifest.id.as_str()).collect::<Vec<_>>(),
+            ["base", "addon"]
+        );
+        toggle_mod_with_deps(&mut selected, "base", &avail).unwrap();
+        assert!(selected.is_empty());
+
+        // Saved-mod diagnostics.
+        let saved_base = loaded[0].saved_mod();
+        assert_eq!(diagnose_saved_mod(&inv, &saved_base), SavedModStatus::Ready);
+        let mut mismatch = saved_base;
+        mismatch.version = "0.9.0".into();
+        assert!(matches!(
+            diagnose_saved_mod(&inv, &mismatch),
+            SavedModStatus::Mismatch { .. }
+        ));
+        let missing = SavedMod {
+            id: "nope".into(),
+            version: "1.0.0".into(),
+            hash: "0".repeat(64),
+        };
+        assert_eq!(diagnose_saved_mod(&inv, &missing), SavedModStatus::Missing);
+        let invalid = SavedMod {
+            id: "bad_api".into(),
+            version: "1.0.0".into(),
+            hash: "0".repeat(64),
+        };
+        assert!(matches!(
+            diagnose_saved_mod(&inv, &invalid),
+            SavedModStatus::Invalid(_)
+        ));
+
+        // Broken unrelated dir must not block loading selected mods or client-only mods.
+        assert_eq!(
+            load_selected_server_mods(&mods_dir, &["base".to_owned()].into_iter().collect())
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(discover_client_only_mods(&mods_dir).unwrap().len(), 1);
+        let disabled: BTreeSet<String> = ["ui_pack".to_owned()].into_iter().collect();
+        assert!(
+            discover_enabled_client_only_mods(&mods_dir, &disabled)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Cache stats and clear.
+        let cache = dir.path().join("mod_cache");
+        assert_eq!(inspect_mod_cache(&cache), ModCacheStats::default());
+        write_file(&cache.join("abcd"), "assets/a.png", &[1, 2, 3, 4, 5]);
+        assert_eq!(
+            inspect_mod_cache(&cache),
+            ModCacheStats {
+                packages: 1,
+                total_bytes: 5,
+            }
+        );
+        clear_mod_cache(&cache).unwrap();
+        assert!(!cache.exists());
+        clear_mod_cache(&cache).unwrap();
     }
 }

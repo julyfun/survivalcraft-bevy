@@ -39,6 +39,7 @@ struct HandshakeOptions<'a> {
     credentials: Option<&'a Path>,
     join_password: Option<String>,
     allow_mod_download: bool,
+    disabled_client_mods: Option<&'a BTreeSet<String>>,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
@@ -48,6 +49,7 @@ struct RemoteConnection {
     name: String,
     token: String,
     credentials: Option<std::path::PathBuf>,
+    disabled_client_mods: BTreeSet<String>,
 }
 
 type ReconnectResult = Result<(Client, Welcome), String>;
@@ -311,7 +313,10 @@ impl Client {
     ) -> Result<(Self, Welcome), String> {
         Self::local_locked_with_profile(core, bind, lease, None, None)
     }
-    fn collect_local_mods(core: &Core) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
+    fn collect_local_mods(
+        core: &Core,
+        disabled_client_mods: &BTreeSet<String>,
+    ) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
         let mut mounts: Vec<_> = core
             .active_mods
             .iter()
@@ -319,12 +324,16 @@ impl Client {
             .collect();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(mods_dir) = sc_world::mods::mods_dir_for_save(&core.storage.save) {
-            for client_mod in sc_world::mods::discover_client_only_mods(&mods_dir)? {
+            for client_mod in
+                sc_world::mods::discover_enabled_client_only_mods(&mods_dir, disabled_client_mods)?
+            {
                 if !mounts.iter().any(|m| m.id == client_mod.id) {
                     mounts.push(client_mod);
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = disabled_client_mods;
         Ok(mounts)
     }
 
@@ -335,7 +344,19 @@ impl Client {
         profile: Option<(String, bool, String)>,
         resume_override: Option<String>,
     ) -> Result<(Self, Welcome), String> {
-        let local_mods = Self::collect_local_mods(&core)?;
+        let empty = BTreeSet::new();
+        Self::local_locked_with_options(core, bind, lease, profile, resume_override, &empty)
+    }
+
+    pub fn local_locked_with_options(
+        core: Core,
+        bind: Option<std::net::SocketAddr>,
+        lease: sc_server::server::WorldLock,
+        profile: Option<(String, bool, String)>,
+        resume_override: Option<String>,
+        disabled_client_mods: &BTreeSet<String>,
+    ) -> Result<(Self, Welcome), String> {
+        let local_mods = Self::collect_local_mods(&core, disabled_client_mods)?;
         let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
         let profile = profile.unwrap_or_else(|| {
             (
@@ -430,7 +451,8 @@ impl Client {
         core: Core,
         bind: Option<std::net::SocketAddr>,
     ) -> Result<(Self, Welcome), String> {
-        let local_mods = Self::collect_local_mods(&core)?;
+        let empty = BTreeSet::new();
+        let local_mods = Self::collect_local_mods(&core, &empty)?;
         let (host, io, resume) = LocalHost::start(core, bind)?;
         let (client, mut welcome) = Self::handshake(
             io,
@@ -509,6 +531,36 @@ impl Client {
         allow_mod_download: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Welcome), String> {
+        let empty = BTreeSet::new();
+        Self::remote_with_client_mods(
+            address,
+            profile,
+            credentials,
+            token,
+            auto_resume,
+            manual_resume,
+            expected_world,
+            join_password,
+            allow_mod_download,
+            &empty,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn remote_with_client_mods(
+        address: std::net::SocketAddr,
+        profile: (String, bool, String),
+        credentials: &Path,
+        token: Option<String>,
+        auto_resume: bool,
+        manual_resume: bool,
+        expected_world: Option<[u8; 16]>,
+        join_password: Option<String>,
+        allow_mod_download: bool,
+        disabled_client_mods: &BTreeSet<String>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(Self, Welcome), String> {
         Self::handshake(
             ClientIo::connect(address)?,
             None,
@@ -521,6 +573,7 @@ impl Client {
                 credentials: Some(credentials),
                 join_password,
                 allow_mod_download,
+                disabled_client_mods: Some(disabled_client_mods),
                 cancel,
             },
         )
@@ -539,6 +592,7 @@ impl Client {
             credentials,
             join_password,
             allow_mod_download,
+            disabled_client_mods,
             cancel,
         } = options;
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
@@ -549,11 +603,13 @@ impl Client {
             if host.is_none()
                 && let Some(cred_path) = credentials
             {
+                let empty = BTreeSet::new();
                 Self::inspect_for_join(
                     &mut io,
                     cred_path,
                     join_password,
                     allow_mod_download,
+                    disabled_client_mods.unwrap_or(&empty),
                     cancel,
                 )?
             } else {
@@ -573,7 +629,7 @@ impl Client {
             Option<[u8; 16]>,
             Vec<sc_world::mods::ClientModMount>,
         ) = {
-            let _ = (join_password, allow_mod_download);
+            let _ = (join_password, allow_mod_download, disabled_client_mods);
             (None, None, Vec::new())
         };
         let token = if auto_resume && token.is_none() {
@@ -655,6 +711,9 @@ impl Client {
                         welcome.mods = mod_mounts;
                         if let Some(remote) = &mut client.remote {
                             remote.credentials = credentials.map(Path::to_path_buf);
+                            if let Some(disabled) = disabled_client_mods {
+                                remote.disabled_client_mods = disabled.clone();
+                            }
                         }
                         return Ok((client, welcome));
                     }
@@ -691,6 +750,7 @@ impl Client {
         credentials: &Path,
         world_mods: &[sc_world::mods::ModSummary],
         allow_mod_download: bool,
+        disabled_client_mods: &BTreeSet<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
         let save_root = credentials.parent().filter(|p| !p.as_os_str().is_empty());
@@ -788,7 +848,10 @@ impl Client {
             }
         }
         if let Some(root) = save_root {
-            for client_mod in sc_world::mods::discover_client_only_mods(&root.join("mods"))? {
+            for client_mod in sc_world::mods::discover_enabled_client_only_mods(
+                &root.join("mods"),
+                disabled_client_mods,
+            )? {
                 if !mounts.iter().any(|m| m.id == client_mod.id) {
                     mounts.push(client_mod);
                 }
@@ -803,6 +866,7 @@ impl Client {
         credentials: &Path,
         join_password: Option<String>,
         allow_mod_download: bool,
+        disabled_client_mods: &BTreeSet<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<JoinInspection, String> {
         use sc_server::server_management::{JoinAccess, seal_join_password};
@@ -844,6 +908,7 @@ impl Client {
                                 credentials,
                                 &world.mods,
                                 allow_mod_download,
+                                disabled_client_mods,
                                 cancel,
                             )?;
                             return Ok((sealed, used_password, Some(world.id), mounts));
@@ -865,6 +930,7 @@ impl Client {
                                     credentials,
                                     &world.mods,
                                     allow_mod_download,
+                                    disabled_client_mods,
                                     cancel,
                                 )?;
                                 Ok((None, None, Some(world.id), mounts))
@@ -926,6 +992,7 @@ impl Client {
             name: you.name.clone(),
             token: token.clone(),
             credentials: None,
+            disabled_client_mods: BTreeSet::new(),
         });
         client.input = Input {
             yaw: you.yaw,
@@ -1107,6 +1174,7 @@ impl Client {
                             token: Some(remote.token),
                             expected_world: Some(expected_world),
                             credentials: remote.credentials.as_deref(),
+                            disabled_client_mods: Some(&remote.disabled_client_mods),
                             ..Default::default()
                         },
                     )

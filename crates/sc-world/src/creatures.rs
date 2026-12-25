@@ -1058,7 +1058,7 @@ mod tests {
             extended.visual_texture("test:Fox"),
             Some("Textures/Creatures/Wolf_Coyote")
         );
-        assert_eq!(extended.extra(), &[fox.clone()]);
+        assert_eq!(extended.extra(), std::slice::from_ref(&fox));
         assert_eq!(extended.base().extra().len(), 0);
 
         // RFC 7396 null clears Option<T> fields.
@@ -1078,7 +1078,7 @@ mod tests {
             tables: BTreeMap::new(),
         };
         assert!(base.extend(&[dup_base]).is_err());
-        assert!(extended.extend(&[fox.clone()]).is_err());
+        assert!(extended.extend(&[fox]).is_err());
 
         // Unknown parent.
         let bad_parent = CreatureDef {

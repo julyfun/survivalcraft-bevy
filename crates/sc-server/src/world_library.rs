@@ -205,6 +205,7 @@ impl Library {
         &self,
         settings: Settings,
         join_password: Option<&str>,
+        selected_mods: &std::collections::BTreeSet<String>,
         catalog: Catalog,
         elapsed_millis: u64,
     ) -> Result<(Core, WorldLock), String> {
@@ -237,7 +238,7 @@ impl Library {
             .join("world.server.json");
         let lease = WorldLock::acquire(&save)?;
         let join_access = settings.join_access;
-        let mut core = initialize(Config { save, ..config }, settings, catalog)?;
+        let mut core = initialize_with_mods(Config { save, ..config }, settings, selected_mods, catalog)?;
         #[cfg(not(target_arch = "wasm32"))]
         core.apply_join_policy(join_access, join_password)?;
         #[cfg(target_arch = "wasm32")]
@@ -329,6 +330,22 @@ pub fn initialize(
     catalog: Catalog,
 ) -> Result<Core, String> {
     let mut core = Core::new_world(config, catalog, settings.validate_supported()?)?;
+    core.simulation.set_world_settings(Some(settings));
+    Ok(core)
+}
+
+pub fn initialize_with_mods(
+    config: Config,
+    settings: Settings,
+    selected_mods: &std::collections::BTreeSet<String>,
+    catalog: Catalog,
+) -> Result<Core, String> {
+    let mut core = Core::new_world_with_mods(
+        config,
+        catalog,
+        settings.validate_supported()?,
+        selected_mods,
+    )?;
     core.simulation.set_world_settings(Some(settings));
     Ok(core)
 }

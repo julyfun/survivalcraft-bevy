@@ -802,3 +802,119 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
         "fleeing fox should report nonzero climb pitch while ascending"
     );
 }
+
+#[test]
+fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
+    crate::plugins::register();
+    let dir = tempfile::tempdir().unwrap();
+    let mods_dir = dir.path().join("mods");
+    let init_json = r#"{"min_api":1,"encoding":"json","brains":[]}"#;
+    let init_esc = init_json.replace('"', "\\\"");
+    let valid_wasm = wat::parse_str(format!(
+        r#"(module
+            (memory (export "memory") 1)
+            (global $bump (mut i32) (i32.const 256))
+            (data (i32.const 0) "{init_esc}")
+            (func (export "sc_alloc") (param $n i32) (result i32)
+                (local $p i32)
+                (local.set $p (global.get $bump))
+                (global.set $bump (i32.add (local.get $p) (local.get $n)))
+                (local.get $p))
+            (func (export "sc_free") (param i32 i32))
+            (func (export "sc_init") (param i32 i32) (result i64)
+                (i64.const {})))"#,
+        init_json.len()
+    ))
+    .unwrap();
+    let write = |rel: &str, bytes: &[u8]| {
+        let p = mods_dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    write(
+        "fox/mod.toml",
+        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 1\n",
+    );
+    write(
+        "fox/creatures.json",
+        br#"[{"name":"fox:Fox","parent":"Wolf_Gray","tables":{"navigation":{"climb":true}}}]"#,
+    );
+    write("fox/server.wasm", &valid_wasm);
+    write(
+        "ui_pack/mod.toml",
+        b"id = \"ui_pack\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+    );
+    write(
+        "ui_pack/locales/zh-CN.ftl",
+        "ui-pack-hello = 你好模组\n".as_bytes(),
+    );
+
+    let library = sc_server::world_library::Library {
+        root: dir.path().into(),
+    };
+    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
+    let settings = sc_world::world_browser::Settings {
+        name: "Vanilla".into(),
+        ..Default::default()
+    };
+
+    // Empty selection creates a vanilla world even with mods installed on disk.
+    let (vanilla, lease) = library
+        .create(
+            settings.clone(),
+            None,
+            &std::collections::BTreeSet::new(),
+            base_catalog.clone(),
+            1,
+        )
+        .unwrap();
+    assert!(vanilla.active_mods.is_empty());
+    drop(vanilla);
+    drop(lease);
+
+    // Explicit selection locks fox into the created world.
+    let selected: std::collections::BTreeSet<String> = ["fox".to_owned()].into_iter().collect();
+    let (modded, lease) = library
+        .create(
+            sc_world::world_browser::Settings {
+                name: "Modded".into(),
+                ..settings
+            },
+            None,
+            &selected,
+            base_catalog.clone(),
+            2,
+        )
+        .unwrap();
+    let save_path = modded.storage.save.clone();
+    assert_eq!(modded.active_mods.len(), 1);
+    assert_eq!(modded.active_mods[0].manifest.id, "fox");
+
+    // client_only mod mounts when enabled and is skipped when disabled.
+    let (_, welcome_on) =
+        Client::local_locked_with_options(modded, None, lease, None, None, &Default::default())
+            .unwrap();
+    assert!(welcome_on.mods.iter().any(|m| m.id == "ui_pack"));
+    drop(welcome_on);
+
+    let (modded, lease) = library.load(&save_path, base_catalog.clone()).unwrap();
+    let disabled: std::collections::BTreeSet<String> =
+        ["ui_pack".to_owned()].into_iter().collect();
+    let (_, welcome_off) =
+        Client::local_locked_with_options(modded, None, lease, None, None, &disabled).unwrap();
+    assert!(!welcome_off.mods.iter().any(|m| m.id == "ui_pack"));
+    drop(welcome_off);
+
+    // Deleting mods/fox blocks loading the world, yet properties draft remains readable
+    // so the UI can diagnose the missing locked mod.
+    std::fs::remove_dir_all(mods_dir.join("fox")).unwrap();
+    assert!(library.load(&save_path, base_catalog.clone()).is_err());
+    let draft = library.properties(&save_path, &base_catalog).unwrap();
+    assert_eq!(draft.mods.len(), 1);
+    assert_eq!(draft.mods[0].id, "fox");
+    let inv = sc_world::mods::inspect_local_mods(&mods_dir).unwrap();
+    assert_eq!(
+        sc_world::mods::diagnose_saved_mod(&inv, &draft.mods[0]),
+        sc_world::mods::SavedModStatus::Missing
+    );
+}

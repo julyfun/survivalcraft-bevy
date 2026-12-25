@@ -321,6 +321,8 @@ pub struct Options {
     pub controls: Controls,
     #[serde(skip_serializing_if = "Keybindings::has_no_overrides")]
     pub keybindings: Keybindings,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_client_mods: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
     #[serde(skip)]
@@ -343,6 +345,7 @@ impl Default for Options {
             look_sensitivity: crate::sensitivity::DEFAULT,
             controls: Controls::default(),
             keybindings: Keybindings::default(),
+            disabled_client_mods: std::collections::BTreeSet::new(),
             ui_scale: None,
             view_distance: ViewDistance::default(),
             view_distance_path: None,
@@ -700,5 +703,19 @@ mod tests {
         assert!((reloaded.move_sensitivity - 0.25).abs() < 1e-6);
         assert!((reloaded.look_sensitivity - 0.75).abs() < 1e-6);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn disabled_client_mods_stays_sparse_and_persists() {
+        let mut options = Options::default();
+        let json = serde_json::to_string(&options).unwrap();
+        assert!(!json.contains("disabled_client_mods"));
+
+        options.disabled_client_mods.insert("ui_pack".into());
+        let json = serde_json::to_string(&options).unwrap();
+        assert!(json.contains("disabled_client_mods"));
+
+        let decoded: Options = serde_json::from_str(&json).unwrap();
+        assert!(decoded.disabled_client_mods.contains("ui_pack"));
     }
 }

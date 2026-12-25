@@ -282,6 +282,7 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
                 ..Default::default()
             },
             None,
+            &std::collections::BTreeSet::new(),
             Catalog::load(std::path::Path::new("assets")).unwrap(),
             42,
         )

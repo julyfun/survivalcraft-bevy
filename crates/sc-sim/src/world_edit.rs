@@ -25,6 +25,11 @@ pub struct Draft {
     before: String,
     pub rules: Rules,
     pub seed: String,
+    #[cfg_attr(
+        all(target_arch = "wasm32", feature = "web-preview"),
+        serde(default)
+    )]
+    pub mods: Vec<sc_world::mods::SavedMod>,
     pub local_owner: Option<PlayerId>,
     pub characters: Vec<CharacterSummary>,
     pub character_tokens: std::collections::BTreeMap<PlayerId, String>,
@@ -83,6 +88,8 @@ struct DraftHeader {
     calendar: sc_world::calendar::State,
     world_rules: Option<Rules>,
     world_settings: Option<sc_world::world_browser::Settings>,
+    #[serde(default)]
+    mods: Vec<sc_world::mods::SavedMod>,
     local_owner: Option<PlayerId>,
     players: std::collections::BTreeMap<PlayerId, PlayerHeader>,
 }
@@ -258,6 +265,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         before,
         rules,
         seed,
+        mods: header.mods,
         local_owner: header.local_owner,
         characters,
         character_tokens,

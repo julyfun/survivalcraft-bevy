@@ -45,7 +45,7 @@ fn create(
         form.extensions,
         Capabilities::from([("wind.enabled".into(), 1)])
     );
-    let (core, lease) = library.create(form, None, catalog.clone(), 0)?;
+    let (core, lease) = library.create(form, None, &std::collections::BTreeSet::new(), catalog.clone(), 0)?;
     let server = Runtime::with_lock(core, None, Default::default(), None, lease)?;
     Ok((dir, library, catalog, server))
 }

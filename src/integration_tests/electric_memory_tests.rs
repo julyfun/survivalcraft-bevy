@@ -138,6 +138,7 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_save(
                 ..Default::default()
             },
             None,
+            &std::collections::BTreeSet::new(),
             Catalog::load(Path::new("assets")).unwrap(),
             42,
         )

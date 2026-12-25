@@ -651,3 +651,44 @@ ui-player-login-prompt = Paste your character key to sign in.
 ui-player-login-confirm = Sign In
 ui-server-mod-download-title = Download Server Mods
 ui-server-mod-download-prompt = Download required server content before joining? { $mods }
+ui-settings-mods = Mods
+ui-mods-folder = Mods Folder:
+ui-mods-open-folder = Open Folder
+ui-mods-open-unsupported = Opening folders is unsupported on this platform
+ui-mods-refresh = Refresh
+ui-mods-cache = Server Cache:
+ui-mods-cache-summary = { $count ->
+    [one] 1 package · { $size }
+   *[other] { $count } packages · { $size }
+}
+ui-mods-cache-empty = Empty
+ui-mods-cache-clear = Clear Cache
+ui-mods-meta-creatures = { $count ->
+    [one] 1 creature
+   *[other] { $count } creatures
+}
+ui-mods-meta-deps = deps: { $deps }
+ui-mods-client-group = Client Mods
+ui-mods-client-empty = No client-only mods installed
+ui-mods-server-group = World Mods (enable per world in World Options)
+ui-mods-server-empty = No world mods installed
+ui-mods-broken-group = Invalid or Broken Packages
+ui-mods-in-world-notice = Return to the main menu to toggle client mods or clear cache
+ui-mods-web-unsupported = Local mod folders are unavailable on the web build
+ui-option-mods = Mods:
+ui-option-mods-selected = { $enabled } / { $total } enabled
+ui-option-mods-locked = { $count } locked
+ui-option-mods-none = Vanilla
+ui-option-mods-unavailable = Unavailable
+ui-world-mods-title = World Mods
+ui-world-mods-new-hint = Unchecked by default; selected mods lock version and hash on creation
+ui-world-mods-locked-hint = Saved world mod lists are read-only; missing or mismatched mods prevent loading
+ui-world-mods-remote-hint = Mods locked by this server (read-only)
+ui-world-mods-vanilla = No world mods enabled for this world
+ui-world-mods-missing-deps = Missing deps: { $deps }
+ui-world-mods-status-ready = Ready
+ui-world-mods-status-missing = Missing locally
+ui-world-mods-status-mismatch = Version or hash mismatch (found v{ $version } [{ $hash }])
+ui-world-mods-status-invalid = Invalid package: { $error }
+ui-world-mods-status-cached = Cached
+ui-world-mods-status-download = Download on join

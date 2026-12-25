@@ -31,6 +31,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
                 ..Default::default()
             },
             None,
+            &std::collections::BTreeSet::new(),
             cat.clone(),
             42,
         )

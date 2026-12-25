@@ -141,10 +141,17 @@ pub enum Category {
     Controls,
     Interface,
     Audio,
+    Mods,
 }
 
 impl Category {
-    const ALL: [Self; 4] = [Self::Graphics, Self::Controls, Self::Interface, Self::Audio];
+    const ALL: [Self; 5] = [
+        Self::Graphics,
+        Self::Controls,
+        Self::Interface,
+        Self::Audio,
+        Self::Mods,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -152,8 +159,43 @@ impl Category {
             Self::Controls => "ui-settings-controls",
             Self::Interface => "ui-settings-interface",
             Self::Audio => "ui-settings-audio",
+            Self::Mods => "ui-settings-mods",
         }
     }
+}
+
+#[derive(Component)]
+struct ModsSectionRoot;
+
+#[derive(Resource)]
+struct ModSettingsState {
+    dirty: bool,
+    inventory: sc_world::mods::LocalModInventory,
+    cache: sc_world::mods::ModCacheStats,
+    error: String,
+}
+
+impl Default for ModSettingsState {
+    fn default() -> Self {
+        Self {
+            dirty: true,
+            inventory: Default::default(),
+            cache: Default::default(),
+            error: String::new(),
+        }
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+enum ModAction {
+    Refresh,
+    OpenFolder,
+    ClearCache,
+    ToggleClientMod,
+}
+
+fn resolve_save_root(browser: Option<&crate::world_menu::Browser>) -> Option<std::path::PathBuf> {
+    browser.map(|b| b.library.root.clone())
 }
 
 #[derive(Component)]
@@ -379,6 +421,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
 
 pub fn install(app: &mut App) {
     app.init_resource::<SaveFailures>()
+        .init_resource::<ModSettingsState>()
         .add_systems(Startup, setup)
         .add_systems(
             PostUpdate,
@@ -389,6 +432,7 @@ pub fn install(app: &mut App) {
             (
                 update.before(sc_ui_hud::ui::navigation),
                 draw,
+                draw_mods,
                 draw_save_failure,
             )
                 .chain(),
@@ -444,7 +488,7 @@ fn setup(
                             Button,
                             Toggle::Section(category),
                             TabIndex(0),
-                            frontend::button(168., 54., ButtonStyle::Neutral),
+                            frontend::button(156., 54., ButtonStyle::Neutral),
                         ))
                         .with_children(|p| frontend::label(p, category.label(), 22.));
                     }
@@ -529,6 +573,17 @@ fn setup(
                                     }
                                 }
                                 Category::Audio => setting_button(p, Toggle::Sound),
+                                Category::Mods => {
+                                    p.spawn((
+                                        ModsSectionRoot,
+                                        Node {
+                                            width: Val::Percent(100.),
+                                            flex_direction: FlexDirection::Column,
+                                            row_gap: Val::Px(option_rows::GAP),
+                                            ..default()
+                                        },
+                                    ));
+                                }
                             });
                         }
                     });
@@ -860,10 +915,15 @@ fn slide(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "settings input, navigation, and mod refresh state"
+)]
 fn update(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut dialogs: Query<&mut Motion, With<GraphicsDialog>>,
     mut category: ResMut<Category>,
+    mut mod_state: ResMut<ModSettingsState>,
     mut game: ResMut<Session>,
     mut options: ResMut<Options>,
     mut locale: ResMut<I18n>,
@@ -878,6 +938,7 @@ fn update(
     if game.page != Page::Settings {
         category.set_if_neq(Category::default());
         failures.0 = 0;
+        mod_state.dirty = true;
     }
     if !active(&game) {
         return;
@@ -912,6 +973,232 @@ fn draw_save_failure(
     label.reborrow().map_unchanged(|node| &mut node.display).set_if_neq(
         if failures.0 == 0 { Display::None } else { Display::Flex }
     );
+}
+
+#[expect(clippy::too_many_arguments, reason = "Bevy observer parameters")]
+fn activate_mod(
+    event: On<Activate>,
+    actions: Query<(&ModAction, Option<&crate::ModId>), Without<InteractionDisabled>>,
+    game: Res<Session>,
+    mut options: ResMut<Options>,
+    mut mod_state: ResMut<ModSettingsState>,
+    mut failures: ResMut<SaveFailures>,
+    browser: Option<Res<crate::world_menu::Browser>>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+) {
+    if !active(&game) {
+        return;
+    }
+    let Ok((&action, mod_id)) = actions.get(event.entity) else {
+        return;
+    };
+    let save_root = resolve_save_root(browser.as_deref());
+    match action {
+        ModAction::Refresh => {
+            mod_state.error.clear();
+            mod_state.dirty = true;
+        }
+        ModAction::OpenFolder => {
+            if let Some(root) = &save_root {
+                let next_error = crate::open_mods_folder(root).err().unwrap_or_default();
+                if mod_state.error != next_error {
+                    mod_state.error = next_error;
+                    mod_state.dirty = true;
+                }
+            }
+        }
+        ModAction::ClearCache => {
+            if game.started {
+                return;
+            }
+            if let Some(root) = &save_root {
+                mod_state.error = sc_world::mods::clear_mod_cache(&root.join("mod_cache"))
+                    .err()
+                    .unwrap_or_default();
+                mod_state.dirty = true;
+            }
+        }
+        ModAction::ToggleClientMod => {
+            if game.started {
+                return;
+            }
+            let Some(mod_id) = mod_id else {
+                return;
+            };
+            if mod_state.inventory.installed.iter().any(|info| {
+                info.manifest.id == mod_id.0
+                    && info.manifest.kind == sc_world::mods::ModKind::ClientOnly
+            }) {
+                if !options.disabled_client_mods.remove(&mod_id.0) {
+                    options.disabled_client_mods.insert(mod_id.0.clone());
+                }
+                failures.record(SaveTarget::Options, options.save().is_ok());
+                mod_state.dirty = true;
+            }
+        }
+    }
+    if game.sound {
+        frontend::click(&mut commands, &assets);
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "mod settings panel refresh")]
+fn draw_mods(
+    game: Res<Session>,
+    category: Res<Category>,
+    options: Res<Options>,
+    locale: Res<I18n>,
+    browser: Option<Res<crate::world_menu::Browser>>,
+    mut mod_state: ResMut<ModSettingsState>,
+    container: Single<Entity, With<ModsSectionRoot>>,
+    mut commands: Commands,
+) {
+    if game.page != Page::Settings || *category != Category::Mods {
+        return;
+    }
+    if !mod_state.dirty && !locale.is_changed() {
+        return;
+    }
+    if mod_state.dirty {
+        mod_state.dirty = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(root) = resolve_save_root(browser.as_deref()) {
+            match sc_world::mods::inspect_local_mods(&root.join("mods")) {
+                Ok(inventory) => {
+                    mod_state.inventory = inventory;
+                    mod_state.error.clear();
+                }
+                Err(error) => {
+                    mod_state.inventory = Default::default();
+                    mod_state.error = error;
+                }
+            }
+            mod_state.cache = sc_world::mods::inspect_mod_cache(&root.join("mod_cache"));
+        } else {
+            mod_state.inventory = Default::default();
+            mod_state.cache = Default::default();
+        }
+    }
+    let muted = Color::srgb_u8(160, 160, 160);
+    let warn = Color::srgb(1., 0.35, 0.35);
+    let started = game.started;
+    let inventory = &mod_state.inventory;
+    let cache = mod_state.cache;
+    let error = &mod_state.error;
+    let mut entity = commands.entity(*container);
+    entity.despawn_children();
+    entity.with_children(|p| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (started, inventory, cache, error, muted, warn, &options, &locale);
+            p.spawn((
+                sc_ui_hud::ui::label("", 20.),
+                Localized("ui-mods-web-unsupported"),
+                TextColor(muted),
+            ));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if started {
+                p.spawn((
+                    sc_ui_hud::ui::label("", 18.),
+                    Localized("ui-mods-in-world-notice"),
+                    TextColor(Color::srgb(1., 0.85, 0.45)),
+                ));
+            }
+            option_rows::row(p, "ui-mods-folder", Color::WHITE, |p| {
+                if cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
+                    crate::mod_button(p, ModAction::OpenFolder, "ui-mods-open-folder", 180., 48., true)
+                        .observe(activate_mod);
+                }
+                crate::mod_button(p, ModAction::Refresh, "ui-mods-refresh", 140., 48., true)
+                    .observe(activate_mod);
+            });
+            let cache_text = if cache.packages == 0 {
+                locale.text("ui-mods-cache-empty")
+            } else {
+                let mut args = fluent_bundle::FluentArgs::new();
+                args.set("count", cache.packages);
+                args.set("size", sc_world::world_browser::format_size(cache.total_bytes, 3));
+                locale.format("ui-mods-cache-summary", Some(&args))
+            };
+            option_rows::row(p, "ui-mods-cache", Color::WHITE, |p| {
+                p.spawn((sc_ui_hud::ui::label(&cache_text, 18.), TextColor(muted)));
+                crate::mod_button(
+                    p,
+                    ModAction::ClearCache,
+                    "ui-mods-cache-clear",
+                    180.,
+                    48.,
+                    !started && cache.packages > 0,
+                )
+                .observe(activate_mod);
+            });
+            if !error.is_empty() {
+                let message = if error == "ui-mods-open-unsupported" {
+                    locale.text(error)
+                } else {
+                    error.clone()
+                };
+                p.spawn((sc_ui_hud::ui::label(&message, 18.), TextColor(warn)));
+            }
+            crate::mod_section_header(p, "ui-mods-client-group", Color::WHITE);
+            let mut client_count = 0usize;
+            for info in &inventory.installed {
+                if info.manifest.kind != sc_world::mods::ModKind::ClientOnly {
+                    continue;
+                }
+                client_count += 1;
+                let id = info.manifest.id.clone();
+                let enabled = !options.disabled_client_mods.contains(&id);
+                let title = format!("{}  v{}", info.manifest.id, info.manifest.version);
+                let sub = format!("[{}]", crate::short_hash(&info.full_hash));
+                crate::mod_list_row(p, &title, &sub, muted, |p| {
+                    crate::mod_button(
+                        p,
+                        (ModAction::ToggleClientMod, crate::ModId(id)),
+                        state_key(enabled),
+                        160.,
+                        48.,
+                        !started,
+                    )
+                    .observe(activate_mod);
+                });
+            }
+            if client_count == 0 {
+                p.spawn((
+                    sc_ui_hud::ui::label("", 18.),
+                    Localized("ui-mods-client-empty"),
+                    TextColor(muted),
+                ));
+            }
+            crate::mod_section_header(p, "ui-mods-server-group", Color::WHITE);
+            let mut server_count = 0usize;
+            for info in &inventory.installed {
+                if info.manifest.kind != sc_world::mods::ModKind::ServerClient {
+                    continue;
+                }
+                server_count += 1;
+                let title = format!("{}  v{}", info.manifest.id, info.manifest.version);
+                crate::mod_list_row(p, &title, &crate::format_mod_meta(info, &locale), muted, |_| {});
+            }
+            if server_count == 0 {
+                p.spawn((
+                    sc_ui_hud::ui::label("", 18.),
+                    Localized("ui-mods-server-empty"),
+                    TextColor(muted),
+                ));
+            }
+            if !inventory.broken.is_empty() {
+                crate::mod_section_header(p, "ui-mods-broken-group", warn);
+                for broken in &inventory.broken {
+                    crate::mod_list_row(p, &broken.dir_name, &broken.error, warn, |_| {});
+                }
+            }
+        }
+    });
 }
 
 type RowNodes = (

@@ -49,6 +49,8 @@ mod options;
 pub use options::Selector;
 #[path = "balance_ui.rs"]
 mod balance_ui;
+#[path = "world_mods_ui.rs"]
+mod world_mods_ui;
 #[path = "character_management.rs"]
 mod characters;
 #[path = "player_setup_ui.rs"]
@@ -296,6 +298,9 @@ pub struct Browser {
     worker_failure_mode: FailureMode,
     pub selector: Option<Selector>,
     balance_ui: balance_ui::WeaponList,
+    pub(crate) new_world_mods: std::collections::BTreeSet<String>,
+    pub(crate) local_mods: sc_world::mods::LocalModInventory,
+    pub(crate) remote_mod_cached: std::collections::BTreeMap<String, bool>,
     pub properties: Option<Arc<Draft>>,
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
@@ -348,6 +353,9 @@ impl Browser {
             worker_failure_mode: FailureMode::Local,
             selector: None,
             balance_ui: Default::default(),
+            new_world_mods: Default::default(),
+            local_mods: Default::default(),
+            remote_mod_cached: Default::default(),
             properties: None,
             discard_open: false,
             delete_confirmation: None,
@@ -412,11 +420,53 @@ impl Browser {
         self.dirty = true;
         frontend::navigate_quietly(game, Page::PlayerSetup);
     }
+    pub(crate) fn refresh_remote_mod_cache(&mut self) {
+        let mut cache_status = std::collections::BTreeMap::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(world) = self.server_world() {
+            let cache_root = self.library.root.join("mod_cache");
+            for summary in &world.mods {
+                let cached = sc_world::mods::verify_cached_mod(&cache_root, summary).is_some();
+                cache_status.insert(summary.content_hash.clone(), cached);
+            }
+        }
+        self.remote_mod_cached = cache_status;
+    }
+    pub(crate) fn refresh_local_mods(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match sc_world::mods::inspect_local_mods(&self.library.root.join("mods")) {
+                Ok(inventory) => {
+                    self.new_world_mods.retain(|id| {
+                        inventory.installed.iter().any(|m| {
+                            m.manifest.id == *id
+                                && m.manifest.kind == sc_world::mods::ModKind::ServerClient
+                        })
+                    });
+                    self.local_mods = inventory;
+                }
+                Err(error) => {
+                    self.error = error;
+                }
+            }
+        }
+    }
+    pub(crate) fn can_edit_world_mods(&self) -> bool {
+        self.options_parent == Some(Page::NewWorld)
+            && self.server_properties.is_none()
+            && !self.is_web_local_world()
+    }
+    pub(crate) fn can_open_world_mods(&self) -> bool {
+        !self.is_web_local_world()
+            && !(self.server_properties.is_some() && self.server_world().is_none())
+    }
     fn new_form(&mut self, capabilities: Capabilities) {
         self.capabilities = capabilities;
         self.form.enter_new(false, &mut self.random);
         self.form.extensions.retain(|id, v| self.capabilities.get(id) == Some(v));
         self.max_players = self.form.max_players.to_string();
+        self.new_world_mods.clear();
+        self.refresh_local_mods();
     }
     fn prompt_admin(&mut self, address: SocketAddr, world: Option<[u8; 16]>) {
         self.error.clear();
@@ -486,6 +536,7 @@ impl Browser {
         world: WorldInfo,
         game: &mut Session,
     ) {
+        self.properties = None;
         self.admin_prompt = None;
         self.error.clear();
         self.join_password.clear();
@@ -792,11 +843,18 @@ pub enum Action {
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
     CloseBalanceEdit,
+    OpenWorldMods,
+    ToggleWorldMod,
+    RefreshWorldMods,
+    OpenWorldModsFolder,
     ConfirmJoinPassword,
     ConfirmModDownload,
 }
 impl Action {
     fn option_enabled(self, page: Page, browser: &Browser) -> bool {
+        if self == Self::OpenWorldMods {
+            return browser.can_open_world_mods();
+        }
         if browser.is_read_only() && self.requires_write() {
             return false;
         }
@@ -1308,13 +1366,17 @@ fn run_desktop(world: &mut World, request: Request) {
                 #[cfg(not(target_arch = "wasm32"))]
                 ServerTarget::Lan(_, id) => Some(id),
             });
+        let disabled_client_mods = world
+            .get_resource::<sc_client::options::Options>()
+            .map(|o| o.disabled_client_mods.clone())
+            .unwrap_or_default();
         let thread = std::thread::Builder::new()
             .name("Join server".into())
             .spawn(move || {
                 let manual = profile.is_manual_resume();
                 let auto_resume = profile.is_auto();
                 let (name, female, skin, token) = profile.into_parts();
-                let result = Client::remote_with_options(
+                let result = Client::remote_with_client_mods(
                     target.address(),
                     (name, female, skin),
                     &credential,
@@ -1324,6 +1386,7 @@ fn run_desktop(world: &mut World, request: Request) {
                     expected_world,
                     join_password,
                     allow_mod_download,
+                    &disabled_client_mods,
                     Some(&worker_cancel),
                 )
                 .map(|c| Job::World(Box::new(c)));
@@ -1370,15 +1433,20 @@ fn run_desktop(world: &mut World, request: Request) {
     } else {
         None
     };
-    let (library, settings, elapsed, bind) = {
+    let (library, settings, selected_mods, elapsed, bind) = {
         let b = world.resource::<Browser>();
         (
             b.library.clone(),
             b.form.clone(),
+            b.new_world_mods.clone(),
             b.started.elapsed().as_millis() as u64,
             b.bind,
         )
     };
+    let disabled_client_mods = world
+        .get_resource::<sc_client::options::Options>()
+        .map(|o| o.disabled_client_mods.clone())
+        .unwrap_or_default();
     let departing = if scanning {
         None
     } else if matches!(request, Request::Leave | Request::QuitToHome) {
@@ -1438,6 +1506,7 @@ fn run_desktop(world: &mut World, request: Request) {
                         let (core, _lease) = library.create(
                             settings,
                             create_join_password.as_deref(),
+                            &selected_mods,
                             catalog,
                             elapsed,
                         )?;
@@ -1458,7 +1527,14 @@ fn run_desktop(world: &mut World, request: Request) {
                     Some((name, female, skin, resume)) => (Some((name, female, skin)), resume),
                     None => (None, None),
                 };
-                Client::local_locked_with_profile(core, bind, lease, profile, resume_override)
+                Client::local_locked_with_options(
+                    core,
+                    bind,
+                    lease,
+                    profile,
+                    resume_override,
+                    &disabled_client_mods,
+                )
                     .map(|connection| Job::World(Box::new(connection)))
             })();
             let _ = tx.send(result);
@@ -1670,6 +1746,7 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
         Page::Properties => locale.text("ui-world-properties-title"),
         Page::WorldOptions => locale.text("ui-world-options-title"),
         Page::BalanceWeapons => locale.text("ui-balance-weapons-title"),
+        Page::WorldMods => locale.text("ui-world-mods-title"),
         Page::CharacterManagement => locale.text("ui-character-management"),
         Page::PlayerSetup => locale.text(
             if browser
@@ -2408,6 +2485,7 @@ fn is_world_menu(page: Page) -> bool {
             | Page::Properties
             | Page::WorldOptions
             | Page::BalanceWeapons
+            | Page::WorldMods
             | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
@@ -2572,6 +2650,8 @@ pub fn draw(
                     options::draw(p, &browser, &locale, &assets, &catalog.creatures, scroll);
                 } else if game.page == Page::BalanceWeapons {
                     balance_ui::draw(p, &browser, &locale, &catalog.creatures, scroll);
+                } else if game.page == Page::WorldMods {
+                    world_mods_ui::draw(p, &browser, &locale, scroll);
                 } else if game.page == Page::CharacterManagement {
                     let local_tokens = browser.properties.as_ref().map(|d| &d.character_tokens);
                     characters::draw(p, browser.characters(), local_tokens, &locale, &assets, scroll);
@@ -2715,7 +2795,7 @@ fn mode_key(mode: u8) -> &'static str {
 #[expect(clippy::too_many_arguments, reason = "Bevy observer parameters")]
 fn activate(
     event: On<Activate>,
-    actions: Query<(&Action, Has<InteractionDisabled>)>,
+    actions: Query<(&Action, Option<&crate::ModId>, Has<InteractionDisabled>)>,
     mut rows: Query<(&Action, &mut BackgroundColor)>,
     active_panels: sc_ui_hud::ui::panel_motion::ActivePanel,
     mut commands: Commands,
@@ -2730,7 +2810,7 @@ fn activate(
     if frontend::transitioning(&game) || !active_panels.contains(event.entity) {
         return;
     }
-    let Ok((action, false)) = actions.get(event.entity) else {
+    let Ok((action, mod_id, false)) = actions.get(event.entity) else {
         return;
     };
     let sound = game.sound;
@@ -3215,6 +3295,7 @@ fn activate(
         Action::Options if browser.has_world_form(game.page) => {
             browser.options_parent = Some(game.page);
             browser.options_description = None;
+            browser.refresh_local_mods();
             frontend::navigate_quietly(&mut game, Page::WorldOptions);
         }
         Action::Terrain(mode)
@@ -3280,6 +3361,55 @@ fn activate(
         Action::OpenBalanceWeapons if game.page == Page::WorldOptions => {
             browser.balance_ui = default();
             frontend::navigate_quietly(&mut game, Page::BalanceWeapons);
+        }
+        Action::OpenWorldMods
+            if game.page == Page::WorldOptions && browser.can_open_world_mods() =>
+        {
+            browser.error.clear();
+            if browser.server_world().is_some() {
+                browser.refresh_remote_mod_cache();
+            } else {
+                browser.refresh_local_mods();
+            }
+            frontend::navigate_quietly(&mut game, Page::WorldMods);
+        }
+        Action::RefreshWorldMods if game.page == Page::WorldMods => {
+            browser.error.clear();
+            browser.refresh_local_mods();
+            browser.dirty = true;
+        }
+        Action::OpenWorldModsFolder if game.page == Page::WorldMods => {
+            browser.error = crate::open_mods_folder(&browser.library.root)
+                .err()
+                .unwrap_or_default();
+            browser.dirty = true;
+        }
+        Action::ToggleWorldMod
+            if game.page == Page::WorldMods && browser.can_edit_world_mods() =>
+        {
+            if let Some(mod_id) = mod_id
+                && browser.local_mods.installed.iter().any(|m| {
+                    m.manifest.id == mod_id.0
+                        && m.manifest.kind == sc_world::mods::ModKind::ServerClient
+                })
+            {
+                let available: std::collections::BTreeMap<_, _> = browser
+                    .local_mods
+                    .installed
+                    .iter()
+                    .filter(|m| m.manifest.kind == sc_world::mods::ModKind::ServerClient)
+                    .map(|m| (m.manifest.id.clone(), m.manifest.clone()))
+                    .collect();
+                match sc_world::mods::toggle_mod_with_deps(
+                    &mut browser.new_world_mods,
+                    &mod_id.0,
+                    &available,
+                ) {
+                    Ok(()) => browser.error.clear(),
+                    Err(error) => browser.error = error,
+                }
+                browser.dirty = true;
+            }
         }
         Action::BalanceWeaponRow(id)
             if game.page == Page::BalanceWeapons && browser.balance_ui.editing.is_none() =>
@@ -3542,6 +3672,11 @@ fn back(browser: &mut Browser, game: &mut Session) {
         if browser.balance_ui.editing.take().is_none() {
             frontend::navigate_quietly(game, Page::WorldOptions);
         }
+        return;
+    }
+    if game.page == Page::WorldMods {
+        browser.error.clear();
+        frontend::navigate_quietly(game, Page::WorldOptions);
         return;
     }
     if browser.join_password_prompt.take().is_some() {
@@ -3906,7 +4041,9 @@ pub fn refresh(
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory.selected_world_info().is_some()
             }),
-            Action::Ocean | Action::Seasons | Action::OpenList(_) => action.option_enabled(game.page, &browser),
+            Action::Ocean | Action::Seasons | Action::OpenList(_) | Action::OpenWorldMods => {
+                action.option_enabled(game.page, &browser)
+            }
             Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),
             _ if ro && action.requires_write() => false,
             Action::RemoveServer => directory.as_ref().is_some_and(|directory| {
@@ -4555,7 +4692,13 @@ mod loading_tests {
                     sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
                 let (core, lease) = browser
                     .library
-                    .create(browser.form.clone(), None, catalog.clone(), 1)
+                    .create(
+                        browser.form.clone(),
+                        None,
+                        &std::collections::BTreeSet::new(),
+                        catalog.clone(),
+                        1,
+                    )
                     .unwrap();
                 let path = core.storage.save.clone();
                 drop(core);
@@ -4729,7 +4872,16 @@ mod loading_tests {
         browser.form.name = "Original world".into();
         browser.form.seed = "42".into();
         let catalog = sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
-        let (core, lease) = browser.library.create(browser.form.clone(), None, catalog.clone(), 1).unwrap();
+        let (core, lease) = browser
+            .library
+            .create(
+                browser.form.clone(),
+                None,
+                &std::collections::BTreeSet::new(),
+                catalog.clone(),
+                1,
+            )
+            .unwrap();
         let path = core.storage.save.clone();
         drop(core);
         drop(lease);

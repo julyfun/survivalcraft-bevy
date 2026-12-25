@@ -483,6 +483,41 @@ pub(super) fn draw(
                 button(p, option.label, state_key(on), Action::Extension(option));
             }
         }
+        let mods_label = if !browser.can_open_world_mods() {
+            locale.text("ui-option-mods-unavailable")
+        } else if browser.can_edit_world_mods() {
+            let total = browser
+                .local_mods
+                .installed
+                .iter()
+                .filter(|m| m.manifest.kind == sc_world::mods::ModKind::ServerClient)
+                .count();
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("enabled", browser.new_world_mods.len());
+            args.set("total", total);
+            locale.format("ui-option-mods-selected", Some(&args))
+        } else {
+            let count = browser
+                .properties
+                .as_ref()
+                .map(|d| d.mods.len())
+                .or_else(|| browser.server_world().map(|w| w.mods.len()))
+                .unwrap_or(0);
+            if count == 0 {
+                locale.text("ui-option-mods-none")
+            } else {
+                let mut args = fluent_bundle::FluentArgs::new();
+                args.set("count", count);
+                locale.format("ui-option-mods-locked", Some(&args))
+            }
+        };
+        button_row(
+            p,
+            browser,
+            "ui-option-mods",
+            Action::OpenWorldMods,
+            frontend::button_text(&mods_label, option_rows::VALUE_SIZE),
+        );
         let live = form.live_terrain;
         button_row(
             p,
