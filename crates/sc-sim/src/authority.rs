@@ -1096,6 +1096,77 @@ impl Core {
         let skin =
             sc_core::player_profile::normalize_skin(player.view.skin, player.view.female)
                 .to_owned();
+        if target.is_none()
+            && let Some(rest) = text
+                .strip_prefix("/spawn")
+                .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        {
+            if self.mode() != sc_world::world_rules::Mode::Creative {
+                return Err("Action requires Creative mode".into());
+            }
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.is_empty() || (parts.len() != 1 && parts.len() != 4) {
+                return Err("Usage: /spawn <template> [dx dy dz]".into());
+            }
+            let template = parts[0];
+            if !self
+                .simulation
+                .catalog()
+                .creatures
+                .bodies
+                .contains_key(template)
+            {
+                return Err(format!("Unknown creature template '{template}'"));
+            }
+            let base = Vec3::from_array(player.view.position);
+            let yaw = player.view.yaw;
+            let offset = if parts.len() == 4 {
+                let dx: f32 = parts[1]
+                    .parse()
+                    .map_err(|_| "Invalid dx offset".to_owned())?;
+                let dy: f32 = parts[2]
+                    .parse()
+                    .map_err(|_| "Invalid dy offset".to_owned())?;
+                let dz: f32 = parts[3]
+                    .parse()
+                    .map_err(|_| "Invalid dz offset".to_owned())?;
+                if !dx.is_finite()
+                    || !dy.is_finite()
+                    || !dz.is_finite()
+                    || dx.abs() > 128.
+                    || dy.abs() > 128.
+                    || dz.abs() > 128.
+                {
+                    return Err("Spawn offset must be finite and within 128 blocks".into());
+                }
+                Vec3::new(dx, dy, dz)
+            } else {
+                sc_world::creature_motion::Rotation::yaw(yaw).forward() * 3.0
+            };
+            let pos = base + offset;
+            if !pos.is_finite() {
+                return Err("Spawn position must be finite".into());
+            }
+            let cell = pos.floor().as_ivec3();
+            self.simulation.terrain_mut().ensure(key(cell));
+            let spawned_id = self.simulation.spawn_creature_from_template(
+                self.simulation.seed(),
+                template,
+                pos,
+                yaw,
+                0.,
+            )?;
+            self.simulation.request_save(true);
+            let event = ServerMessage::Chat {
+                sender: id,
+                sender_name,
+                skin,
+                scope: ChatScope::Global,
+                text: format!("Spawned {template} #{spawned_id}"),
+            };
+            self.simulation.outbox_mut().push((id, event));
+            return Ok(());
+        }
         match target {
             None => {
                 let event = ServerMessage::Chat {

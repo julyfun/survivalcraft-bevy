@@ -1,0 +1,77 @@
+[
+  {
+    "name": "fox:Fox",
+    "parent": "Wolf_Gray",
+    "tables": {
+      "body": {
+        "size": [0.5, 0.65, 0.5],
+        "mass": 18.0,
+        "jump": 5.2
+      },
+      "navigation": {
+        "walk_speed": 4.2,
+        "climb": true
+      },
+      "escape": {
+        "category": 2
+      },
+      "combat": {
+        "category": 2,
+        "power": 2.0,
+        "name": "Red Fox"
+      },
+      "chase": {
+        "chase": true,
+        "day_range": 0.0,
+        "night_range": 0.0,
+        "attacked": 0.0,
+        "touch": 0.0,
+        "mask": 48
+      },
+      "fear": {
+        "run": false,
+        "herd": "",
+        "flee_mask": 1
+      },
+      "visual": {
+        "texture": "fox:Textures/Creatures/Fox"
+      }
+    }
+  },
+  {
+    "name": "fox:Hare",
+    "parent": "Wolf_Coyote",
+    "tables": {
+      "body": {
+        "size": [0.35, 0.45, 0.35],
+        "mass": 4.0,
+        "jump": 4.8
+      },
+      "navigation": {
+        "walk_speed": 3.8
+      },
+      "escape": {
+        "category": 32
+      },
+      "combat": {
+        "category": 32,
+        "power": 0.5,
+        "name": "Hare",
+        "resilience": 6.0
+      },
+      "chase": {
+        "chase": false,
+        "day_range": 0.0,
+        "night_range": 0.0,
+        "attacked": 0.0,
+        "touch": 0.0,
+        "mask": 0
+      },
+      "fear": {
+        "run": true,
+        "herd": "",
+        "flee_mask": 3
+      }
+    }
+  }
+]

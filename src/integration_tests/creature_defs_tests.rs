@@ -559,3 +559,246 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     std::fs::remove_dir_all(&fox_dir).unwrap();
     assert!(Core::open(cfg, Catalog::load(Path::new("assets")).unwrap()).is_err());
 }
+
+fn copy_dir_all(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn ensure_fox_wasm() -> std::path::PathBuf {
+    let wasm = Path::new("target/fox_mod/wasm32-unknown-unknown/release/fox_mod.wasm");
+    let status = std::process::Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--manifest-path",
+            "examples/fox_mod/Cargo.toml",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--release",
+            "--target-dir",
+            "target/fox_mod",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "building fox_mod.wasm failed");
+    wasm.to_path_buf()
+}
+
+#[test]
+fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
+    crate::plugins::register();
+    let wasm = ensure_fox_wasm();
+    let dir = tempfile::tempdir().unwrap();
+    let fox_dir = dir.path().join("mods/fox");
+    copy_dir_all(Path::new("examples/fox_mod/package"), &fox_dir);
+    std::fs::copy(&wasm, fox_dir.join("server.wasm")).unwrap();
+
+    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
+    let save_path = dir.path().join("Worlds/FoxWorld/world.server.json");
+    std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
+
+    // Survival mode must reject /spawn.
+    let mut survival_core = Core::open(
+        Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: true,
+            save: save_path.clone(),
+            source: None,
+        },
+        base_catalog.clone(),
+    )
+    .unwrap();
+    let (surv_pid, _) = survival_core.join("Surv".into(), None).unwrap();
+    assert!(
+        survival_core
+            .send_chat(surv_pid, None, "/spawn fox:Fox 3 0 0".into())
+            .is_err()
+    );
+    drop(survival_core);
+
+    // Creative mode loads fox WASM mod and accepts /spawn.
+    let mut core = Core::open(
+        Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: false,
+            save: save_path,
+            source: None,
+        },
+        base_catalog,
+    )
+    .unwrap();
+    let (pid, _) = core.join("Observer".into(), None).unwrap();
+    core.local_owner = Some(pid);
+    assert!(
+        core.simulation
+            .catalog()
+            .creatures
+            .bodies
+            .contains_key("fox:Fox")
+    );
+    assert!(
+        core.simulation
+            .catalog()
+            .creatures
+            .bodies
+            .contains_key("fox:Hare")
+    );
+    assert_eq!(
+        core.simulation.catalog().creatures.fear["fox:Fox"].flee_mask,
+        1
+    );
+    assert_eq!(
+        core.simulation.catalog().creatures.chase["fox:Fox"].mask,
+        48
+    );
+
+    let p0 = core.player(pid).unwrap().view.position;
+    let px = p0[0].floor() as i32;
+    let py = 65i32;
+    let pz = p0[2].floor() as i32;
+
+    // 1. Creative /spawn works.
+    let before = core.simulation.creature_count();
+    core.send_chat(pid, None, "/spawn fox:Fox 4 0 0".into())
+        .unwrap();
+    assert_eq!(core.simulation.creature_count(), before + 1);
+    let fox_curious = core.creatures().next_back().unwrap().view.id;
+
+    // Give observer raw meat (block 88) so the nearby fox approaches curiously.
+    assert!(sc_world::food::properties(88).unwrap().nutrition > 0.);
+    core.configure_player(pid, |actor| {
+        let sel = actor.view.selected as usize;
+        actor.view.inventory.slots[sel].value = 88;
+        actor.view.inventory.slots[sel].count = 4;
+    });
+
+    // 2. Hunting scene (offset +160, 0).
+    let hx = px + 160;
+    let hz = pz;
+    let fox_hunt = {
+        let terrain = core.simulation.terrain_mut();
+        terrain.ensure(sc_world::terrain::key(IVec3::new(hx, py, hz)));
+        core.simulation
+            .spawn_creature_from_template(42, "fox:Fox", Vec3::new(hx as f32 + 0.5, py as f32, hz as f32 + 0.5), 0., 0.)
+            .unwrap()
+    };
+    let hare = core
+        .simulation
+        .spawn_creature_from_template(42, "fox:Hare", Vec3::new(hx as f32 + 7.5, py as f32, hz as f32 + 0.5), 0., 0.)
+        .unwrap();
+    let start_hare_dist = Vec3::from_array(core.simulation.creature(fox_hunt).unwrap().view.position)
+        .distance(Vec3::from_array(core.simulation.creature(hare).unwrap().view.position));
+
+    // 3. Flee -> ClimbTree -> Rest scene (offset +320, 0).
+    let tx = px + 320;
+    let tz = pz;
+    {
+        let terrain = core.simulation.terrain_mut();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                terrain.ensure(sc_world::terrain::key(IVec3::new(tx, py, tz)) + IVec2::new(cx, cz));
+            }
+        }
+        for y in py..=(py + 5) {
+            terrain.edit(IVec3::new(tx, y, tz), 9);
+        }
+        for x in (tx - 2)..=(tx + 2) {
+            for z in (tz - 2)..=(tz + 2) {
+                if (x, z) != (tx, tz) {
+                    terrain.edit(IVec3::new(x, py + 5, z), 12);
+                }
+            }
+        }
+    }
+    let fox_flee = core
+        .simulation
+        .spawn_creature_from_template(42, "fox:Fox", Vec3::new((tx + 2) as f32 + 0.5, py as f32, (tz + 2) as f32 + 0.5), 0., 0.)
+        .unwrap();
+    core.simulation
+        .spawn_creature_from_template(42, "Wolf_Gray", Vec3::new((tx + 5) as f32 + 0.5, py as f32, (tz + 5) as f32 + 0.5), 0., 0.)
+        .unwrap();
+
+    let mut seq = 1u64;
+    let mut max_flee_y = py as f32;
+    let mut saw_climb_pitch = false;
+    let mut min_curious_dist = f32::MAX;
+    let mut min_hunt_dist = start_hare_dist;
+    let mut hare_damaged = false;
+
+    for tick in 0..360usize {
+        if tick.is_multiple_of(15) {
+            let _ = core.command(
+                pid,
+                seq,
+                core.tick(),
+                sc_world::protocol::Intent::Input(sc_world::protocol::Input {
+                    active: true,
+                    ..Default::default()
+                }),
+            );
+            seq += 1;
+        }
+        core.step();
+        let ppos = Vec3::from_array(core.player(pid).unwrap().view.position);
+        if let Some(f) = core.simulation.creature(fox_curious) {
+            let d = Vec3::from_array(f.view.position).distance(ppos);
+            min_curious_dist = min_curious_dist.min(d);
+        }
+        if let Some(f) = core.simulation.creature(fox_hunt) {
+            match core.simulation.creature(hare) {
+                Some(h) => {
+                    let d = Vec3::from_array(f.view.position)
+                        .distance(Vec3::from_array(h.view.position));
+                    min_hunt_dist = min_hunt_dist.min(d);
+                    if h.view.health < 1.0 {
+                        hare_damaged = true;
+                    }
+                }
+                None => hare_damaged = true,
+            }
+        }
+        if let Some(f) = core.simulation.creature(fox_flee) {
+            max_flee_y = max_flee_y.max(f.view.position[1]);
+            if f.view
+                .pose
+                .as_ref()
+                .is_some_and(|pose| pose.pitch.abs() > 0.2)
+            {
+                saw_climb_pitch = true;
+            }
+        }
+    }
+
+    assert!(
+        min_curious_dist < 3.6,
+        "curious fox should approach food-holding player (min_dist={min_curious_dist})"
+    );
+    assert!(
+        min_hunt_dist < start_hare_dist - 2.0,
+        "hunting fox should close on hare (start={start_hare_dist}, min={min_hunt_dist})"
+    );
+    assert!(
+        hare_damaged || min_hunt_dist < 2.0,
+        "hunting fox should damage or pounce onto hare (min={min_hunt_dist}, damaged={hare_damaged})"
+    );
+    assert!(
+        max_flee_y >= (py + 4) as f32,
+        "fleeing fox should climb oak tree >= +4 blocks (max_y={max_flee_y}, base={py})"
+    );
+    assert!(
+        saw_climb_pitch,
+        "fleeing fox should report nonzero climb pitch while ascending"
+    );
+}

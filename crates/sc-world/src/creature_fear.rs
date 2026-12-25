@@ -19,6 +19,8 @@ pub struct Profile {
     pub pain_minimum: f32,
     pub attack: String,
     pub attack_minimum: f32,
+    #[serde(default)]
+    pub flee_mask: u32,
 }
 fn distance(a: Vec2, b: Vec2) -> f32 {
     let d = a - b;

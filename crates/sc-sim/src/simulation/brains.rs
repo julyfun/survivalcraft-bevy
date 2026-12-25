@@ -899,6 +899,24 @@ impl Engine<'_> {
         }
         if let (Some(f), Some(p)) = (n.fear.as_mut(), fp.as_ref()) {
             f.active = selected == Some(Fear);
+            if p.flee_mask != 0
+                && f.attacker.is_none()
+                && let Some(threat) = bodies
+                    .iter()
+                    .filter(|b| {
+                        b.id != me.id
+                            && b.health > 0.
+                            && (b.category & p.flee_mask) != 0
+                            && b.position.distance_squared(me.position) < 36.
+                    })
+                    .min_by(|a, b| {
+                        a.position
+                            .distance_squared(me.position)
+                            .total_cmp(&b.position.distance_squared(me.position))
+                    })
+            {
+                f.attacked(threat.id, threat.position);
+            }
             let attacker = f
                 .attacker
                 .and_then(|id| frames.get(&id))
@@ -1239,7 +1257,7 @@ impl Engine<'_> {
                         climbing: n.motion.climbing.is_some(),
                         immersion,
                         chase_mask: cp.as_ref().map_or(0, |p| p.mask),
-                        flee_mask: 0,
+                        flee_mask: herd_profile.as_ref().map_or(0, |p| p.flee_mask),
                         path_stuck: b.path.stuck,
                         path_idle: b.path.target.point.is_none(),
                         hit_moment: hit,
