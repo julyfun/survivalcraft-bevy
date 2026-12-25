@@ -123,43 +123,101 @@ pub fn prepare(image: &mut Image) -> Result<[Vec3; 256], &'static str> {
     }))
 }
 
+fn touch_matching<M: Asset>(
+    materials: Option<&mut Assets<M>>,
+    predicate: impl Fn(&M) -> bool,
+) {
+    let Some(materials) = materials else {
+        return;
+    };
+    let dirty: Vec<_> = materials
+        .iter()
+        .filter(|(_, mat)| predicate(mat))
+        .map(|(id, _)| id)
+        .collect();
+    for id in dirty {
+        let _ = materials.get_mut(id);
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct DependentMaterials<'w> {
+    terrain: Option<ResMut<'w, Assets<crate::render::TerrainMaterial>>>,
+    horizon: Option<ResMut<'w, Assets<crate::render::horizon::HorizonMaterial>>>,
+    standard: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    fog: Option<ResMut<'w, Assets<crate::air_fog_view::FogMaterial>>>,
+    splash: Option<ResMut<'w, Assets<crate::weather_splash_view::SplashMaterial>>>,
+}
+
 pub fn loaded(
     mut events: MessageReader<AssetEvent<Image>>,
     mut atlas: ResMut<WorldAtlas>,
     mut images: ResMut<Assets<Image>>,
+    mut materials: DependentMaterials,
 ) {
     let mut refresh = atlas.source_pixels.is_empty() || atlas.is_changed();
+    let mut modified = std::collections::BTreeSet::new();
     for event in events.read() {
         let id = match event {
-            AssetEvent::Added { id }
-            | AssetEvent::Modified { id }
-            | AssetEvent::LoadedWithDependencies { id } => *id,
+            AssetEvent::Modified { id } => {
+                modified.insert(*id);
+                *id
+            }
+            AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => *id,
             _ => continue,
         };
         if id == atlas.source.id() {
             refresh = true;
         }
     }
-    if !refresh {
-        return;
-    }
-    let Some(image) = images.get(&atlas.source) else {
-        return;
-    };
-    let mut filtered = image.clone();
-    match prepare(&mut filtered) {
-        Ok(averages) => {
-            if let Some(data) = &image.data {
-                atlas.source_pixels.clone_from(data);
+    let replaced_atlas = if refresh && let Some(image) = images.get(&atlas.source) {
+        let had_previous = !atlas.source_pixels.is_empty();
+        let mut filtered = image.clone();
+        match prepare(&mut filtered) {
+            Ok(averages) => {
+                if let Some(data) = &image.data {
+                    atlas.source_pixels.clone_from(data);
+                }
+                if let Err(error) = images.insert(atlas.image.id(), filtered) {
+                    warn!("Cannot replace filtered terrain atlas: {error}");
+                    false
+                } else {
+                    atlas.averages = averages.into();
+                    had_previous
+                }
             }
-            if let Err(error) = images.insert(atlas.image.id(), filtered) {
-                warn!("Cannot replace filtered terrain atlas: {error}");
-                return;
+            Err(error) => {
+                warn!("{error}");
+                false
             }
-            atlas.averages = averages.into();
         }
-        Err(error) => warn!("{error}"),
+    } else {
+        false
+    };
+    if replaced_atlas {
+        modified.insert(atlas.image.id());
     }
+    if modified.is_empty() {
+        return;
+    }
+    let has_image = |tex: &Option<Handle<Image>>| {
+        tex.as_ref().is_some_and(|h| modified.contains(&h.id()))
+    };
+    touch_matching(materials.terrain.as_deref_mut(), |m| {
+        modified.contains(&m.image.id())
+    });
+    touch_matching(materials.horizon.as_deref_mut(), |m| {
+        modified.contains(&m.atlas.id())
+    });
+    touch_matching(materials.standard.as_deref_mut(), |m| {
+        has_image(&m.base_color_texture)
+    });
+    touch_matching(materials.fog.as_deref_mut(), |m| {
+        has_image(&m.base.base_color_texture)
+    });
+    touch_matching(materials.splash.as_deref_mut(), |m| {
+        has_image(&m.base.base_color_texture)
+    });
 }
 
 #[cfg(test)]

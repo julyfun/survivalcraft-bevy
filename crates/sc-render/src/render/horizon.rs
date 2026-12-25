@@ -871,7 +871,7 @@ pub struct HorizonMaterial {
     origin: IVec2,
     #[texture(2)]
     #[sampler(3)]
-    atlas: Handle<Image>,
+    pub(crate) atlas: Handle<Image>,
     from: f32,
     target: f32,
     start: f32,

@@ -264,6 +264,7 @@ pub enum Toggle {
     ChooseHorizon(HorizonOptions),
     Controls,
     Performance,
+    ResourcePack,
     Graphics {
         slot: &'static str,
         label: &'static str,
@@ -345,6 +346,7 @@ impl Label {
             Self::Button(Toggle::Controls) => "ui-setting-controls",
             Self::Button(Toggle::Language) => "ui-setting-language",
             Self::Button(Toggle::Performance) => "ui-setting-performance",
+            Self::Button(Toggle::ResourcePack) => "ui-setting-resource-pack",
             Self::Button(Toggle::ServerHorizon) => "ui-setting-server-horizon",
             Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
             Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
@@ -422,6 +424,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
 pub fn install(app: &mut App) {
     app.init_resource::<SaveFailures>()
         .init_resource::<ModSettingsState>()
+        .init_resource::<sc_client::asset_pack::ResourcePacks>()
         .add_systems(Startup, setup)
         .add_systems(
             PostUpdate,
@@ -444,6 +447,7 @@ fn setup(
     assets: Res<AssetServer>,
     locale: Res<I18n>,
     options: Res<Options>,
+    packs: Res<sc_client::asset_pack::ResourcePacks>,
     layout: Res<sc_ui_hud::ui_layout::Settings>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
 ) {
@@ -500,6 +504,9 @@ fn setup(
                                         Setting::Distance,
                                         options.view_distance.index() as f32,
                                     );
+                                    if !packs.builtin.is_empty() {
+                                        setting_button(p, Toggle::ResourcePack);
+                                    }
                                     for (slot, label) in options.graphics.slots() {
                                         setting_button(p, Toggle::Graphics { slot, label });
                                         for page in options.graphics.pages_for(slot) {
@@ -661,6 +668,7 @@ fn toggle(
             return;
         }
         Toggle::Fullscreen
+        | Toggle::ResourcePack
         | Toggle::Back
         | Toggle::Section(_)
         | Toggle::HorizonList(_)
@@ -678,6 +686,7 @@ fn activate(
     buttons: Query<&Toggle, Without<InteractionDisabled>>,
     mut dialogs: Query<&mut Motion, With<GraphicsDialog>>,
     mut options: ResMut<Options>,
+    packs: Res<sc_client::asset_pack::ResourcePacks>,
     mut game: ResMut<Session>,
     mut category: ResMut<Category>,
     mut locale: ResMut<I18n>,
@@ -782,6 +791,10 @@ fn activate(
             if DESKTOP_FULLSCREEN && let Some(mut window) = window {
                 window.present_mode = options.present_mode();
             }
+        }
+        Toggle::ResourcePack => {
+            options.resource_pack = packs.cycle_builtin(&options.resource_pack);
+            failures.record(SaveTarget::Options, options.save().is_ok());
         }
         _ => toggle(option, &mut options, &mut game, &mut locale, &mut failures),
     }
@@ -1007,9 +1020,6 @@ fn activate_mod(
             }
         }
         ModAction::ToggleClientMod => {
-            if game.started {
-                return;
-            }
             let Some(mod_id) = mod_id else {
                 return;
             };
@@ -1037,6 +1047,7 @@ fn draw_mods(
     options: Res<Options>,
     locale: Res<I18n>,
     browser: Option<Res<crate::world_menu::Browser>>,
+    mut packs: ResMut<sc_client::asset_pack::ResourcePacks>,
     mut mod_state: ResMut<ModSettingsState>,
     container: Single<Entity, With<ModsSectionRoot>>,
     mut commands: Commands,
@@ -1053,16 +1064,19 @@ fn draw_mods(
         if let Some(root) = resolve_save_root(browser.as_deref()) {
             match sc_world::mods::inspect_local_mods(&root.join("mods")) {
                 Ok(inventory) => {
+                    packs.set_local_client_mods_from_inventory(&inventory);
                     mod_state.inventory = inventory;
                     mod_state.error.clear();
                 }
                 Err(error) => {
+                    packs.local_client_mods.clear();
                     mod_state.inventory = Default::default();
                     mod_state.error = error;
                 }
             }
             mod_state.cache = sc_world::mods::inspect_mod_cache(&root.join("mod_cache"));
         } else {
+            packs.local_client_mods.clear();
             mod_state.inventory = Default::default();
             mod_state.cache = Default::default();
         }
@@ -1138,7 +1152,16 @@ fn draw_mods(
                 client_count += 1;
                 let id = info.manifest.id.clone();
                 let enabled = !options.disabled_client_mods.contains(&id);
-                let title = format!("{}  v{}", info.manifest.id, info.manifest.version);
+                let title = if info.manifest.display_name() == info.manifest.id {
+                    format!("{}  v{}", info.manifest.id, info.manifest.version)
+                } else {
+                    format!(
+                        "{} ({})  v{}",
+                        info.manifest.display_name(),
+                        info.manifest.id,
+                        info.manifest.version
+                    )
+                };
                 let sub = format!("[{}]", crate::short_hash(&info.full_hash));
                 crate::mod_list_row(p, &title, &sub, muted, |p| {
                     crate::mod_button(
@@ -1147,7 +1170,7 @@ fn draw_mods(
                         state_key(enabled),
                         160.,
                         48.,
-                        !started,
+                        true,
                     )
                     .observe(activate_mod);
                 });
@@ -1197,8 +1220,11 @@ type RowNodes = (
 )]
 fn draw(
     game: Res<Session>,
-    options: Res<Options>,
-    category: Res<Category>,
+    (options, packs, category): (
+        Res<Options>,
+        Res<sc_client::asset_pack::ResourcePacks>,
+        Res<Category>,
+    ),
     layout: Res<sc_ui_hud::ui_layout::Settings>,
     captures: Res<PointerCaptureMap>,
     locale: Res<I18n>,
@@ -1342,6 +1368,12 @@ fn draw(
                     option_rows::quality_key(options.horizon.quality)
                 }
                 Toggle::Graphics { slot, .. } => options.graphics.selected(slot).label,
+                Toggle::ResourcePack => {
+                    let vanilla = locale.text("ui-graphics-vanilla");
+                    let value = packs.selected_label(&options.resource_pack, &vanilla);
+                    sc_i18n::native_fonts::set_text(&mut text, value);
+                    continue;
+                }
                 Toggle::GraphicsPage { .. } => "ui-setting-open",
                 Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 Toggle::Sound => state_key(game.sound),

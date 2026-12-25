@@ -323,6 +323,8 @@ pub struct Options {
     pub keybindings: Keybindings,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub disabled_client_mods: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_pack: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
     #[serde(skip)]
@@ -346,6 +348,7 @@ impl Default for Options {
             controls: Controls::default(),
             keybindings: Keybindings::default(),
             disabled_client_mods: std::collections::BTreeSet::new(),
+            resource_pack: String::new(),
             ui_scale: None,
             view_distance: ViewDistance::default(),
             view_distance_path: None,
@@ -717,5 +720,19 @@ mod tests {
 
         let decoded: Options = serde_json::from_str(&json).unwrap();
         assert!(decoded.disabled_client_mods.contains("ui_pack"));
+    }
+
+    #[test]
+    fn resource_pack_stays_sparse_and_persists() {
+        let mut options = Options::default();
+        let json = serde_json::to_string(&options).unwrap();
+        assert!(!json.contains("resource_pack"));
+
+        options.resource_pack = "patrix".into();
+        let json = serde_json::to_string(&options).unwrap();
+        assert!(json.contains("resource_pack"));
+
+        let decoded: Options = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.resource_pack, "patrix");
     }
 }

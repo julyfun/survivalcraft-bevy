@@ -63,7 +63,7 @@ pub struct TerrainKey {
 pub struct TerrainMaterial {
     #[texture(0)]
     #[sampler(1)]
-    image: Handle<Image>,
+    pub(crate) image: Handle<Image>,
     #[uniform(2)]
     alpha_cutoff: f32,
     #[storage(102, read_only, visibility(fragment))]

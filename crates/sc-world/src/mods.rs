@@ -14,6 +14,8 @@ pub use sc_mod_api::{API_FLOOR, API_LEVEL};
 pub const MAX_MOD_COMPRESSED_BYTES: usize = 1024 * 1024;
 pub const MAX_MOD_UNCOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MOD_FILES: usize = 64;
+pub const MAX_CLIENT_MOD_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_CLIENT_MOD_FILES: usize = 512;
 pub const MAX_SERVER_MODS: usize = 32;
 
 pub use crate::wire_codec::{decode_base64, encode_base64};
@@ -31,11 +33,23 @@ pub enum ModKind {
 #[serde(deny_unknown_fields)]
 pub struct ModManifest {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub version: String,
     pub kind: ModKind,
     pub min_api: u32,
     #[serde(default)]
     pub dependencies: Vec<String>,
+}
+
+impl ModManifest {
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +80,7 @@ pub struct ClientModMount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledModInfo {
     pub manifest: ModManifest,
+    pub root: PathBuf,
     pub full_hash: String,
     pub creature_count: usize,
     pub has_wasm: bool,
@@ -187,11 +202,16 @@ fn allowed_rel_path(rel: &str, kind: ModKind) -> bool {
             if is_wasm_path(rel) {
                 return false;
             }
-            rel.starts_with("assets/")
-                && Path::new(rel)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|ext| ext == "glb" || ext == "png")
+            if !rel.starts_with("assets/") {
+                return false;
+            }
+            let ext = Path::new(rel).extension().and_then(|e| e.to_str());
+            if matches!(ext, Some("glb" | "png")) {
+                return true;
+            }
+            kind == ModKind::ClientOnly
+                && (rel.starts_with("assets/Audio/") || rel.starts_with("assets/Music/"))
+                && matches!(ext, Some("wav" | "ogg"))
         }
     }
 }
@@ -199,6 +219,12 @@ fn allowed_rel_path(rel: &str, kind: ModKind) -> bool {
 fn validate_manifest(manifest: &ModManifest) -> Result<(), String> {
     if !valid_mod_id(&manifest.id) {
         return Err(format!("Invalid mod id '{}'", manifest.id));
+    }
+    if manifest.name.chars().count() > 64
+        || manifest.name.chars().any(char::is_control)
+        || manifest.name != manifest.name.trim()
+    {
+        return Err(format!("Mod '{}': invalid display name", manifest.id));
     }
     if !valid_version(&manifest.version) {
         return Err(format!(
@@ -263,11 +289,13 @@ fn parse_locale(id: &str, path: &str, bytes: &[u8]) -> Result<String, String> {
         .map_err(|e| format!("Mod '{id}': {path} is not valid UTF-8: {e}"))
 }
 
-fn collect_dir_files(
+fn scan_dir_paths(
     root: &Path,
     dir: &Path,
-    out: &mut BTreeMap<String, Vec<u8>>,
+    out: &mut BTreeMap<String, (PathBuf, usize)>,
     total_bytes: &mut usize,
+    max_files: usize,
+    max_bytes: usize,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
     for entry in entries {
@@ -279,14 +307,14 @@ fn collect_dir_files(
             return Err(format!("Symlinks are forbidden in mod packages: {}", path.display()));
         }
         if meta.is_dir() {
-            collect_dir_files(root, &path, out, total_bytes)?;
+            scan_dir_paths(root, &path, out, total_bytes, max_files, max_bytes)?;
             continue;
         }
         if !meta.is_file() {
             return Err(format!("Unsupported file type in mod package: {}", path.display()));
         }
-        if out.len() >= MAX_MOD_FILES {
-            return Err(format!("Mod package exceeds file limit ({MAX_MOD_FILES})"));
+        if out.len() >= max_files {
+            return Err(format!("Mod package exceeds file limit ({max_files})"));
         }
         let rel = path
             .strip_prefix(root)
@@ -298,20 +326,37 @@ fn collect_dir_files(
         if !valid_rel_path(&rel) {
             return Err(format!("Invalid relative path in mod package: '{rel}'"));
         }
-        let len = meta.len() as usize;
+        let len = usize::try_from(meta.len())
+            .map_err(|_| format!("Mod package exceeds uncompressed size limit ({max_bytes} bytes)"))?;
         *total_bytes = total_bytes
             .checked_add(len)
-            .filter(|&total| total <= MAX_MOD_UNCOMPRESSED_BYTES)
+            .filter(|&total| total <= max_bytes)
             .ok_or_else(|| {
-                format!("Mod package exceeds uncompressed size limit ({MAX_MOD_UNCOMPRESSED_BYTES} bytes)")
+                format!("Mod package exceeds uncompressed size limit ({max_bytes} bytes)")
             })?;
-        let bytes = fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-        if bytes.len() != len {
-            return Err(format!("File changed while reading mod package: {rel}"));
-        }
-        if out.insert(rel, bytes).is_some() {
+        if out.insert(rel, (path, len)).is_some() {
             return Err("Duplicate path in mod package".into());
         }
+    }
+    Ok(())
+}
+
+fn collect_dir_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, Vec<u8>>,
+    total_bytes: &mut usize,
+    max_files: usize,
+    max_bytes: usize,
+) -> Result<(), String> {
+    let mut paths = BTreeMap::new();
+    scan_dir_paths(root, dir, &mut paths, total_bytes, max_files, max_bytes)?;
+    for (rel, (path, expected_len)) in paths {
+        let bytes = fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        if bytes.len() != expected_len {
+            return Err(format!("File changed while reading mod package: {rel}"));
+        }
+        out.insert(rel, bytes);
     }
     Ok(())
 }
@@ -507,7 +552,14 @@ fn load_server_mod_dir(root: &Path) -> Result<LoadedMod, String> {
     }
     let mut files = BTreeMap::new();
     let mut total_bytes = 0usize;
-    collect_dir_files(root, root, &mut files, &mut total_bytes)?;
+    collect_dir_files(
+        root,
+        root,
+        &mut files,
+        &mut total_bytes,
+        MAX_MOD_FILES,
+        MAX_MOD_UNCOMPRESSED_BYTES,
+    )?;
     let ParsedPackage {
         manifest,
         creatures,
@@ -551,7 +603,15 @@ pub fn verify_cached_mod(cache_root: &Path, summary: &ModSummary) -> Option<Clie
     }
     let mut files = BTreeMap::new();
     let mut total_bytes = 0usize;
-    collect_dir_files(&root, &root, &mut files, &mut total_bytes).ok()?;
+    collect_dir_files(
+        &root,
+        &root,
+        &mut files,
+        &mut total_bytes,
+        MAX_MOD_FILES,
+        MAX_MOD_UNCOMPRESSED_BYTES,
+    )
+    .ok()?;
     if files.keys().any(|k| is_wasm_path(k)) {
         return None;
     }
@@ -765,12 +825,66 @@ pub fn load_selected_server_mods(
     topo_sort(mods, |m| &m.manifest.dependencies, "Mod")
 }
 
+fn should_buffer_for_inspect(rel: &str) -> bool {
+    matches!(
+        rel,
+        "mod.toml" | "creatures.json" | "server.wasm" | "locales/en-US.ftl" | "locales/zh-CN.ftl"
+    )
+}
+
 fn inspect_mod_dir(dir: &Path) -> Result<InstalledModInfo, String> {
     let (manifest, _) = read_manifest(dir)?;
-    let mut files = BTreeMap::new();
+    let (max_files, max_bytes) = if manifest.kind == ModKind::ClientOnly {
+        (MAX_CLIENT_MOD_FILES, MAX_CLIENT_MOD_UNCOMPRESSED_BYTES)
+    } else {
+        (MAX_MOD_FILES, MAX_MOD_UNCOMPRESSED_BYTES)
+    };
+    let mut paths = BTreeMap::new();
     let mut total_bytes = 0usize;
-    collect_dir_files(dir, dir, &mut files, &mut total_bytes)?;
-    let parsed = parse_package_files(&manifest.id, manifest.kind, &files)?;
+    scan_dir_paths(dir, dir, &mut paths, &mut total_bytes, max_files, max_bytes)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut metadata_files = BTreeMap::new();
+    let mut buf = [0u8; 64 * 1024];
+    for (rel, (path, expected_len)) in &paths {
+        if !allowed_rel_path(rel, manifest.kind) {
+            return Err(format!(
+                "Mod '{}': disallowed package file '{rel}'",
+                manifest.id
+            ));
+        }
+        let mut file =
+            fs::File::open(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let file_len = usize::try_from(file.metadata().map_err(|e| e.to_string())?.len())
+            .map_err(|_| format!("File too large in mod package: {rel}"))?;
+        if file_len != *expected_len {
+            return Err(format!("File changed while reading mod package: {rel}"));
+        }
+        hasher.update(&(rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&(file_len as u64).to_le_bytes());
+        let mut captured = should_buffer_for_inspect(rel).then(Vec::new);
+        let mut read_total = 0usize;
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+            hasher.update(&buf[..n]);
+            if let Some(out) = captured.as_mut() {
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
+        if read_total != file_len {
+            return Err(format!("File changed while reading mod package: {rel}"));
+        }
+        if let Some(data) = captured {
+            metadata_files.insert(rel.clone(), data);
+        }
+    }
+    let parsed = parse_package_files(&manifest.id, manifest.kind, &metadata_files)?;
     if let Some(wasm) = parsed.wasm.as_deref()
         && !valid_wasm_header(wasm)
     {
@@ -779,10 +893,10 @@ fn inspect_mod_dir(dir: &Path) -> Result<InstalledModInfo, String> {
             manifest.id
         ));
     }
-    let full_hash = hash_entries(files.iter().map(|(k, v)| (k.as_str(), v.as_slice())));
     Ok(InstalledModInfo {
         manifest: parsed.manifest,
-        full_hash,
+        root: dir.to_path_buf(),
+        full_hash: hasher.finalize().to_hex().to_string(),
         creature_count: parsed.creatures.len(),
         has_wasm: parsed.wasm.is_some(),
     })
@@ -1047,15 +1161,36 @@ pub fn discover_enabled_client_only_mods(
         if manifest.kind != ModKind::ClientOnly || disabled.contains(&manifest.id) {
             continue;
         }
-        let mut files = BTreeMap::new();
+        let mut paths = BTreeMap::new();
         let mut total_bytes = 0usize;
-        collect_dir_files(&dir, &dir, &mut files, &mut total_bytes)?;
+        scan_dir_paths(
+            &dir,
+            &dir,
+            &mut paths,
+            &mut total_bytes,
+            MAX_CLIENT_MOD_FILES,
+            MAX_CLIENT_MOD_UNCOMPRESSED_BYTES,
+        )?;
+        let mut metadata_files = BTreeMap::new();
+        for (rel, (path, _)) in &paths {
+            if !allowed_rel_path(rel, ModKind::ClientOnly) {
+                return Err(format!(
+                    "Mod '{}': disallowed package file '{rel}'",
+                    manifest.id
+                ));
+            }
+            if should_buffer_for_inspect(rel) {
+                let bytes = fs::read(path)
+                    .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+                metadata_files.insert(rel.clone(), bytes);
+            }
+        }
         let ParsedPackage {
             manifest,
             locale_en,
             locale_zh,
             ..
-        } = parse_package_files(&manifest.id, ModKind::ClientOnly, &files)?;
+        } = parse_package_files(&manifest.id, ModKind::ClientOnly, &metadata_files)?;
         if mounts.contains_key(&manifest.id) {
             return Err(format!("Duplicate client_only mod '{}'", manifest.id));
         }
@@ -1439,5 +1574,58 @@ mod tests {
         clear_mod_cache(&cache).unwrap();
         assert!(!cache.exists());
         clear_mod_cache(&cache).unwrap();
+    }
+
+    #[test]
+    fn client_only_packs_support_display_name_audio_and_larger_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let client_dir = dir.path().join("patrix");
+        write_file(
+            &client_dir,
+            "mod.toml",
+            b"id = \"patrix\"\nname = \"Patrix 32x\"\nversion = \"0.1.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        );
+        write_file(&client_dir, "assets/Textures/Blocks.png", &vec![1u8; MAX_MOD_UNCOMPRESSED_BYTES + 1024]);
+        write_file(&client_dir, "assets/Audio/click.wav", b"wav");
+        write_file(&client_dir, "assets/Music/theme.ogg", b"ogg");
+
+        let info = inspect_mod_dir(&client_dir).unwrap();
+        assert_eq!(info.manifest.display_name(), "Patrix 32x");
+        assert_eq!(info.root, client_dir);
+        assert!(allowed_rel_path("assets/Audio/click.wav", ModKind::ClientOnly));
+        assert!(allowed_rel_path("assets/Music/theme.ogg", ModKind::ClientOnly));
+        assert!(!allowed_rel_path("assets/Other/clip.wav", ModKind::ClientOnly));
+
+        let fallback_dir = dir.path().join("plain");
+        write_file(
+            &fallback_dir,
+            "mod.toml",
+            b"id = \"plain\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        );
+        assert_eq!(inspect_mod_dir(&fallback_dir).unwrap().manifest.display_name(), "plain");
+
+        let bad_name = dir.path().join("bad_name");
+        write_file(
+            &bad_name,
+            "mod.toml",
+            b"id = \"bad_name\"\nname = \"bad\\nname\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        );
+        assert!(inspect_mod_dir(&bad_name).is_err());
+
+        let ws_name = dir.path().join("ws_name");
+        write_file(
+            &ws_name,
+            "mod.toml",
+            b"id = \"ws_name\"\nname = \"   \"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        );
+        assert!(inspect_mod_dir(&ws_name).is_err());
+
+        // ServerClient keeps strict audio exclusion and 4 MiB cap.
+        assert!(!allowed_rel_path("assets/Audio/click.wav", ModKind::ServerClient));
+        let server_dir = dir.path().join("srv");
+        make_mod(&server_dir, "srv", "1.0.0", &[], None);
+        write_file(&server_dir, "assets/big.png", &vec![2u8; MAX_MOD_UNCOMPRESSED_BYTES + 1]);
+        assert!(load_server_mod_dir(&server_dir).is_err());
+        assert!(inspect_mod_dir(&server_dir).is_err());
     }
 }

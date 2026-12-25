@@ -68,16 +68,24 @@ def copy_changed(source, destination):
 
 
 def stage_assets(assets, destination, *, imported):
-    for path in (PERICLES, XIAOLAI / FONT, Path("baked/bestiary_thumbs.png")):
-        with (assets / path).open("rb") as source:
+    lfs_checks = [assets / PERICLES, assets / XIAOLAI / FONT, assets / "baked/bestiary_thumbs.png"]
+    packs = assets / "packs"
+    if imported and packs.is_dir():
+        lfs_checks.extend(
+            p for p in packs.rglob("*") if p.is_file() and p.suffix.lower() in {".png", ".glb", ".wav", ".ogg"}
+        )
+    for path in lfs_checks:
+        with path.open("rb") as source:
             if source.read(len(LFS_POINTER)) == LFS_POINTER:
-                raise ValueError(f"{assets / path} is a Git LFS pointer. Run git lfs pull and rebuild.")
+                raise ValueError(f"{path} is a Git LFS pointer. Run git lfs pull and rebuild.")
     font = subset_font(assets)
     groups = ("baked", "config", "locales", "shaders", "ui", PERICLES.parent)
     if imported:
         if not (assets / "imported/BlocksData.txt").is_file():
             raise FileNotFoundError("Import Survivalcraft assets before staging a native build")
         groups += ("imported",)
+        if packs.is_dir():
+            groups += ("packs",)
     for group in groups:
         shutil.copytree(
             assets / group, destination / group, dirs_exist_ok=True,

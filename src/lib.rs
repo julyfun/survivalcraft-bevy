@@ -417,6 +417,8 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if play && connection.connected {
         game.resume();
     }
+    let resource_packs =
+        asset_pack::ResourcePacks::discover(&assets, presentation_pack, &save_root, &client_options)?;
     let mut browser = world_menu::Browser::new(save_root, host_address);
     if let Some(address) = connect_address {
         game.page = Page::Worlds;
@@ -428,8 +430,14 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let resolution: bevy::window::WindowResolution = (1180, 720).into();
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
-    asset_pack::install_with_mods(&mut app, assets.clone(), presentation_pack, mod_assets.clone())?;
-    app.insert_resource(mod_assets)
+    asset_pack::install_with_mods(
+        &mut app,
+        assets.clone(),
+        resource_packs.active.clone(),
+        mod_assets.clone(),
+    )?;
+    app.insert_resource(resource_packs)
+        .insert_resource(mod_assets)
         .insert_resource(world_ready::Diagnostics(false))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))

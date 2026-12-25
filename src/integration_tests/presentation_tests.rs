@@ -430,11 +430,7 @@ fn hotbar_highlight_updates_same_frame_before_inventory_setup() {
         .insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap())
         .insert_resource(sc_world::throwable::Profiles::load().unwrap())
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
-        .insert_resource(sc_render::item_models::Icons {
-            blocks: Handle::default(),
-            items: default(),
-            editors: default(),
-        })
+        .insert_resource(sc_render::item_models::Icons::new(Handle::default()))
         .insert_resource(PresentationStage {
             world_ready: true,
             inventory_ready: false,

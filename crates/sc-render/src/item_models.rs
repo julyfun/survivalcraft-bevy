@@ -118,11 +118,26 @@ pub struct IconRegion {
 #[derive(Resource)]
 pub struct Icons {
     pub blocks: Handle<Image>,
+    pub sources: std::collections::BTreeSet<AssetId<Image>>,
+    pub tile_size: f32,
+    pub generation: u64,
     pub items: std::collections::BTreeMap<u32, IconRegion>,
     pub editors: std::collections::BTreeMap<u32, IconRegion>,
 }
 
 impl Icons {
+    pub fn new(blocks: Handle<Image>) -> Self {
+        let mut sources = std::collections::BTreeSet::new();
+        sources.insert(blocks.id());
+        Self {
+            blocks,
+            sources,
+            tile_size: 32.,
+            generation: 0,
+            items: std::collections::BTreeMap::new(),
+            editors: std::collections::BTreeMap::new(),
+        }
+    }
     pub fn editor_image(&self, value: u32) -> Option<&IconRegion> {
         crate::draw_models::editor_model(value).and_then(|m| self.editors.get(&m.value))
     }

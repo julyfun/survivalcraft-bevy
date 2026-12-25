@@ -9,11 +9,7 @@ fn crafting_preview_waits_for_its_own_ready_icon_without_atlas_or_stale_flash() 
     let mut images = Assets::<Image>::default();
     let old = images.add(Image::default());
     let atlas = images.add(Image::default());
-    let icons = Icons {
-        blocks: old.clone(),
-        items: default(),
-        editors: default(),
-    };
+    let icons = Icons::new(old.clone());
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(game)

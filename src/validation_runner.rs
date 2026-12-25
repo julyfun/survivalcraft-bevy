@@ -2294,6 +2294,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         game.open_bench(2);
         game.clothing_open = true;
     }
+    let resource_packs =
+        asset_pack::ResourcePacks::discover(&assets, presentation_pack, &save_root, &client_options)?;
     let mut browser = world_menu::Browser::new(save_root, host_address);
     if let Some(address) = connect_address {
         game.page = Page::Worlds;
@@ -2374,8 +2376,14 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || precache_icons);
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
-    asset_pack::install_with_mods(&mut app, assets.clone(), presentation_pack, mod_assets.clone())?;
-    app.insert_resource(mod_assets);
+    asset_pack::install_with_mods(
+        &mut app,
+        assets.clone(),
+        resource_packs.active.clone(),
+        mod_assets.clone(),
+    )?;
+    app.insert_resource(resource_packs)
+        .insert_resource(mod_assets);
     app.insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))

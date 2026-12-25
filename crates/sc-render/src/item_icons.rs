@@ -46,7 +46,7 @@ struct Atlas {
 
 #[derive(Clone, Component, ExtractComponent)]
 #[extract_app(RenderApp)]
-struct Batch(Arc<Atlas>);
+pub struct Batch(Arc<Atlas>);
 
 pub fn install(app: &mut App) {
     app.init_resource::<Precache>().add_plugins(ExtractComponentPlugin::<Batch>::default());
@@ -61,11 +61,7 @@ pub fn install(app: &mut App) {
 }
 
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.insert_resource(Icons {
-        blocks: assets.load("imported/Textures/Blocks.png"),
-        items: BTreeMap::new(),
-        editors: BTreeMap::new(),
-    });
+    commands.insert_resource(Icons::new(assets.load("imported/Textures/Blocks.png")));
 }
 
 #[derive(SystemParam)]
@@ -77,7 +73,12 @@ pub struct Targets<'w, 's> {
 
 impl Targets<'_, '_> {
     pub fn cache_items(&mut self, icons: &mut Icons, values: impl Iterator<Item = u32>) {
-        self.cache(&mut icons.items, values.filter_map(draw_models::model), ICON);
+        self.cache(
+            &mut icons.items,
+            &mut icons.sources,
+            values.filter_map(draw_models::model),
+            ICON,
+        );
     }
 
     fn create(&mut self, models: &[&'static Model], size: u32, audit: bool) -> Batch {
@@ -120,6 +121,7 @@ impl Targets<'_, '_> {
     fn cache(
         &mut self,
         cache: &mut BTreeMap<u32, IconRegion>,
+        sources: &mut std::collections::BTreeSet<AssetId<Image>>,
         models: impl Iterator<Item = &'static Model>,
         size: u32,
     ) {
@@ -131,7 +133,53 @@ impl Targets<'_, '_> {
         missing.dedup_by_key(|m| m.value);
         let Batch(atlas) = self.create(&missing, size, false);
         for tile in &atlas.tiles {
+            sources.insert(tile.texture.id());
             cache.insert(tile.model.value, IconRegion { image: atlas.target.clone(), rect: tile.rect });
+        }
+    }
+}
+
+pub fn invalidate(
+    mut events: MessageReader<AssetEvent<Image>>,
+    images: Res<Assets<Image>>,
+    mut icons: ResMut<Icons>,
+    batches: Query<(Entity, &Batch)>,
+    mut commands: Commands,
+) {
+    let mut dirty = false;
+    let blocks_id = icons.blocks.id();
+    for event in events.read() {
+        match event {
+            AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id }
+                if *id == blocks_id =>
+            {
+                if let Some(image) = images.get(blocks_id) {
+                    let next_tile = (image.width() / 16).max(1) as f32;
+                    if icons.tile_size != next_tile {
+                        icons.tile_size = next_tile;
+                        dirty = true;
+                    }
+                }
+            }
+            AssetEvent::Modified { id } if icons.sources.contains(id) => {
+                if *id == blocks_id
+                    && let Some(image) = images.get(blocks_id)
+                {
+                    icons.tile_size = (image.width() / 16).max(1) as f32;
+                }
+                dirty = true;
+            }
+            _ => {}
+        }
+    }
+    if dirty {
+        icons.items.clear();
+        icons.editors.clear();
+        icons.sources.clear();
+        icons.sources.insert(blocks_id);
+        icons.generation = icons.generation.wrapping_add(1);
+        for (entity, _) in &batches {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -152,7 +200,8 @@ pub fn request(game: Res<Session>, mut icons: ResMut<Icons>, mut targets: Target
     targets.cache_items(&mut icons, items);
     if let Some(binding) = game.weapon_edit {
         let model = draw_models::editor_model(game.inventory.slot(binding.slot).value);
-        targets.cache(&mut icons.editors, model.into_iter(), ICON * 2);
+        let icons = &mut *icons;
+        targets.cache(&mut icons.editors, &mut icons.sources, model.into_iter(), ICON * 2);
     }
 }
 

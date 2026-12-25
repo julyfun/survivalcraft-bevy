@@ -1,0 +1,5 @@
+id = "patrix"
+name = "Patrix 32x"
+version = "0.1.0"
+kind = "client_only"
+min_api = 1

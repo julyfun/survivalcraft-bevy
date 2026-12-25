@@ -41,6 +41,21 @@ fn sync_world_menu_bridge(
         .is_some_and(|setup| setup.skin_open);
 }
 
+fn sync_resource_packs(
+    options: Res<client_options::Options>,
+    packs: Res<asset_pack::ResourcePacks>,
+    assets: Res<AssetServer>,
+) {
+    if !options.is_changed() && !packs.is_changed() {
+        return;
+    }
+    if let Some(paths) = packs.sync(&options) {
+        for path in paths {
+            assets.reload(path);
+        }
+    }
+}
+
 fn sync_client_bridge(world: &mut World) {
     let reset = world
         .get_resource_mut::<bridge::DirtyLandscape>()
@@ -188,6 +203,16 @@ pub(super) fn install(
         ),
     )
     .add_systems(Last, messages_ui::clear_frame_flags)
+    .add_systems(
+        Update,
+        (
+            sync_resource_packs,
+            item_icons::invalidate.run_if(|precache: Res<item_icons::Precache>| !precache.0),
+        )
+            .chain()
+            .before(inventory_ui::menu_icons)
+            .before(item_icons::request),
+    )
     .add_systems(Update, world_menu::loading_progress.after(world_menu::draw))
     .add_systems(Update, inventory_ui::menu_icons.after(world_menu::draw));
     #[cfg(feature = "validation")]
@@ -316,7 +341,10 @@ pub(super) fn install(
         .init_resource::<inventory_skin::Images>()
         .init_resource::<inventory_ui::Gesture>()
         .init_resource::<inventory_ui::DragDiagnostics>()
-        .add_systems(Update, world_texture::loaded.run_if(world_active))
+        .add_systems(
+            Update,
+            world_texture::loaded.run_if(resource_exists::<world_texture::WorldAtlas>),
+        )
         .add_systems(
             Update,
             animated_texture::update

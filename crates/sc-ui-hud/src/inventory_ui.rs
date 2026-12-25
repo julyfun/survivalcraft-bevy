@@ -939,17 +939,36 @@ pub(crate) fn set_icon(mut node: Mut<ImageNode>, icon: Option<&IconRegion>, tint
 pub struct ItemIcon(pub u32);
 
 pub fn menu_icons(
-    mut nodes: Query<(&ItemIcon, &mut ImageNode), Added<ItemIcon>>,
+    mut all_nodes: Query<(&ItemIcon, &mut ImageNode)>,
+    added_nodes: Query<Entity, Added<ItemIcon>>,
     mut targets: sc_render::item_icons::Targets,
     mut icons: ResMut<Icons>,
     catalog: Res<sc_world::catalog::Catalog>,
+    mut applied_gen: Local<u64>,
 ) {
-    if nodes.is_empty() {
+    if *applied_gen != icons.generation {
+        *applied_gen = icons.generation;
+        if all_nodes.is_empty() {
+            return;
+        }
+        targets.cache_items(&mut icons, all_nodes.iter().map(|(item, _)| item.0));
+        for (item, node) in &mut all_nodes {
+            item_icon(node, item.0, &icons, &catalog);
+        }
         return;
     }
-    targets.cache_items(&mut icons, nodes.iter().map(|(item, _)| item.0));
-    for (item, node) in &mut nodes {
-        item_icon(node, item.0, &icons, &catalog);
+    if added_nodes.is_empty() {
+        return;
+    }
+    let values: Vec<_> = added_nodes
+        .iter()
+        .filter_map(|entity| all_nodes.get(entity).ok().map(|(item, _)| item.0))
+        .collect();
+    targets.cache_items(&mut icons, values.into_iter());
+    for entity in &added_nodes {
+        if let Ok((item, node)) = all_nodes.get_mut(entity) {
+            item_icon(node, item.0, &icons, &catalog);
+        }
     }
 }
 
@@ -967,10 +986,11 @@ fn item_icon(node: Mut<ImageNode>, value: u32, icons: &Icons, catalog: &sc_world
         return set_icon(node, icon, Color::WHITE);
     }
     let index = catalog.icon_slot(value);
-    let min = UVec2::new(index % 16, index / 16).as_vec2() * 32.;
+    let tile = icons.tile_size;
+    let min = UVec2::new(index % 16, index / 16).as_vec2() * tile;
     let block = IconRegion {
         image: icons.blocks.clone(),
-        rect: Rect::from_corners(min, min + Vec2::splat(32.)),
+        rect: Rect::from_corners(min, min + Vec2::splat(tile)),
     };
     set_icon(node, Some(&block), catalog.icon_tint(value));
 }
