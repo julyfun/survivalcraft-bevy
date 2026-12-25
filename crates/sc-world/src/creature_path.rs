@@ -48,6 +48,7 @@ pub struct Context {
     pub walk: f32,
     pub size: Vec3,
     pub auto_interact: f32,
+    pub climb: bool,
 }
 fn float(r: &mut Random, min: f32, max: f32) -> f32 {
     min + r.unit() * (max - min)
@@ -126,6 +127,7 @@ impl DirectPath {
                 walk: 0.,
                 size: Vec3::ZERO,
                 auto_interact: 0.,
+                climb: false,
             },
             |_, _| {},
         );
@@ -145,8 +147,17 @@ impl DirectPath {
         self.congestion = (self.congestion - 20. * dt).max(0.);
         match self.state {
             PathState::Stopped => {
-                if self.target.point.is_some() {
-                    self.transition(PathState::MovingDirect, pilot, c.position, random);
+                if let Some(dest) = self.target.point {
+                    let next = if c.climb
+                        && self.max_positions > 0
+                        && c.walk > 0.
+                        && (dest.y - c.position.y).abs() > 1.5
+                    {
+                        PathState::SearchingForPath
+                    } else {
+                        PathState::MovingDirect
+                    };
+                    self.transition(next, pilot, c.position, random);
                 }
             }
             PathState::MovingDirect => {
@@ -189,6 +200,7 @@ impl DirectPath {
                                 range: 1.,
                                 budget: self.max_positions,
                                 ignore,
+                                climb: c.climb,
                             },
                             &mut self.result,
                         );

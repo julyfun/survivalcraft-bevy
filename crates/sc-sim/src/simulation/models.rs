@@ -305,9 +305,18 @@ fn update_ground_rig(
             navigation.look_at.take(),
         );
     }
+    let climbing_trunk = behavior
+        .navigation
+        .as_ref()
+        .and_then(|n| n.motion.climbing);
+    let climbing = climbing_trunk.is_some();
     let forward = Quat::from_rotation_y(facing.0) * Vec3::NEG_Z;
     let v = body.velocity;
-    let speed = v[0] * forward.x + v[1] * forward.y + v[2] * forward.z;
+    let speed = if climbing {
+        Vec3::from_array(v).length()
+    } else {
+        v[0] * forward.x + v[1] * forward.y + v[2] * forward.z
+    };
     let state = model.state(seed, id, frame.age);
     if let Some(shake) = behavior
         .navigation
@@ -324,7 +333,7 @@ fn update_ground_rig(
         speed,
         walk_speed: body.profile.walk,
         slip: body.motion.slip,
-        standing: body.standing.is_some(),
+        standing: body.standing.is_some() || climbing,
         immersion: body.immersion_factor,
         feed: behavior
             .navigation
@@ -350,6 +359,15 @@ fn update_ground_rig(
     } else {
         state.update(profile?, &context, neck, frame.age)
     };
+    let target_pitch = if climbing && life.health > 0. {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        0.
+    };
+    state.view.pitch += (12. * frame.dt).min(1.) * (target_pitch - state.view.pitch);
+    if state.view.pitch.abs() < 1e-4 {
+        state.view.pitch = 0.;
+    }
     projection.0.phase = state.view.phase;
     projection.0.pose = Some(state.view.clone());
     if !crossing {
@@ -357,7 +375,9 @@ fn update_ground_rig(
     }
     let name = sc_world::footsteps::material(
         terrain.value((position + Vec3::Y * 0.1).floor().as_ivec3()),
-        body.standing,
+        body.standing.or_else(|| {
+            climbing_trunk.map(|t| terrain.value(IVec3::new(t.x, position.y.floor() as i32, t.y)))
+        }),
         body.immersion_depth,
         body.immersion_fluid == Some(18),
         body.motion.ladder,

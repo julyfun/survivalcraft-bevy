@@ -254,6 +254,7 @@ pub fn verify() -> Result<Value, String> {
                     fly: speeds[1],
                     swim: speeds[2],
                     air_walk: p.in_air_walk_factor,
+                    climb: false,
                     bodies: &bodies,
                 },
                 &w,

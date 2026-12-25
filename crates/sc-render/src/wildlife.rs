@@ -47,6 +47,7 @@ impl Sample for Frame {
         pose.neck = blend_array(a.neck, pose.neck, alpha);
         pose.legs = blend_array(a.legs, pose.legs, alpha);
         pose.death = a.death.lerp(pose.death, alpha);
+        pose.pitch = a.pitch.lerp(pose.pitch, alpha);
         match (&a.rig, &mut pose.rig) {
             (Some(Rig::Bird(a)), Some(Rig::Bird(b))) => {
                 b.offset = blend_array(a.offset, b.offset, alpha);
@@ -196,7 +197,7 @@ pub fn update(
     let now = Instant::now();
     let elapsed = time.elapsed_secs_f64();
     let probe = |position: Vec3, height: f32| position + Vec3::Y * (0.95 * height);
-    let rotation = |v: &CreatureView, yaw: f32| {
+    let rotation = |v: &CreatureView, yaw: f32, pitch: f32| {
         let yaw = Quat::from_rotation_y(yaw);
         if v.model == "Boat"
             && let Some(body) = catalog.creatures.bodies.get(&v.model)
@@ -207,8 +208,18 @@ pub fn update(
         {
             let sway = sc_world::locomotion::water_sway(body.mass, game.elapsed);
             yaw * Quat::from_rotation_x(0.04 * sway)
+        } else if pitch != 0. {
+            yaw * Quat::from_rotation_x(pitch)
         } else {
             yaw
+        }
+    };
+    let placed = |position: Vec3, height: f32, rot: Quat, pitch: f32| {
+        let pivot = Vec3::Y * (0.5 * height);
+        if pitch != 0. {
+            position + pivot - rot * pivot
+        } else {
+            position
         }
     };
     let seat = |v: &CreatureView| {
@@ -240,9 +251,10 @@ pub fn update(
             }
             present_ids.insert(animal.id);
             let frame = animal.motion.sample(now);
-            t.translation = frame.position;
-            t.rotation = rotation(v, frame.yaw);
-            let point = probe(t.translation, animal.height);
+            let rot = rotation(v, frame.yaw, frame.pose.pitch);
+            t.translation = placed(frame.position, animal.height, rot, frame.pose.pitch);
+            t.rotation = rot;
+            let point = probe(frame.position, animal.height);
             animal.light.update(&terrain, point, elapsed);
             animal.alive = v.health > 0.;
             animal.pose = frame.pose;
@@ -259,13 +271,15 @@ pub fn update(
         }
         let frame = Frame::from(v);
         let height = catalog.creatures.bodies.get(&v.model).map_or(1., |p| p.size[1]);
+        let rot = rotation(v, frame.yaw, frame.pose.pitch);
+        let translation = placed(frame.position, height, rot, frame.pose.pitch);
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
                 "imported/Models/{}.glb#Scene0",
                 crate::creature_visual::model(&catalog, &v.model)
             ))),
-            Transform::from_translation(frame.position).with_rotation(rotation(v, frame.yaw)),
+            Transform::from_translation(translation).with_rotation(rot),
             // Scene meshes can render before the first pose and per-instance materials are bound.
             Visibility::Hidden,
             Grazer {

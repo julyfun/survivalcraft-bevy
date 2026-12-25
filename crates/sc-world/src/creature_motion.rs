@@ -105,6 +105,7 @@ pub struct Motion {
     pub last_jump: f32,
     pub burst: f32,
     pub speeds: [f32; 3],
+    pub climbing: Option<bevy::math::IVec2>,
 }
 pub struct Drive<'a> {
     pub profile: &'a Profile,
@@ -130,6 +131,7 @@ impl Motion {
         body.stun_time = (body.stun_time - c.dt).max(0.);
         let orders = Orders::default().combine(c.orders);
         let p = c.profile;
+        self.climbing = None;
         if c.health > 0. && body.stun_time <= 0. {
             self.burst = (0.1 * self.burst + c.dt).clamp(0., 1.);
             self.look += p.look_speed * self.look_order * c.dt;
@@ -184,6 +186,30 @@ impl Motion {
                     velocity.y +=
                         10. * body.profile.acceleration * pitched.y * body.immersion_factor * c.dt;
                     body.motion.ground_drag = false;
+                }
+                if p.climb
+                    && walk_speed > 0.
+                    && let Some(climb) = orders.climb
+                    && let Some(trunk) =
+                        navigation::attached_trunk(world, Vec3::from_array(body.position))
+                {
+                    self.climbing = Some(trunk);
+                    body.motion.gravity = false;
+                    body.motion.ground_drag = false;
+                    velocity.y = climb * 0.75 * walk_speed;
+                    if orders.walk.is_none() {
+                        let pos = Vec3::from_array(body.position);
+                        let tc = Vec2::new(trunk.x as f32 + 0.5, trunk.y as f32 + 0.5);
+                        let diff = Vec2::new(pos.x, pos.z) - tc;
+                        let normal = if diff.x.abs() >= diff.y.abs() {
+                            Vec2::new(diff.x.signum(), 0.)
+                        } else {
+                            Vec2::new(0., diff.y.signum())
+                        };
+                        let anchor = tc + normal * (0.5 + 0.5 * body.profile.size[0] + 0.02);
+                        velocity.x = ((anchor.x - pos.x) * 4.).clamp(-walk_speed, walk_speed);
+                        velocity.z = ((anchor.y - pos.z) * 4.).clamp(-walk_speed, walk_speed);
+                    }
                 }
                 if self.speeds[1] > 0.
                     && let Some(fly) = orders.fly

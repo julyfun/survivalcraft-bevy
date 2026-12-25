@@ -218,6 +218,7 @@ argon2 = { workspace = true }
 mimalloc = { workspace = true }
 
 [dev-dependencies]
+sc-mod-api = { workspace = true }
 sc-validation = { path = "crates/sc-validation" }
 
 [patch.crates-io]

@@ -78,6 +78,7 @@ pub fn verify() -> std::result::Result<Value, String> {
                         range: 1.,
                         budget: 500,
                         ignore: false,
+                        climb: false,
                     },
                     &mut Result::default(),
                 );
@@ -128,6 +129,7 @@ pub fn verify() -> std::result::Result<Value, String> {
                     walk: t.walk,
                     size,
                     auto_interact: 0.,
+                    climb: false,
                 },
                 |q, r| scheduler.queue(1, q, r),
             );

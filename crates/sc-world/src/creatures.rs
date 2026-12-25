@@ -273,6 +273,7 @@ impl CreatureDefs {
                         look_auto_level_y: p.look_auto_level_y,
                         auto_jump: p.auto_jump,
                         jump_strength: p.jump_strength,
+                        climb: false,
                     },
                 )
             })

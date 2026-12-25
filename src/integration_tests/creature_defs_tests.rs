@@ -197,3 +197,184 @@ fn extended_creature_def_ticks_and_round_trips_over_tcp_and_world_session() {
     stop.store(true, Ordering::Release);
     thread.join().unwrap().unwrap();
 }
+
+#[test]
+fn climber_ascends_tree_walks_canopy_and_descends_with_pitch() {
+    use sc_mod_api::{BrainComponent, BrainContext, Pilot};
+    use std::sync::{Arc, Mutex};
+
+    struct GoalBrain(Arc<Mutex<[f32; 3]>>);
+    impl BrainComponent for GoalBrain {
+        fn update(&mut self, ctx: &BrainContext<'_>, pilot: &mut Pilot) -> f32 {
+            if ctx.active {
+                let goal = *self.0.lock().unwrap();
+                pilot.move_to(goal, 1.0, 0.75, 400);
+            }
+            200.
+        }
+    }
+
+    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
+    let climber = CreatureDef {
+        name: "test:Climber".into(),
+        parent: "Wolf_Gray".into(),
+        tables: BTreeMap::from([("navigation".into(), json!({ "climb": true }))]),
+    };
+    let mut catalog = base_catalog.clone();
+    catalog.creatures = base_catalog.creatures.extend(&[climber]).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            natural_spawning: false,
+            seed: 7,
+            flat: true,
+            survival: true,
+            save: dir.path().join("climber.server.json"),
+            source: None,
+        },
+        catalog,
+    )
+    .unwrap();
+    let (player_id, _) = core.join("Observer".into(), None).unwrap();
+    core.local_owner = Some(player_id);
+
+    let px = core.player(player_id).unwrap().view.position[0].floor() as i32;
+    let py = 65i32;
+    let pz = core.player(player_id).unwrap().view.position[2].floor() as i32;
+    let trunk_x = px + 4;
+    let trunk_z = pz;
+    let canopy_goal = [(trunk_x - 2) as f32 + 0.5, (py + 6) as f32, trunk_z as f32 + 0.5];
+    let ground_goal = [(trunk_x + 3) as f32 + 0.5, py as f32, (trunk_z + 1) as f32 + 0.5];
+
+    {
+        let terrain = core.simulation.terrain_mut();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                terrain.ensure(sc_world::terrain::key(IVec3::new(trunk_x, py, trunk_z)) + IVec2::new(cx, cz));
+            }
+        }
+        // 6-block tall oak trunk (block 9) with open climb face on +X side.
+        for y in py..=(py + 5) {
+            terrain.edit(IVec3::new(trunk_x, y, trunk_z), 9);
+        }
+        // Leaf canopy (block 12) at y = py + 5 around trunk and extending west.
+        for x in (trunk_x - 2)..=trunk_x {
+            for z in (trunk_z - 1)..=(trunk_z + 1) {
+                if (x, z) != (trunk_x, trunk_z) {
+                    terrain.edit(IVec3::new(x, py + 5, z), 12);
+                }
+            }
+        }
+    }
+
+    let goal = Arc::new(Mutex::new(canopy_goal));
+    core.simulation
+        .brain_registry_mut()
+        .register("test:Climber", "test_climb", {
+            let goal = goal.clone();
+            move |_| Box::new(GoalBrain(goal.clone()))
+        })
+        .unwrap();
+
+    core.import_creature(Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: None,
+        view: CreatureView {
+            pose: None,
+            id: 901,
+            health: 1.,
+            model: "test:Climber".into(),
+            position: ground_goal,
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+        },
+        home: [ground_goal[0], ground_goal[2]],
+        body: None,
+    });
+
+    let mut seq = 1u64;
+    let mut keep_active = |core: &mut Core, tick: usize| {
+        if tick.is_multiple_of(15) {
+            let _ = core.command(
+                player_id,
+                seq,
+                core.tick(),
+                sc_world::protocol::Intent::Input(sc_world::protocol::Input {
+                    active: true,
+                    ..Default::default()
+                }),
+            );
+            seq += 1;
+        }
+    };
+    let mut max_climb_pitch = 0_f32;
+    let mut reached_canopy = false;
+    for tick in 0..450 {
+        keep_active(&mut core, tick);
+        core.step();
+        assert!(core.simulation_error.is_none(), "{:?}", core.simulation_error);
+        let Some((_, view)) = core
+            .nearby_creatures(Vec3::from_array(canopy_goal))
+            .into_iter()
+            .find(|(_, v)| v.id == 901)
+        else {
+            continue;
+        };
+        let pitch = view.pose.as_ref().map_or(0., |p| p.pitch);
+        if view.position[1] > py as f32 + 1.0 && view.position[1] < py as f32 + 5.5 {
+            max_climb_pitch = max_climb_pitch.max(pitch);
+        }
+        if view.position[1] >= py as f32 + 5.9 && (view.position[0] - canopy_goal[0]).abs() < 1.2 {
+            reached_canopy = true;
+            break;
+        }
+    }
+    assert!(reached_canopy, "climber failed to reach canopy");
+    assert!(
+        max_climb_pitch > 1.0,
+        "expected vertical pitch while climbing, got {max_climb_pitch}"
+    );
+
+    // Let pitch settle back to horizontal on the canopy.
+    for tick in 0..30 {
+        keep_active(&mut core, tick);
+        core.step();
+        assert!(core.simulation_error.is_none(), "{:?}", core.simulation_error);
+    }
+    let settled_pitch = core
+        .nearby_creatures(Vec3::from_array(canopy_goal))
+        .into_iter()
+        .find(|(_, v)| v.id == 901)
+        .and_then(|(_, v)| v.pose.map(|p| p.pitch))
+        .unwrap_or(1.);
+    assert!(
+        settled_pitch < 0.2,
+        "expected horizontal pitch on canopy, got {settled_pitch}"
+    );
+
+    // Descend back to ground.
+    *goal.lock().unwrap() = ground_goal;
+    let mut reached_ground = false;
+    for tick in 0..450 {
+        keep_active(&mut core, tick);
+        core.step();
+        assert!(core.simulation_error.is_none(), "{:?}", core.simulation_error);
+        if let Some((_, view)) = core
+            .nearby_creatures(Vec3::from_array(ground_goal))
+            .into_iter()
+            .find(|(_, v)| v.id == 901)
+            && view.position[1] <= py as f32 + 0.2
+            && view.position[0] > trunk_x as f32 + 0.5
+        {
+            reached_ground = true;
+            break;
+        }
+    }
+    assert!(reached_ground, "climber failed to descend to ground");
+}

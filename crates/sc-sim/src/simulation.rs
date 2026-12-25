@@ -679,6 +679,7 @@ fn drive_creatures(
                 fly: state.motion.speeds[1],
                 swim: state.motion.speeds[2],
                 air_walk: profile.in_air_walk_factor,
+                climb: profile.climb,
                 bodies: &navigation.0,
             };
             let mut orders =

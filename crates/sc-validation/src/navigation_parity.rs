@@ -63,6 +63,7 @@ impl ExpectedOrders {
             swim: self.swim.map(Vec3::from_array),
             turn: Vec2::from_array(self.turn),
             jump: self.jump,
+            climb: None,
         }
     }
 }
@@ -203,6 +204,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 fly: loaded[1],
                 swim: loaded[2],
                 air_walk: profile.in_air_walk_factor,
+                climb: false,
                 bodies: &bodies,
             };
             let orders = pilot.update(&mut random, &c, &world, &mut smooth, &Orders::default());

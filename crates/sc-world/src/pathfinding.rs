@@ -55,6 +55,8 @@ pub struct Search {
     pub range: f32,
     pub budget: usize,
     pub ignore: bool,
+    #[serde(default)]
+    pub climb: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Result {
@@ -156,7 +158,16 @@ pub fn neighbors(world: &Terrain, search: &Search, p: Vec3) -> Vec<Vec3> {
                 }
             }
             if danger || !found {
-                continue;
+                if !danger
+                    && search.climb
+                    && (navigation::trunk_face(world, IVec3::new(x, y, z)).is_some()
+                        || (y > 0
+                            && navigation::trunk_face(world, IVec3::new(x, y - 1, z)).is_some()))
+                {
+                    feet = y as f32;
+                } else {
+                    continue;
+                }
             }
         }
         let steps = if dx == 0 || dz == 0 { 2 } else { 3 };
@@ -179,6 +190,41 @@ pub fn neighbors(world: &Terrain, search: &Search, p: Vec3) -> Vec<Vec3> {
         }
         if !obstructed {
             output.push(Vec3::new(x as f32 + 0.5, feet, z as f32 + 0.5));
+        }
+    }
+    if search.climb {
+        let here = IVec3::new(
+            p.x.floor() as i32,
+            (p.y + 0.01).floor() as i32,
+            p.z.floor() as i32,
+        );
+        let half = Vec3::new(search.size.x / 2. - 0.01, 0., search.size.z / 2. - 0.01);
+        let start = Vec3::new(p.x, p.y + 0.01, p.z);
+        for (dy, trunk_cell) in [(1, here), (-1, here - IVec3::Y)] {
+            let next_y = here.y + dy;
+            if !(0..sc_core::WORLD_HEIGHT).contains(&next_y) {
+                continue;
+            }
+            if navigation::trunk_face(world, trunk_cell).is_none()
+                || navigation::avoids(world.value(IVec3::new(here.x, next_y, here.z)))
+            {
+                continue;
+            }
+            let dest = Vec3::new(here.x as f32 + 0.5, next_y as f32, here.z as f32 + 0.5);
+            let end = dest + Vec3::Y * 0.01;
+            let delta = 0.5 * (end - start);
+            let clear = (1..=2).all(|step| {
+                let at = start + step as f32 * delta;
+                !blocked(
+                    world,
+                    search,
+                    at - half,
+                    at + Vec3::new(half.x, search.size.y, half.z),
+                )
+            });
+            if clear {
+                output.push(dest);
+            }
         }
     }
     output
@@ -307,7 +353,10 @@ pub fn raw_search(world: &Terrain, search: &Search) -> Result {
                 continue;
             }
             let g = nodes[at].g + value;
-            let h = heuristic(position, search.end);
+            let mut h = heuristic(position, search.end);
+            if search.climb {
+                h += 0.85 * (position.y - search.end.y).abs();
+            }
             // Preserve the source's current-node fallback selection, including
             // its comparison against the neighbor's heuristic.
             if at != 0 && best.is_none_or(|i| h < nodes[i].h) {
@@ -417,7 +466,10 @@ pub fn search(world: &Terrain, request: &Search) -> Result {
     let mut result = raw_search(world, request);
     if result.path.len() >= 3 {
         for i in (1..=result.path.len() - 2).rev() {
-            if passable(world, result.path[i + 1], result.path[i - 1], request.size) {
+            let vertical = request.climb
+                && ((result.path[i + 1].y - result.path[i].y).abs() > 0.5
+                    || (result.path[i].y - result.path[i - 1].y).abs() > 0.5);
+            if !vertical && passable(world, result.path[i + 1], result.path[i - 1], request.size) {
                 result.path.remove(i);
             }
         }
@@ -518,5 +570,84 @@ mod heap_tests {
             check(&heap, &nodes);
         }
         assert_eq!(order, [0, 3, 2, 1]);
+    }
+
+    #[test]
+    fn climbing_astar_ascends_trunk_walks_canopy_and_descends() {
+        let mut world = Terrain::new(1, true);
+        world.ensure(bevy::math::IVec2::ZERO);
+        // Oak trunk (block 9) from y=65..=70 with open climb face at (1, 65..=70, 0).
+        for y in 65..=70 {
+            world.edit(IVec3::new(0, y, 0), 9);
+        }
+        // Leaf canopy (block 12) at y=70 around the trunk, extending west to (-2, 70, 0).
+        for x in -2..=0 {
+            for z in -1..=1 {
+                if (x, z) != (0, 0) {
+                    world.edit(IVec3::new(x, 70, z), 12);
+                }
+            }
+        }
+        let ground = Vec3::new(3.5, 65.01, 0.5);
+        let canopy = Vec3::new(-1.5, 71.01, 0.5);
+        let size = Vec3::new(0.8, 0.8, 0.8);
+
+        let no_climb = search(
+            &world,
+            &Search {
+                start: ground,
+                end: canopy,
+                size,
+                range: 0.75,
+                budget: 400,
+                ignore: false,
+                climb: false,
+            },
+        );
+        assert!(
+            no_climb
+                .path
+                .first()
+                .is_none_or(|p| p.distance(canopy) > 1.0),
+            "climb=false must not reach canopy: {no_climb:?}"
+        );
+
+        let up = search(
+            &world,
+            &Search {
+                start: ground,
+                end: canopy,
+                size,
+                range: 0.75,
+                budget: 400,
+                ignore: false,
+                climb: true,
+            },
+        );
+        assert!(
+            up.path.first().is_some_and(|p| p.distance(canopy) <= 0.75),
+            "climb=true should reach canopy: {up:?}"
+        );
+        assert!(
+            up.path.windows(2).any(|w| (w[0].y - w[1].y).abs() > 0.5),
+            "expected vertical trunk waypoints preserved after smoothing: {up:?}"
+        );
+
+        let down = search(
+            &world,
+            &Search {
+                start: canopy,
+                end: ground,
+                size,
+                range: 0.75,
+                budget: 400,
+                ignore: false,
+                climb: true,
+            },
+        );
+        assert!(
+            down.path.first().is_some_and(|p| p.distance(ground) <= 0.75),
+            "climb=true should descend from canopy to ground: {down:?}"
+        );
     }
 }

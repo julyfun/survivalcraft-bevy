@@ -26,6 +26,8 @@ pub struct View {
     pub opacity: f32,
     #[serde(default)]
     pub transforming: bool,
+    #[serde(default)]
+    pub pitch: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<Rig>,
 }

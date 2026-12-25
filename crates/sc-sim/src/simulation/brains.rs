@@ -773,6 +773,7 @@ impl Engine<'_> {
                     walk: n.motion.speeds[0],
                     size,
                     auto_interact: cp.as_ref().map_or(0., |p| p.auto_interact),
+                    climb: profile.climb,
                 },
                 |request, result| self.paths.queue(id, request, result),
             );
@@ -1114,7 +1115,7 @@ impl Engine<'_> {
                         health: me.health,
                         health_change: change,
                         standing,
-                        climbing: false,
+                        climbing: n.motion.climbing.is_some(),
                         immersion,
                         chase_mask: cp.as_ref().map_or(0, |p| p.mask),
                         flee_mask: 0,

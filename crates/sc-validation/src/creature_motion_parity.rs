@@ -194,6 +194,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 swim: t.case.swim.map(Vec3::from_array),
                 turn: Vec2::new(t.case.turn, 0.),
                 jump: if f.tick == 10 { t.case.jump } else { 0. },
+                climb: None,
             };
             m.update(
                 &mut b,
@@ -272,6 +273,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 fly: speeds[1],
                 swim: speeds[2],
                 air_walk: p.in_air_walk_factor,
+                climb: false,
                 bodies: &body_list,
             };
             let mut orders = pilot.update(
@@ -305,6 +307,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 swim: f.orders.swim.map(Vec3::from_array),
                 turn: Vec2::from_array(f.orders.turn),
                 jump: f.orders.jump,
+                climb: None,
             };
             m.update(
                 &mut b,

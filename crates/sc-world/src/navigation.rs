@@ -36,6 +36,8 @@ pub struct Profile {
     pub auto_jump: bool,
     #[serde(default)]
     pub jump_strength: f32,
+    #[serde(default)]
+    pub climb: bool,
 }
 impl Profile {
     pub fn loaded_speeds(&self, random: &mut Random) -> [f32; 3] {
@@ -175,6 +177,22 @@ pub fn safe(world: &Terrain, position: Vec3, direction: Vec3, risk: bool) -> boo
     }
     false
 }
+pub fn trunk_face(world: &Terrain, cell: IVec3) -> Option<bevy::math::IVec2> {
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let v = world.value(IVec3::new(cell.x + dx, cell.y, cell.z + dz));
+        if crate::block_properties::wood_bark_tile((v & 1023) as u16).is_some() {
+            return Some(bevy::math::IVec2::new(cell.x + dx, cell.z + dz));
+        }
+    }
+    None
+}
+pub fn attached_trunk(world: &Terrain, position: Vec3) -> Option<bevy::math::IVec2> {
+    let base = IVec3::new(cell(position.x), cell(position.y + 0.2), cell(position.z));
+    trunk_face(world, base).or_else(|| {
+        let rim = IVec3::new(cell(position.x), cell(position.y - 0.15), cell(position.z));
+        trunk_face(world, rim)
+    })
+}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Orders {
     pub walk: Option<Vec2>,
@@ -182,6 +200,7 @@ pub struct Orders {
     pub swim: Option<Vec3>,
     pub turn: Vec2,
     pub jump: f32,
+    pub climb: Option<f32>,
 }
 impl Orders {
     pub fn combine(&self, other: &Self) -> Self {
@@ -211,6 +230,10 @@ impl Orders {
             swim: v3(self.swim, other.swim),
             turn: self.turn + other.turn,
             jump: self.jump.max(other.jump).clamp(0., 1.),
+            climb: match (self.climb, other.climb) {
+                (Some(a), Some(b)) => Some((a + b).clamp(-1., 1.)),
+                (a, None) | (None, a) => a.map(|v| v.clamp(-1., 1.)),
+            },
         }
     }
 }
@@ -231,6 +254,7 @@ pub struct Context<'a> {
     pub fly: f32,
     pub swim: f32,
     pub air_walk: f32,
+    pub climb: bool,
     pub bodies: &'a [BodyInfo],
 }
 #[derive(Clone, Debug)]
@@ -412,41 +436,76 @@ impl Pilot {
                     self.orders.swim = Some(value);
                     self.orders.turn.x = a.clamp(-1., 1.);
                 } else if c.walk > 0. {
-                    if safe(world, position, delta, self.target.risk) {
-                        self.orders.turn.x = a.clamp(-1., 1.);
-                        let amount = if horizontal > 1. {
-                            let blend = ((a.abs() - 0.33) / 0.66).clamp(0., 1.);
-                            self.target.speed + (0. - self.target.speed) * blend
-                        } else {
-                            let speed = self.target.speed * sqrt(horizontal).min(1.);
-                            speed + (0. - speed) * (2. * a.abs()).clamp(0., 1.)
-                        };
-                        self.orders.walk = Some(Vec2::new(0., amount));
-                        if horizontal > 1.
-                            && self.target.speed >= 1.
-                            && c.air_walk >= 1.
-                            && length > 1.
-                            && random.unit() < 0.05
-                        {
-                            self.orders.jump = 1.;
-                        }
+                    let here_trunk = if c.climb {
+                        attached_trunk(world, position)
                     } else {
-                        self.stuck = true;
-                    }
-                    *smooth = !(horizontal < 1. && delta.y < -0.1);
-                    if horizontal < 1. && (delta.y < -0.5 || delta.y > 1.) {
-                        if delta.y > 0. && random.unit() < 0.05 {
-                            self.orders.jump = 1.;
-                        }
-                        if let Some(start) = self.above {
-                            if c.time - start > 2. && c.standing {
-                                self.stuck = true;
+                        None
+                    };
+                    let dest_trunk = if c.climb {
+                        attached_trunk(world, dest)
+                    } else {
+                        None
+                    };
+                    if c.climb
+                        && horizontal < 1.2
+                        && (delta.y > 0.1 || delta.y < -0.25)
+                        && let Some(trunk) = here_trunk
+                    {
+                        let to_trunk = Vec2::new(
+                            trunk.x as f32 + 0.5 - position.x,
+                            trunk.y as f32 + 0.5 - position.z,
+                        );
+                        let trunk_angle = angle(Vec2::new(c.forward.x, c.forward.z), to_trunk);
+                        self.orders.turn.x = trunk_angle.clamp(-1., 1.);
+                        let speed = self.target.speed.max(0.5);
+                        self.orders.climb = Some(if delta.y >= 0. { speed } else { -speed });
+                        *smooth = true;
+                        self.above = None;
+                    } else {
+                        if safe(world, position, delta, self.target.risk)
+                            || (c.climb && dest_trunk.is_some())
+                        {
+                            self.orders.turn.x = a.clamp(-1., 1.);
+                            let amount = if horizontal > 1. {
+                                let blend = ((a.abs() - 0.33) / 0.66).clamp(0., 1.);
+                                self.target.speed + (0. - self.target.speed) * blend
+                            } else {
+                                let speed = self.target.speed * sqrt(horizontal).min(1.);
+                                speed + (0. - speed) * (2. * a.abs()).clamp(0., 1.)
+                            };
+                            self.orders.walk = Some(Vec2::new(0., amount));
+                            if horizontal > 1.
+                                && self.target.speed >= 1.
+                                && c.air_walk >= 1.
+                                && length > 1.
+                                && random.unit() < 0.05
+                            {
+                                self.orders.jump = 1.;
                             }
                         } else {
-                            self.above = Some(c.time);
+                            self.stuck = true;
                         }
-                    } else {
-                        self.above = None;
+                        if c.climb && !c.standing && here_trunk.is_some() {
+                            self.orders.climb =
+                                Some(((dest.y + 0.05 - position.y) * 2.).clamp(-1., 1.));
+                            self.above = None;
+                        } else {
+                            *smooth = !(horizontal < 1. && delta.y < -0.1);
+                            if horizontal < 1. && (delta.y < -0.5 || delta.y > 1.) {
+                                if delta.y > 0. && random.unit() < 0.05 {
+                                    self.orders.jump = 1.;
+                                }
+                                if let Some(start) = self.above {
+                                    if c.time - start > 2. && c.standing {
+                                        self.stuck = true;
+                                    }
+                                } else {
+                                    self.above = Some(c.time);
+                                }
+                            } else {
+                                self.above = None;
+                            }
+                        }
                     }
                 }
                 let distance = if self.target.ignore_height {

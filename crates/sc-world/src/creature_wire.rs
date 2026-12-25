@@ -34,7 +34,7 @@ impl Layout {
     fn len(self) -> usize {
         match self {
             Self::NoPose => 0,
-            Self::Generic => 9,
+            Self::Generic => 10,
             Self::Fish => 7,
             Self::Bird => 12,
         }
@@ -83,7 +83,10 @@ impl Pose {
                 let [a, b, c, d] = v.legs;
                 let [e, f] = v.head;
                 let [g, h] = v.neck;
-                (Layout::Generic, [v.bob, a, b, c, d, e, f, g, h, 0., 0., 0.])
+                (
+                    Layout::Generic,
+                    [v.bob, a, b, c, d, e, f, g, h, v.pitch, 0., 0.],
+                )
             }
             Some(Rig::Fish(p)) => {
                 let [[a, b], [c, d]] = p.tails;
@@ -127,11 +130,12 @@ impl Pose {
         match self.layout {
             Layout::NoPose => return None,
             Layout::Generic => {
-                let [bob, a, b, c, d, e, f, g, h, ..] = values;
+                let [bob, a, b, c, d, e, f, g, h, pitch, ..] = values;
                 v.bob = bob;
                 v.legs = [a, b, c, d];
                 v.head = [e, f];
                 v.neck = [g, h];
+                v.pitch = pitch;
             }
             Layout::Fish => {
                 let [offset, roll, a, b, c, d, jaw, ..] = values;
@@ -642,6 +646,7 @@ mod tests {
             injury: 0.0001,
             opacity: 0.9999,
             transforming: true,
+            pitch: 0.75,
             ..View::default()
         };
         for rig in [
@@ -824,7 +829,7 @@ mod tests {
             &[0, 0, 0, 128, 8],
             &[0, 0, 0, 129, 4],
             &[0, 0, 0, 128, 2, 4],
-            &[0, 0, 0, 16, 128, 4],
+            &[0, 0, 0, 16, 128, 8],
             &[0, 0, 0, 16, 1, 128, 128, 4],
             &[0, 0, 0, 64, 16],
             &[0, 0, 0, 64, 64],

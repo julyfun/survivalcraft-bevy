@@ -286,6 +286,7 @@ fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotati
                     fly: speeds[1],
                     swim: speeds[2],
                     air_walk: profile.in_air_walk_factor,
+                    climb: false,
                     bodies: &bodies,
                 },
                 &w,

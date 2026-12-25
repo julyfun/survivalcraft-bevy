@@ -20,6 +20,7 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
             range: 0.5,
             budget: 32,
             ignore: false,
+            climb: false,
         };
         reference_paths.queue(id, request.clone(), &mut Default::default());
         authority.world.resource_mut::<brains::Paths>().0.queue(
