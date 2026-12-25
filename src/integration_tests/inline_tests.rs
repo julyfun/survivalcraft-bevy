@@ -157,7 +157,9 @@ mod tests {
         assert_eq!(welcome.rules.name, "Shared World");
         assert_eq!(welcome.seed, 42);
         let id = first.id;
-        let token = std::fs::read(&key).unwrap();
+        let world_key =
+            sc_server::server_connection::world_credentials(local.path(), welcome.world_id);
+        let token = std::fs::read(&world_key).unwrap();
         assert!(
             sc_server::world_library::Library {
                 root: local.path().into()
@@ -180,7 +182,7 @@ mod tests {
         assert_eq!(second.id, id);
         assert_eq!(welcome.you.name, "UI Player");
         assert_eq!(welcome.rules.name, "Shared World");
-        assert_eq!(std::fs::read(&key).unwrap(), token);
+        assert_eq!(std::fs::read(&world_key).unwrap(), token);
         second.shutdown().unwrap();
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(save).unwrap()).unwrap();

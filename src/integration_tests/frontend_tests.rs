@@ -462,6 +462,7 @@ fn app(directory: &std::path::Path) -> App {
         .insert_resource(sc_client::CaptureWindow(true))
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
         .init_resource::<sc_client::options::Options>()
+        .init_resource::<sc_client::bridge::ChatInputState>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_observer(sc_ui_menu::world_menu::on_menu_action)
         .add_systems(Update, (navigation, crate::input).chain());

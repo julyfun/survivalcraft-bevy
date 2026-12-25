@@ -143,8 +143,10 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 let mut server = None;
                 let (client, welcome) = if tcp {
                     let credentials = dir.path().join("identity.json");
+                    let world_cred =
+                        sc_server::server_connection::world_credentials(dir.path(), core.world_id);
                     std::fs::write(
-                        &credentials,
+                        &world_cred,
                         serde_json::to_vec(&core.player(id).unwrap().token).unwrap(),
                     )
                     .unwrap();

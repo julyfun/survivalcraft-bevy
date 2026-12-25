@@ -139,7 +139,7 @@ pub struct Settings {
     pub mode: u8,
     #[serde(rename = "Balance", default)]
     pub balance: crate::balance::Balance,
-    #[serde(rename = "LiveTerrain")]
+    #[serde(rename = "LiveTerrain", default)]
     pub live_terrain: crate::horizon::LiveDistance,
     #[serde(rename = "EnvironmentBehaviorMode")]
     pub environment: u8,
