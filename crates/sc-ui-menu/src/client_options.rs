@@ -475,24 +475,11 @@ fn setup(
                 ..default()
             })
             .with_children(|p| {
-                p.spawn(Node {
-                    justify_content: JustifyContent::Center,
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(10.),
-                    row_gap: Val::Px(8.),
-                    ..default()
-                })
-                .with_children(|p| {
-                    for category in Category::ALL {
-                        p.spawn((
-                            Button,
-                            Toggle::Section(category),
-                            TabIndex(0),
-                            frontend::button(156., 54., ButtonStyle::Neutral),
-                        ))
-                        .with_children(|p| frontend::label(p, category.label(), 22.));
-                    }
-                });
+                crate::tab_bar(
+                    p,
+                    Category::ALL.map(|c| (c.label(), Toggle::Section(c), c == Category::default())),
+                    |_| {},
+                );
                 p.spawn(frontend::list_panel()).with_children(|p| {
                     let scroll = frontend::scroll_area(p, |p| {
                         for category in Category::ALL {
@@ -1137,12 +1124,10 @@ fn draw_mods(
                 .observe(activate_mod);
             });
             if !error.is_empty() {
-                let message = if error == "ui-mods-open-unsupported" {
-                    locale.text(error)
-                } else {
-                    error.clone()
-                };
-                p.spawn((sc_ui_hud::ui::label(&message, 18.), TextColor(warn)));
+                p.spawn((
+                    sc_ui_hud::ui::label(&crate::mod_error_text(error, &locale), 18.),
+                    TextColor(warn),
+                ));
             }
             crate::mod_section_header(p, "ui-mods-client-group", Color::WHITE);
             let mut client_count = 0usize;

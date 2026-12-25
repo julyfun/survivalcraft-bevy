@@ -6,7 +6,7 @@ use sc_client::{
     client::Client,
 };
 use sc_world::world_browser::PlayerOption;
-use sc_ui_menu::world_menu::{Action, Browser, Field, Selector};
+use sc_ui_menu::world_menu::{Action, Browser, Field, Selector, WorldOptionsTab};
 use bevy::{
     input::{
         ButtonState,
@@ -58,6 +58,7 @@ fn steps() -> Vec<Step> {
         Step::Shot("new"),
         Step::Click(Action::Options),
         Step::Page(Page::WorldOptions),
+        Step::Click(Action::WorldOptionsTab(WorldOptionsTab::Rules)),
         Step::Shot("normal-options"),
         Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
         Step::Shot("no-player-attacks"),
@@ -103,6 +104,7 @@ fn steps() -> Vec<Step> {
         Step::Click(Action::Choose(0)),
         Step::Click(Action::Options),
         Step::Page(Page::WorldOptions),
+        Step::Click(Action::WorldOptionsTab(WorldOptionsTab::Rules)),
         Step::Shot("creative-options"),
         Step::Click(Action::PlayerOption(PlayerOption::Respawn)),
         Step::Click(Action::PlayerOption(PlayerOption::Mechanics)),
@@ -187,6 +189,7 @@ fn setup_steps(kind: &str) -> Vec<Step> {
             Step::Click(Action::Choose(2)),
             Step::Click(Action::Options),
             Step::Page(Page::WorldOptions),
+            Step::Click(Action::WorldOptionsTab(WorldOptionsTab::Rules)),
             Step::Shot("server-options"),
             Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
             Step::Click(Action::Back),
@@ -237,6 +240,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Shot("properties-clean"),
         Step::Click(Action::Options),
         Step::Page(Page::WorldOptions),
+        Step::Click(Action::WorldOptionsTab(WorldOptionsTab::Rules)),
         Step::Shot("properties-options"),
         Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
         Step::Click(Action::Back),
@@ -266,6 +270,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Choose(0)),
         Step::Click(Action::Options),
         Step::Page(Page::WorldOptions),
+        Step::Click(Action::WorldOptionsTab(WorldOptionsTab::Rules)),
         Step::Shot("properties-creative-options"),
         Step::Click(Action::PlayerOption(PlayerOption::Respawn)),
         Step::Click(Action::PlayerOption(PlayerOption::Mechanics)),

@@ -31,6 +31,28 @@ fn label_key(option: PlayerOption) -> &'static str {
         PlayerOption::ShareMap => "ui-option-share-map",
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorldOptionsTab {
+    #[default]
+    Terrain,
+    Rules,
+    Multiplayer,
+    Mods,
+}
+
+impl WorldOptionsTab {
+    pub const ALL: [Self; 4] = [Self::Terrain, Self::Rules, Self::Multiplayer, Self::Mods];
+
+    pub(super) fn label_key(self) -> &'static str {
+        match self {
+            Self::Terrain => "ui-world-options-tab-terrain",
+            Self::Rules => "ui-world-options-tab-rules",
+            Self::Multiplayer => "ui-world-options-tab-multiplayer",
+            Self::Mods => "ui-world-options-tab-mods",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector {
     Mode,
@@ -371,224 +393,227 @@ pub(super) fn draw(
     creatures: &sc_world::creatures::CreatureDefs,
     scroll: (MenuScroll, ScrollPosition),
 ) {
+    let tab = browser.options_tab;
     let web_local = browser.is_web_local_world();
-    p.spawn((
-        Node {
-            width: Val::Percent(100.),
-            max_width: Val::Px(1000.),
-            flex_grow: 1.,
-            flex_basis: Val::Px(0.),
-            overflow: Overflow::scroll_y(),
-            padding: UiRect::all(Val::Px(20.)),
-            border: UiRect::all(Val::Px(2.)),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(option_rows::GAP),
-            align_items: AlignItems::Center,
-            ..default()
+    crate::tab_bar(
+        p,
+        WorldOptionsTab::ALL.map(|item| (item.label_key(), Action::WorldOptionsTab(item), item == tab)),
+        |mut button| {
+            button.observe(activate);
         },
-        scroll,
-        BackgroundColor(Color::srgba(0.05, 0.06, 0.04, 0.75)),
-        BorderColor::all(Color::srgb_u8(100, 104, 100)),
-    ))
-    .with_children(|p| {
-        let button = |p: &mut ChildSpawnerCommands, label, key, action| {
-            button_row(
-                p,
-                browser,
-                label,
-                action,
-                (option_rows::value(), Localized(key)),
-            );
-        };
-        if browser.options_parent == Some(Page::Properties) {
-            button(
-                p,
-                "ui-saved-characters",
-                "ui-character-management",
-                Action::ManageCharacters,
-            );
-        }
-        let form = &browser.form;
-        button(
-            p,
-            "ui-pause-stat-terrain",
-            pause::TERRAIN_KEYS[form.terrain as usize],
-            Action::OpenList(Selector::Terrain),
-        );
-        for slider in [
-            WorldSlider::Island(0),
-            WorldSlider::Island(1),
-            WorldSlider::Level,
-            WorldSlider::Roughness,
-        ] {
-            slider.draw(p, browser, locale, assets);
-        }
-        for (key, id, action) in [
-            (
-                "ui-option-surface",
-                form.terrain_block,
-                Action::OpenList(Selector::Surface),
-            ),
-            ("ui-option-ocean", form.ocean_block, Action::Ocean),
-        ] {
-            button_row(
-                p,
-                browser,
-                key,
-                action,
-                frontend::button_text(&pause::block_name(locale, id), option_rows::VALUE_SIZE),
-            );
-        }
-        for slider in [
-            WorldSlider::Temperature,
-            WorldSlider::Humidity,
-            WorldSlider::Biome,
-            WorldSlider::SeaLevel,
-        ] {
-            slider.draw(p, browser, locale, assets);
-        }
-        button(
-            p,
-            "ui-option-seasons",
-            state_key(form.seasons),
-            Action::Seasons,
-        );
-        WorldSlider::Days.draw(p, browser, locale, assets);
-        WorldSlider::Year.draw(p, browser, locale, assets);
-        let player_option = |p: &mut ChildSpawnerCommands, option: PlayerOption| {
-            if option.available(form) {
-                button(
-                    p,
-                    label_key(option),
-                    value_key(option, form),
-                    Action::PlayerOption(option),
-                );
-            }
-        };
-        player_option(p, PlayerOption::Respawn);
-        player_option(p, PlayerOption::Mechanics);
-        button(
-            p,
-            "ui-option-supernatural",
-            state_key(form.supernatural),
-            Action::Supernatural,
-        );
-        player_option(p, PlayerOption::FriendlyFire);
-        player_option(p, PlayerOption::ShareMap);
-        for option in sc_world::extensions::options() {
-            let on = option.enabled(&form.extensions);
-            if option.enabled(&browser.capabilities)
-                && (on || !form.extensions.contains_key(option.id))
-            {
-                button(p, option.label, state_key(on), Action::Extension(option));
-            }
-        }
-        let mods_label = if !browser.can_open_world_mods() {
-            locale.text("ui-option-mods-unavailable")
-        } else if browser.can_edit_world_mods() {
-            let total = browser
-                .local_mods
-                .installed
-                .iter()
-                .filter(|m| m.manifest.kind == sc_world::mods::ModKind::ServerClient)
-                .count();
-            let mut args = fluent_bundle::FluentArgs::new();
-            args.set("enabled", browser.new_world_mods.len());
-            args.set("total", total);
-            locale.format("ui-option-mods-selected", Some(&args))
-        } else {
-            let count = browser
-                .properties
-                .as_ref()
-                .map(|d| d.mods.len())
-                .or_else(|| browser.server_world().map(|w| w.mods.len()))
-                .unwrap_or(0);
-            if count == 0 {
-                locale.text("ui-option-mods-none")
-            } else {
-                let mut args = fluent_bundle::FluentArgs::new();
-                args.set("count", count);
-                locale.format("ui-option-mods-locked", Some(&args))
-            }
-        };
-        button_row(
-            p,
-            browser,
-            "ui-option-mods",
-            Action::OpenWorldMods,
-            frontend::button_text(&mods_label, option_rows::VALUE_SIZE),
-        );
-        let live = form.live_terrain;
-        button_row(
-            p,
-            browser,
-            "ui-option-live-distance",
-            Action::OpenList(Selector::LiveTerrain),
-            frontend::button_text(
-                &option_rows::distance_label(locale, live as i32),
-                option_rows::VALUE_SIZE,
-            ),
-        );
-        button(
-            p,
-            "ui-option-balance",
-            match form.balance.matching_preset(creatures) {
-                Ok(Some(preset)) => preset_key(preset),
-                Ok(None) => "ui-option-balance-custom",
-                Err(_) => "ui-operation-failed",
-            },
-            Action::OpenList(Selector::Balance),
-        );
-        button(
-            p,
-            "ui-option-balance-weapons",
-            "ui-option-balance-details",
-            Action::OpenBalanceWeapons,
-        );
-        button(
-            p,
-            "ui-option-join-access",
-            join_access_key(form.join_access),
-            Action::OpenList(Selector::JoinAccess),
-        );
-        let editable = !web_local && !browser.is_read_only();
-        for (key, field, value, enabled) in [
-            (
-                "ui-option-max-players",
-                Field::MaxPlayers,
-                &browser.max_players,
-                editable,
-            ),
-            (
-                "ui-option-join-password",
-                Field::JoinPassword,
-                &browser.join_password,
-                editable && form.join_access == JoinAccess::PasswordRequired,
-            ),
-        ] {
-            option_rows::row(p, key, label_color(enabled), |p| {
-                text_field(p, field, value, percent(100.), enabled);
+    );
+    p.spawn((frontend::list_panel(), scroll))
+        .with_children(|p| {
+            p.spawn(Node {
+                width: percent(100.),
+                flex_grow: 1.,
+                flex_shrink: 0.,
+                padding: UiRect::all(px(16.)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(option_rows::GAP),
+                ..default()
+            })
+            .with_children(|p| {
+                let button = |p: &mut ChildSpawnerCommands, label, key, action| {
+                    button_row(
+                        p,
+                        browser,
+                        label,
+                        action,
+                        (option_rows::value(), Localized(key)),
+                    );
+                };
+                let form = &browser.form;
+                match tab {
+                    WorldOptionsTab::Terrain => {
+                        button(
+                            p,
+                            "ui-pause-stat-terrain",
+                            pause::TERRAIN_KEYS[form.terrain as usize],
+                            Action::OpenList(Selector::Terrain),
+                        );
+                        for slider in [
+                            WorldSlider::Island(0),
+                            WorldSlider::Island(1),
+                            WorldSlider::Level,
+                            WorldSlider::Roughness,
+                        ] {
+                            slider.draw(p, browser, locale, assets);
+                        }
+                        for (key, id, action) in [
+                            (
+                                "ui-option-surface",
+                                form.terrain_block,
+                                Action::OpenList(Selector::Surface),
+                            ),
+                            ("ui-option-ocean", form.ocean_block, Action::Ocean),
+                        ] {
+                            button_row(
+                                p,
+                                browser,
+                                key,
+                                action,
+                                frontend::button_text(&pause::block_name(locale, id), option_rows::VALUE_SIZE),
+                            );
+                        }
+                        for slider in [
+                            WorldSlider::Temperature,
+                            WorldSlider::Humidity,
+                            WorldSlider::Biome,
+                            WorldSlider::SeaLevel,
+                        ] {
+                            slider.draw(p, browser, locale, assets);
+                        }
+                        button(
+                            p,
+                            "ui-option-seasons",
+                            state_key(form.seasons),
+                            Action::Seasons,
+                        );
+                        WorldSlider::Days.draw(p, browser, locale, assets);
+                        WorldSlider::Year.draw(p, browser, locale, assets);
+                    }
+                    WorldOptionsTab::Rules => {
+                        let player_option = |p: &mut ChildSpawnerCommands, option: PlayerOption| {
+                            if option.available(form) {
+                                button(
+                                    p,
+                                    label_key(option),
+                                    value_key(option, form),
+                                    Action::PlayerOption(option),
+                                );
+                            }
+                        };
+                        player_option(p, PlayerOption::Respawn);
+                        player_option(p, PlayerOption::Mechanics);
+                        button(
+                            p,
+                            "ui-option-supernatural",
+                            state_key(form.supernatural),
+                            Action::Supernatural,
+                        );
+                        player_option(p, PlayerOption::FriendlyFire);
+                        player_option(p, PlayerOption::ShareMap);
+                        button(
+                            p,
+                            "ui-option-balance",
+                            match form.balance.matching_preset(creatures) {
+                                Ok(Some(preset)) => preset_key(preset),
+                                Ok(None) => "ui-option-balance-custom",
+                                Err(_) => "ui-operation-failed",
+                            },
+                            Action::OpenList(Selector::Balance),
+                        );
+                        button(
+                            p,
+                            "ui-option-balance-weapons",
+                            "ui-option-balance-details",
+                            Action::OpenBalanceWeapons,
+                        );
+                    }
+                    WorldOptionsTab::Multiplayer => {
+                        button(
+                            p,
+                            "ui-option-join-access",
+                            join_access_key(form.join_access),
+                            Action::OpenList(Selector::JoinAccess),
+                        );
+                        let editable = !web_local && !browser.is_read_only();
+                        for (key, field, value, enabled) in [
+                            (
+                                "ui-option-max-players",
+                                Field::MaxPlayers,
+                                &browser.max_players,
+                                editable,
+                            ),
+                            (
+                                "ui-option-join-password",
+                                Field::JoinPassword,
+                                &browser.join_password,
+                                editable && form.join_access == JoinAccess::PasswordRequired,
+                            ),
+                        ] {
+                            option_rows::row(p, key, label_color(enabled), |p| {
+                                text_field(p, field, value, percent(100.), enabled);
+                            });
+                        }
+                        let live = form.live_terrain;
+                        button_row(
+                            p,
+                            browser,
+                            "ui-option-live-distance",
+                            Action::OpenList(Selector::LiveTerrain),
+                            frontend::button_text(
+                                &option_rows::distance_label(locale, live as i32),
+                                option_rows::VALUE_SIZE,
+                            ),
+                        );
+                        if browser.options_parent == Some(Page::Properties) {
+                            button(
+                                p,
+                                "ui-saved-characters",
+                                "ui-character-management",
+                                Action::ManageCharacters,
+                            );
+                        }
+                    }
+                    WorldOptionsTab::Mods => {
+                        for option in sc_world::extensions::options() {
+                            let on = option.enabled(&form.extensions);
+                            if option.enabled(&browser.capabilities)
+                                && (on || !form.extensions.contains_key(option.id))
+                            {
+                                button(p, option.label, state_key(on), Action::Extension(option));
+                            }
+                        }
+                        world_mods_ui::draw_section(p, browser, locale);
+                    }
+                }
             });
+        });
+    match tab {
+        WorldOptionsTab::Terrain => {
+            if browser.server_world().is_some() {
+                error_label(p);
+            }
         }
-    });
-    if browser.server_world().is_some() {
-        error_label(p);
+        WorldOptionsTab::Rules | WorldOptionsTab::Multiplayer => {
+            if browser.server_world().is_some() {
+                error_label(p);
+            }
+            let description = browser
+                .options_description
+                .or((tab == WorldOptionsTab::Multiplayer && web_local)
+                    .then_some("ui-option-join-access-web-disabled"))
+                .map(|key| locale.text(key))
+                .unwrap_or_default();
+            p.spawn((
+                FieldDisplay::JoinDescription,
+                text(&description, option_rows::LABEL_SIZE),
+                TextColor(LABEL_COLOR),
+                Node {
+                    height: Val::Px(80.),
+                    max_width: Val::Px(900.),
+                    margin: UiRect::vertical(Val::Px(10.)),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+            ));
+        }
+        WorldOptionsTab::Mods => {
+            if let Some(key) = browser.options_description {
+                p.spawn((
+                    text(&locale.text(key), option_rows::LABEL_SIZE),
+                    TextColor(LABEL_COLOR),
+                    Node {
+                        max_width: Val::Px(900.),
+                        margin: UiRect::vertical(Val::Px(10.)),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                ));
+            }
+            world_mods_ui::draw_error(p, browser, locale);
+        }
     }
-    let description = browser
-        .options_description
-        .or(web_local.then_some("ui-option-join-access-web-disabled"))
-        .map(|key| locale.text(key))
-        .unwrap_or_default();
-    p.spawn((
-        FieldDisplay::JoinDescription,
-        text(&description, option_rows::LABEL_SIZE),
-        TextColor(LABEL_COLOR),
-        Node {
-            height: Val::Px(80.),
-            max_width: Val::Px(900.),
-            margin: UiRect::vertical(Val::Px(10.)),
-            flex_shrink: 0.,
-            ..default()
-        },
-    ));
 }

@@ -46,7 +46,7 @@ use std::sync::mpsc;
 pub mod text_dialog;
 #[path = "world_options_ui.rs"]
 mod options;
-pub use options::Selector;
+pub use options::{Selector, WorldOptionsTab};
 #[path = "balance_ui.rs"]
 mod balance_ui;
 #[path = "world_mods_ui.rs"]
@@ -305,6 +305,7 @@ pub struct Browser {
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
     options_parent: Option<Page>,
+    pub(crate) options_tab: WorldOptionsTab,
     pub(crate) options_description: Option<&'static str>,
     worker: Option<Worker>,
     worker_label: Option<&'static str>,
@@ -360,6 +361,7 @@ impl Browser {
             discard_open: false,
             delete_confirmation: None,
             options_parent: None,
+            options_tab: WorldOptionsTab::Terrain,
             options_description: None,
             worker: None,
             worker_label: None,
@@ -451,14 +453,17 @@ impl Browser {
             }
         }
     }
+    pub(crate) fn refresh_world_mods(&mut self) {
+        if self.server_world().is_some() {
+            self.refresh_remote_mod_cache();
+        } else {
+            self.refresh_local_mods();
+        }
+    }
     pub(crate) fn can_edit_world_mods(&self) -> bool {
         self.options_parent == Some(Page::NewWorld)
             && self.server_properties.is_none()
             && !self.is_web_local_world()
-    }
-    pub(crate) fn can_open_world_mods(&self) -> bool {
-        !self.is_web_local_world()
-            && !(self.server_properties.is_some() && self.server_world().is_none())
     }
     fn new_form(&mut self, capabilities: Capabilities) {
         self.capabilities = capabilities;
@@ -641,6 +646,7 @@ impl Browser {
         self.join_password_prompt = None;
         self.selector = None;
         self.options_parent = None;
+        self.options_tab = WorldOptionsTab::Terrain;
         self.options_description = None;
         self.player_setup = None;
         self.error.clear();
@@ -843,7 +849,7 @@ pub enum Action {
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
     CloseBalanceEdit,
-    OpenWorldMods,
+    WorldOptionsTab(WorldOptionsTab),
     ToggleWorldMod,
     RefreshWorldMods,
     OpenWorldModsFolder,
@@ -852,9 +858,6 @@ pub enum Action {
 }
 impl Action {
     fn option_enabled(self, page: Page, browser: &Browser) -> bool {
-        if self == Self::OpenWorldMods {
-            return browser.can_open_world_mods();
-        }
         if browser.is_read_only() && self.requires_write() {
             return false;
         }
@@ -1746,7 +1749,6 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
         Page::Properties => locale.text("ui-world-properties-title"),
         Page::WorldOptions => locale.text("ui-world-options-title"),
         Page::BalanceWeapons => locale.text("ui-balance-weapons-title"),
-        Page::WorldMods => locale.text("ui-world-mods-title"),
         Page::CharacterManagement => locale.text("ui-character-management"),
         Page::PlayerSetup => locale.text(
             if browser
@@ -2485,7 +2487,6 @@ fn is_world_menu(page: Page) -> bool {
             | Page::Properties
             | Page::WorldOptions
             | Page::BalanceWeapons
-            | Page::WorldMods
             | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
@@ -2650,8 +2651,6 @@ pub fn draw(
                     options::draw(p, &browser, &locale, &assets, &catalog.creatures, scroll);
                 } else if game.page == Page::BalanceWeapons {
                     balance_ui::draw(p, &browser, &locale, &catalog.creatures, scroll);
-                } else if game.page == Page::WorldMods {
-                    world_mods_ui::draw(p, &browser, &locale, scroll);
                 } else if game.page == Page::CharacterManagement {
                     let local_tokens = browser.properties.as_ref().map(|d| &d.character_tokens);
                     characters::draw(p, browser.characters(), local_tokens, &locale, &assets, scroll);
@@ -2803,6 +2802,8 @@ fn activate(
     catalog: Res<sc_world::catalog::Catalog>,
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
+    mut focus: Option<ResMut<InputFocus>>,
+    mut scrolls: Query<(&MenuScroll, &mut ScrollPosition)>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
     #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
@@ -3294,8 +3295,9 @@ fn activate(
         Action::Play => play_selected(&mut browser, &mut game),
         Action::Options if browser.has_world_form(game.page) => {
             browser.options_parent = Some(game.page);
+            browser.options_tab = WorldOptionsTab::Terrain;
             browser.options_description = None;
-            browser.refresh_local_mods();
+            browser.scrolls.retain(|(k, _)| k.0 != Page::WorldOptions);
             frontend::navigate_quietly(&mut game, Page::WorldOptions);
         }
         Action::Terrain(mode)
@@ -3362,30 +3364,45 @@ fn activate(
             browser.balance_ui = default();
             frontend::navigate_quietly(&mut game, Page::BalanceWeapons);
         }
-        Action::OpenWorldMods
-            if game.page == Page::WorldOptions && browser.can_open_world_mods() =>
+        Action::WorldOptionsTab(tab) if game.page == Page::WorldOptions => {
+            if browser.options_tab != tab {
+                browser.options_tab = tab;
+                browser.options_description = None;
+                browser.error.clear();
+                browser.scrolls.retain(|(k, _)| k.0 != Page::WorldOptions);
+                for (key, mut pos) in &mut scrolls {
+                    if key.0 == Page::WorldOptions {
+                        *pos = ScrollPosition::DEFAULT;
+                    }
+                }
+                if let Some(focus) = focus.as_deref_mut() {
+                    focus.clear();
+                }
+                if tab == WorldOptionsTab::Mods {
+                    browser.refresh_world_mods();
+                }
+                browser.dirty = true;
+            }
+        }
+        Action::RefreshWorldMods
+            if game.page == Page::WorldOptions && browser.options_tab == WorldOptionsTab::Mods =>
         {
             browser.error.clear();
-            if browser.server_world().is_some() {
-                browser.refresh_remote_mod_cache();
-            } else {
-                browser.refresh_local_mods();
-            }
-            frontend::navigate_quietly(&mut game, Page::WorldMods);
-        }
-        Action::RefreshWorldMods if game.page == Page::WorldMods => {
-            browser.error.clear();
-            browser.refresh_local_mods();
+            browser.refresh_world_mods();
             browser.dirty = true;
         }
-        Action::OpenWorldModsFolder if game.page == Page::WorldMods => {
+        Action::OpenWorldModsFolder
+            if game.page == Page::WorldOptions && browser.options_tab == WorldOptionsTab::Mods =>
+        {
             browser.error = crate::open_mods_folder(&browser.library.root)
                 .err()
                 .unwrap_or_default();
             browser.dirty = true;
         }
         Action::ToggleWorldMod
-            if game.page == Page::WorldMods && browser.can_edit_world_mods() =>
+            if game.page == Page::WorldOptions
+                && browser.options_tab == WorldOptionsTab::Mods
+                && browser.can_edit_world_mods() =>
         {
             if let Some(mod_id) = mod_id
                 && browser.local_mods.installed.iter().any(|m| {
@@ -3393,13 +3410,7 @@ fn activate(
                         && m.manifest.kind == sc_world::mods::ModKind::ServerClient
                 })
             {
-                let available: std::collections::BTreeMap<_, _> = browser
-                    .local_mods
-                    .installed
-                    .iter()
-                    .filter(|m| m.manifest.kind == sc_world::mods::ModKind::ServerClient)
-                    .map(|m| (m.manifest.id.clone(), m.manifest.clone()))
-                    .collect();
+                let available = crate::available_server_mods(&browser.local_mods);
                 match sc_world::mods::toggle_mod_with_deps(
                     &mut browser.new_world_mods,
                     &mod_id.0,
@@ -3674,11 +3685,6 @@ fn back(browser: &mut Browser, game: &mut Session) {
         }
         return;
     }
-    if game.page == Page::WorldMods {
-        browser.error.clear();
-        frontend::navigate_quietly(game, Page::WorldOptions);
-        return;
-    }
     if browser.join_password_prompt.take().is_some() {
         browser.join_password.clear();
         browser.error.clear();
@@ -3728,6 +3734,9 @@ fn back(browser: &mut Browser, game: &mut Session) {
     } else if browser.discard_open {
         browser.discard_open = false;
     } else if game.page == Page::WorldOptions {
+        if browser.options_tab == WorldOptionsTab::Mods {
+            browser.error.clear();
+        }
         frontend::navigate_quietly(game, browser.options_parent.take().unwrap_or(Page::Worlds));
     } else if browser.server_properties.is_some() {
         browser.end_server_properties();
@@ -4041,7 +4050,7 @@ pub fn refresh(
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory.selected_world_info().is_some()
             }),
-            Action::Ocean | Action::Seasons | Action::OpenList(_) | Action::OpenWorldMods => {
+            Action::Ocean | Action::Seasons | Action::OpenList(_) => {
                 action.option_enabled(game.page, &browser)
             }
             Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),
@@ -4504,7 +4513,12 @@ mod loading_tests {
     #[test]
     fn read_only_option_lists_are_disabled_and_cannot_open() {
         let mut app = options_page(true);
-        for selector in [Selector::Balance, Selector::JoinAccess] {
+        for (tab, selector) in [
+            (WorldOptionsTab::Rules, Selector::Balance),
+            (WorldOptionsTab::Multiplayer, Selector::JoinAccess),
+        ] {
+            action(&mut app, Action::WorldOptionsTab(tab));
+            app.update();
             let world = app.world_mut();
             let open = Action::OpenList(selector);
             assert!(world.query_filtered::<&Action, With<InteractionDisabled>>()

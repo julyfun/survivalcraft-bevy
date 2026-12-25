@@ -26,7 +26,6 @@ pub enum Page {
     Properties,
     WorldOptions,
     BalanceWeapons,
-    WorldMods,
     CharacterManagement,
     PlayerSetup,
     Loading,

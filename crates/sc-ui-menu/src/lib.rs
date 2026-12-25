@@ -12,8 +12,62 @@ pub mod server_directory;
 pub mod web_multiplayer;
 pub mod world_menu;
 
+pub(crate) fn tab_bar<A: bevy::prelude::Bundle>(
+    p: &mut bevy::ecs::hierarchy::ChildSpawnerCommands,
+    tabs: impl IntoIterator<Item = (&'static str, A, bool)>,
+    mut on_spawn: impl FnMut(bevy::ecs::system::EntityCommands),
+) {
+    use bevy::prelude::*;
+    use sc_ui_hud::ui::frontend::{self, ButtonStyle};
+    p.spawn(Node {
+        width: Val::Percent(100.),
+        flex_shrink: 0.,
+        justify_content: JustifyContent::Center,
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: Val::Px(10.),
+        row_gap: Val::Px(8.),
+        ..default()
+    })
+    .with_children(|p| {
+        for (label_key, action, active) in tabs {
+            let style = if active {
+                ButtonStyle::Warm
+            } else {
+                ButtonStyle::Neutral
+            };
+            let mut button = p.spawn((
+                bevy::ui_widgets::Button,
+                action,
+                bevy::input_focus::tab_navigation::TabIndex(0),
+                frontend::button(156., 54., style),
+            ));
+            button.with_children(|p| frontend::label(p, label_key, 22.));
+            on_spawn(button);
+        }
+    });
+}
+
 pub(crate) fn short_hash(hash: &str) -> &str {
     hash.get(..8).unwrap_or(hash)
+}
+
+pub(crate) fn available_server_mods(
+    inventory: &sc_world::mods::LocalModInventory,
+) -> std::collections::BTreeMap<String, sc_world::mods::ModManifest> {
+    inventory
+        .installed
+        .iter()
+        .filter(|m| m.manifest.kind == sc_world::mods::ModKind::ServerClient)
+        .map(|m| (m.manifest.id.clone(), m.manifest.clone()))
+        .collect()
+}
+
+pub(crate) fn mod_error_text(error: &str, locale: &sc_i18n::i18n::I18n) -> String {
+    if error == "ui-mods-open-unsupported" {
+        locale.text(error)
+    } else {
+        error.to_owned()
+    }
 }
 
 #[derive(bevy::prelude::Component, Clone, Debug, PartialEq, Eq)]

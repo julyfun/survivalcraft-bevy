@@ -692,7 +692,6 @@ fn input(
             | Page::Properties
             | Page::WorldOptions
             | Page::BalanceWeapons
-            | Page::WorldMods
             | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
