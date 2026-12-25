@@ -247,7 +247,9 @@ fn tick_one(state: &mut FoxState, input: &BrainInput) -> BrainTickOutput {
                 };
             }
             Mode::FleeTree { perch } => {
-                if dist_xz_sq(input.position, perch) <= 2.25 && input.position[1] >= perch[1] - 1.5
+                if input.standing
+                    && dist_xz_sq(input.position, perch) <= 2.25
+                    && input.position[1] >= perch[1] - 0.6
                 {
                     state.mode = Mode::RestCanopy { timer: 4.0 };
                     if input.active {
