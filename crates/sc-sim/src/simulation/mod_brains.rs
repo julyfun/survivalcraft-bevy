@@ -1,5 +1,8 @@
-//! Registry, per-creature component storage, and terrain view for extension brains.
-use bevy::prelude::*;
+//! Registry, per-creature component storage, removal tracking, and terrain view for extension brains.
+use bevy::{
+    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    prelude::*,
+};
 use sc_mod_api::{
     BodyId as ApiBodyId, BrainComponent, BrainInput, BrainTickOutput, BrainWorld, MoveOrder,
     mod_seed_hash,
@@ -9,13 +12,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub type BrainFactory = Arc<dyn Fn(u32) -> Box<dyn BrainComponent> + Send + Sync>;
 
-/// Shared per-mod brain evaluator invoked once per frame with all active creatures.
+/// Shared per-mod brain evaluator invoked once per frame with active creatures and removed IDs.
 pub trait BrainBatch: Send + Sync + 'static {
     fn mod_id(&self) -> &str;
     fn update_batch(
         &self,
         world: &dyn BrainWorld,
         inputs: &[BrainInput],
+        removed: &[u64],
     ) -> Vec<BrainTickOutput>;
 }
 
@@ -81,6 +85,12 @@ impl BrainRegistry {
     }
 }
 
+/// Creature IDs whose `ModBrains` component was removed (death, despawn, chunk
+/// unload, or template replacement). Merely decimated live creatures never fire
+/// the `on_remove` hook.
+#[derive(Resource, Default)]
+pub struct RemovedModBrains(pub BTreeMap<String, (Arc<dyn BrainBatch>, Vec<u64>)>);
+
 pub enum SlotKind {
     Inline(Box<dyn BrainComponent>),
     Batch(Arc<dyn BrainBatch>),
@@ -96,14 +106,44 @@ pub struct ModBrainSlot {
     pub kind: SlotKind,
 }
 
-#[derive(Component, Default)]
+#[derive(Component)]
+#[component(on_remove = on_remove_mod_brains)]
 pub struct ModBrains {
+    pub creature_id: u64,
     pub slots: Vec<ModBrainSlot>,
     pub last_attacker: Option<ApiBodyId>,
 }
 
+fn on_remove_mod_brains(mut world: DeferredWorld<'_>, context: HookContext) {
+    let Some(mb) = world.get::<ModBrains>(context.entity) else {
+        return;
+    };
+    let creature_id = mb.creature_id;
+    let batches: Vec<(String, Arc<dyn BrainBatch>)> = mb
+        .slots
+        .iter()
+        .filter_map(|slot| match &slot.kind {
+            SlotKind::Batch(batch) => Some((slot.mod_id.clone(), batch.clone())),
+            SlotKind::Inline(_) => None,
+        })
+        .collect();
+    if batches.is_empty() {
+        return;
+    }
+    if let Some(mut removed) = world.get_resource_mut::<RemovedModBrains>() {
+        for (mod_id, batch) in batches {
+            removed
+                .0
+                .entry(mod_id)
+                .or_insert_with(|| (batch, Vec::new()))
+                .1
+                .push(creature_id);
+        }
+    }
+}
+
 impl ModBrains {
-    pub fn from_entries(entries: &[BrainEntry], base_seed: u32) -> Self {
+    pub fn from_entries(creature_id: u64, entries: &[BrainEntry], base_seed: u32) -> Self {
         let slots = entries
             .iter()
             .map(|entry| {
@@ -124,6 +164,7 @@ impl ModBrains {
             })
             .collect();
         Self {
+            creature_id,
             slots,
             last_attacker: None,
         }

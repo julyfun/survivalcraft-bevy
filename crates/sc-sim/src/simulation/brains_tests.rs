@@ -725,6 +725,7 @@ fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
     struct RecordingBatch {
         calls: AtomicUsize,
         dts: Mutex<Vec<(u64, u64, f32)>>,
+        removed: Mutex<Vec<u64>>,
     }
     impl mod_brains::BrainBatch for RecordingBatch {
         fn mod_id(&self) -> &str {
@@ -734,9 +735,12 @@ fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
             &self,
             _world: &dyn sc_mod_api::BrainWorld,
             inputs: &[sc_mod_api::BrainInput],
+            removed: &[u64],
         ) -> Vec<sc_mod_api::BrainTickOutput> {
             let call = self.calls.fetch_add(1, Ordering::Relaxed) as u64;
             let mut dts = self.dts.lock().unwrap();
+            let mut rem = self.removed.lock().unwrap();
+            rem.extend_from_slice(removed);
             inputs
                 .iter()
                 .map(|input| {
@@ -755,15 +759,17 @@ fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
     let batch = Arc::new(RecordingBatch {
         calls: AtomicUsize::new(0),
         dts: Mutex::new(Vec::new()),
+        removed: Mutex::new(Vec::new()),
     });
     app.world_mut()
         .resource_mut::<BrainRegistry>()
         .register_batch("Wolf_Gray", batch.clone())
         .unwrap();
     let ids = [1u64, 2, 3, 4];
+    let mut entities = Vec::new();
     for (idx, id) in ids.into_iter().enumerate() {
         let pos = Vec3::new(idx as f32 * 150. + 0.5, 65., 0.5);
-        creature(&mut app, id, "Wolf_Gray", pos);
+        entities.push(creature(&mut app, id, "Wolf_Gray", pos));
     }
 
     app.world_mut().resource_mut::<Frame>().tick = 0;
@@ -778,6 +784,10 @@ fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
         run(&mut app);
     }
     assert_eq!(batch.calls.load(Ordering::Relaxed), 9);
+    assert!(
+        batch.removed.lock().unwrap().is_empty(),
+        "decimated live creatures must never be reported as removed"
+    );
     let entries = batch.dts.lock().unwrap().clone();
     assert_eq!(entries.len(), 12);
     for id in ids {
@@ -791,4 +801,103 @@ fn batching_calls_once_per_frame_and_decimates_idle_creatures() {
         assert!((creature_dts[1] - DT * id as f32).abs() < 1e-4);
         assert!((creature_dts[2] - DT * 4.).abs() < 1e-4);
     }
+
+    // Despawning all creatures must still flush their IDs even with empty live `inputs`.
+    for e in entities {
+        app.world_mut().despawn(e);
+    }
+    app.world_mut().resource_mut::<Identities>().creatures.clear();
+    app.world_mut().resource_mut::<Frame>().tick = 9;
+    app.world_mut().resource_mut::<Frame>().game_time += f64::from(DT);
+    run(&mut app);
+    let mut flushed = batch.removed.lock().unwrap().clone();
+    flushed.sort_unstable();
+    assert_eq!(flushed, vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn mod_nearby_excludes_dead_and_prioritizes_threats_over_closer_prey() {
+    use sc_mod_api::{BrainComponent, BrainContext, Pilot};
+    use std::sync::{Arc, Mutex};
+
+    struct CaptureNearby(Arc<Mutex<Vec<sc_mod_api::BodyId>>>);
+    impl BrainComponent for CaptureNearby {
+        fn update(&mut self, ctx: &BrainContext<'_>, _pilot: &mut Pilot) -> f32 {
+            *self.0.lock().unwrap() = ctx.nearby.iter().map(|b| b.id).collect();
+            0.
+        }
+    }
+
+    let (mut app, mut actor) = fixture();
+    actor.view.position = [10.5, 65., 0.5];
+    actor.body = Some(sc_world::locomotion::Body {
+        position: [10.5, 65., 0.5],
+        ..Default::default()
+    });
+    spawn_player(app.world_mut(), actor, true).unwrap();
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    app.world_mut()
+        .resource_mut::<BrainRegistry>()
+        .register("Wolf_Gray", "nearby_test", move |_| {
+            Box::new(CaptureNearby(seen_clone.clone()))
+        })
+        .unwrap();
+
+    let _me = creature(&mut app, 1, "Wolf_Gray", Vec3::new(0.5, 65., 0.5));
+    // Give Wolf_Gray a nonzero flee_mask matching Bear_Grizzly so Tier 1 threat ranking is exercised.
+    let bear_cat = app
+        .world()
+        .resource::<Catalog>()
+        .creatures
+        .escape["Bear_Brown"]
+        .category;
+    assert_ne!(bear_cat, 0);
+    app.world_mut()
+        .resource_mut::<Catalog>()
+        .creatures
+        .fear
+        .entry("Wolf_Gray".to_owned())
+        .or_insert_with(|| sc_world::creature_fear::Profile {
+            run: false,
+            herd: String::new(),
+            herd_range: 0.,
+            pain: String::new(),
+            pain_minimum: 0.,
+            attack: String::new(),
+            attack_minimum: 0.,
+            flee_mask: 0,
+        })
+        .flee_mask = bear_cat;
+    // 20 closer neutral cows plus 1 further bear threat and 1 further player.
+    for i in 0..20u64 {
+        creature(
+            &mut app,
+            100 + i,
+            "Cow_Brown",
+            Vec3::new(0.5 + (i % 5) as f32 * 0.4, 65., 1.5 + (i / 5) as f32 * 0.4),
+        );
+    }
+    let _threat = creature(&mut app, 77, "Bear_Brown", Vec3::new(9.5, 65., 0.5));
+    let corpse = creature(&mut app, 50, "Cow_Brown", Vec3::new(0.6, 65., 0.6));
+    app.world_mut().get_mut::<Life>(corpse).unwrap().health = 0.;
+
+    run(&mut app);
+    let ids = seen.lock().unwrap().clone();
+    assert_eq!(ids.len(), super::MAX_NEARBY_BODIES);
+    assert!(
+        !ids.contains(&sc_mod_api::BodyId::Creature(50)),
+        "dead bodies must not occupy nearby cap slots"
+    );
+    assert_eq!(
+        ids.first(),
+        Some(&sc_mod_api::BodyId::Player(1)),
+        "player must rank ahead of threats and closer cows: {ids:?}"
+    );
+    assert_eq!(
+        ids.get(1),
+        Some(&sc_mod_api::BodyId::Creature(77)),
+        "flee_mask threat must rank ahead of closer neutral cows: {ids:?}"
+    );
 }

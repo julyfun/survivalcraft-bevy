@@ -40,6 +40,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Policy>()
         .init_resource::<Events>()
         .init_resource::<BrainRegistry>()
+        .init_resource::<mod_brains::RemovedModBrains>()
         .init_schedule(BrainStep)
         .add_systems(BrainStep, advance)
         .add_systems(
@@ -350,12 +351,13 @@ struct Engine<'a> {
     audience: BTreeMap<PlayerId, Vec3>,
     events: &'a mut Events,
 }
-struct QueuedBatchItem {
-    entity: Entity,
-    id: u64,
-    slot_index: usize,
+/// Maximum nearby living bodies forwarded to each mod brain per tick.
+pub const MAX_NEARBY_BODIES: usize = 16;
+/// Upper bound on native A* node budget requested by a mod's `move_to`.
+const MAX_MOD_PATH_POSITIONS: u32 = 512;
+
+struct ActiveBatchItem {
     base_seed: u32,
-    active: bool,
     has_combat: bool,
     hit: bool,
     mass: f32,
@@ -363,12 +365,31 @@ struct QueuedBatchItem {
     name: String,
     me: Body,
     bodies: Vec<Body>,
-    input: sc_mod_api::BrainInput,
+}
+
+struct QueuedBatchItem {
+    entity: Entity,
+    id: u64,
+    slot_index: usize,
+    active_ctx: Option<ActiveBatchItem>,
 }
 
 struct PendingBatch {
     batch: std::sync::Arc<dyn mod_brains::BrainBatch>,
     items: Vec<QueuedBatchItem>,
+    inputs: Vec<sc_mod_api::BrainInput>,
+    removed: Vec<u64>,
+}
+
+impl PendingBatch {
+    fn new(batch: std::sync::Arc<dyn mod_brains::BrainBatch>) -> Self {
+        Self {
+            batch,
+            items: Vec::new(),
+            inputs: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
 }
 
 fn sanitize_importance(value: f32) -> f32 {
@@ -428,7 +449,7 @@ fn apply_mod_output(
                             range: order.range.max(0.1),
                             ..Default::default()
                         },
-                        order.max_positions as usize,
+                        order.max_positions.min(MAX_MOD_PATH_POSITIONS) as usize,
                         false,
                     );
                     slot.last_move = Some(order);
@@ -578,7 +599,11 @@ impl Engine<'_> {
                 break;
             }
         }
-        if self.events.error.is_none() && !pending_batches.is_empty() {
+        let has_removed = self
+            .ecs
+            .get_resource::<mod_brains::RemovedModBrains>()
+            .is_some_and(|r| !r.0.is_empty());
+        if self.events.error.is_none() && (!pending_batches.is_empty() || has_removed) {
             self.flush_mod_batches(pending_batches, &mut frames);
         }
         Ok(())
@@ -641,7 +666,7 @@ impl Engine<'_> {
             {
                 self.ecs
                     .entity_mut(entity)
-                    .insert(ModBrains::from_entries(&entries, seed));
+                    .insert(ModBrains::from_entries(id, &entries, seed));
             }
             self.ecs
                 .get::<ModBrains>(entity)
@@ -1214,14 +1239,44 @@ impl Engine<'_> {
                 .creatures
                 .combat
                 .contains_key(&name);
-            let nearby: Vec<sc_mod_api::PerceivedBody> = bodies
+            let chase_mask = cp.as_ref().map_or(0, |p| p.mask);
+            let flee_mask = herd_profile.as_ref().map_or(0, |p| p.flee_mask);
+            let last_attacker = self.ecs.get::<ModBrains>(entity).and_then(|mb| mb.last_attacker);
+            let mut ranked_nearby: Vec<(u8, f32, sc_mod_api::BodyId, &Body)> = bodies
                 .iter()
-                .filter(|body| body.id != me.id && body.added)
+                .filter(|body| body.id != me.id && body.added && body.health > 0.)
                 .map(|body| {
+                    let api_id = mod_brains::to_api_id(body.id);
+                    let tier = if body.player || last_attacker == Some(api_id) {
+                        0
+                    } else if (body.category & flee_mask) != 0 {
+                        1
+                    } else if (body.category & chase_mask) != 0 {
+                        2
+                    } else {
+                        3
+                    };
+                    (tier, body.position.distance_squared(me.position), api_id, body)
+                })
+                .collect();
+            let cmp_nearby = |a: &(u8, f32, sc_mod_api::BodyId, &Body),
+                              b: &(u8, f32, sc_mod_api::BodyId, &Body)| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            };
+            if ranked_nearby.len() > MAX_NEARBY_BODIES {
+                ranked_nearby.select_nth_unstable_by(MAX_NEARBY_BODIES, cmp_nearby);
+                ranked_nearby.truncate(MAX_NEARBY_BODIES);
+                ranked_nearby.sort_unstable_by(cmp_nearby);
+            }
+            let mut nearby: Vec<sc_mod_api::PerceivedBody> = ranked_nearby
+                .into_iter()
+                .map(|(_, _, api_id, body)| {
                     let (held_item, holding_food) =
                         player_held.get(&body.id).copied().unwrap_or((0, false));
                     sc_mod_api::PerceivedBody {
-                        id: mod_brains::to_api_id(body.id),
+                        id: api_id,
                         position: body.position.to_array(),
                         velocity: body.velocity.to_array(),
                         health: body.health,
@@ -1234,39 +1289,50 @@ impl Engine<'_> {
                 .collect();
             let world_view = mod_brains::TerrainWorld(self.terrain);
             let mut pending_hits: Vec<(BodyId, Vec3)> = Vec::new();
-            let mut batch_queue: Vec<(std::sync::Arc<dyn mod_brains::BrainBatch>, QueuedBatchItem)> =
-                Vec::new();
+            let mut batch_queue: Vec<(
+                std::sync::Arc<dyn mod_brains::BrainBatch>,
+                QueuedBatchItem,
+                sc_mod_api::BrainInput,
+            )> = Vec::new();
             if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(entity) {
+                let slot_count = mb.slots.len();
                 let last_attacker = mb.last_attacker;
                 for (i, slot) in mb.slots.iter_mut().enumerate() {
                     let active = selected == Some(Mod(i as u8));
-                    let make_input = |slot_dt: f32| sc_mod_api::BrainInput {
-                        id,
-                        seed: slot.seed,
-                        active,
-                        dt: slot_dt,
-                        game_time: self.frame.game_time,
-                        sky_light: self.sky,
-                        position: me.position.to_array(),
-                        velocity: me.velocity.to_array(),
-                        forward: me.rotation.forward().to_array(),
-                        size: size.to_array(),
-                        health: me.health,
-                        health_change: change,
-                        standing,
-                        climbing: n.motion.climbing.is_some(),
-                        immersion,
-                        chase_mask: cp.as_ref().map_or(0, |p| p.mask),
-                        flee_mask: herd_profile.as_ref().map_or(0, |p| p.flee_mask),
-                        path_stuck: b.path.stuck,
-                        path_idle: b.path.target.point.is_none(),
-                        hit_moment: hit,
-                        last_attacker,
-                        nearby: nearby.clone(),
+                    let slot_nearby = if i + 1 == slot_count {
+                        std::mem::take(&mut nearby)
+                    } else {
+                        nearby.clone()
+                    };
+                    let make_input = |slot_dt: f32, slot_nearby: Vec<sc_mod_api::PerceivedBody>| {
+                        sc_mod_api::BrainInput {
+                            id,
+                            seed: slot.seed,
+                            active,
+                            dt: slot_dt,
+                            game_time: self.frame.game_time,
+                            sky_light: self.sky,
+                            position: me.position.to_array(),
+                            velocity: me.velocity.to_array(),
+                            forward: me.rotation.forward().to_array(),
+                            size: size.to_array(),
+                            health: me.health,
+                            health_change: change,
+                            standing,
+                            climbing: n.motion.climbing.is_some(),
+                            immersion,
+                            chase_mask,
+                            flee_mask,
+                            path_stuck: b.path.stuck,
+                            path_idle: b.path.target.point.is_none(),
+                            hit_moment: hit,
+                            last_attacker,
+                            nearby: slot_nearby,
+                        }
                     };
                     match &mut slot.kind {
                         mod_brains::SlotKind::Inline(brain) => {
-                            let input = make_input(dt);
+                            let input = make_input(dt, slot_nearby);
                             let ctx = sc_mod_api::BrainContext {
                                 input: &input,
                                 world: &world_view,
@@ -1295,7 +1361,7 @@ impl Engine<'_> {
                             let decimate = slot.ticked
                                 && !active
                                 && change >= 0.
-                                && nearby.is_empty()
+                                && slot_nearby.is_empty()
                                 && ((self.frame.tick ^ id) & 3) != 0
                                 && slot.pending_dt < dt * 4.5;
                             if decimate {
@@ -1305,37 +1371,36 @@ impl Engine<'_> {
                             let batch_dt = slot.pending_dt;
                             slot.pending_dt = 0.;
                             slot.ticked = true;
+                            let active_ctx = active.then(|| ActiveBatchItem {
+                                base_seed: seed,
+                                has_combat,
+                                hit,
+                                mass,
+                                reach,
+                                name: name.clone(),
+                                me: me.clone(),
+                                bodies: std::mem::take(&mut bodies),
+                            });
                             batch_queue.push((
                                 batch.clone(),
                                 QueuedBatchItem {
                                     entity,
                                     id,
                                     slot_index: i,
-                                    base_seed: seed,
-                                    active,
-                                    has_combat,
-                                    hit,
-                                    mass,
-                                    reach,
-                                    name: name.clone(),
-                                    me: me.clone(),
-                                    bodies: bodies.clone(),
-                                    input: make_input(batch_dt),
+                                    active_ctx,
                                 },
+                                make_input(batch_dt, slot_nearby),
                             ));
                         }
                     }
                 }
             }
-            for (batch, item) in batch_queue {
-                pending_batches
+            for (batch, item, input) in batch_queue {
+                let entry = pending_batches
                     .entry(batch.mod_id().to_owned())
-                    .or_insert_with(|| PendingBatch {
-                        batch,
-                        items: Vec::new(),
-                    })
-                    .items
-                    .push(item);
+                    .or_insert_with(|| PendingBatch::new(batch));
+                entry.items.push(item);
+                entry.inputs.push(input);
             }
             for (hit_id, point) in pending_hits {
                 self.apply_melee_hit(
@@ -1569,19 +1634,38 @@ impl Engine<'_> {
     }
     fn flush_mod_batches(
         &mut self,
-        pending_batches: BTreeMap<String, PendingBatch>,
+        mut pending_batches: BTreeMap<String, PendingBatch>,
         frames: &mut BTreeMap<BodyId, Body>,
     ) {
+        if let Some(mut removed_res) = self.ecs.get_resource_mut::<mod_brains::RemovedModBrains>() {
+            for (mod_id, (batch, mut ids)) in std::mem::take(&mut removed_res.0) {
+                if ids.is_empty() {
+                    continue;
+                }
+                let entry = pending_batches
+                    .entry(mod_id)
+                    .or_insert_with(|| PendingBatch::new(batch));
+                entry.removed.append(&mut ids);
+            }
+        }
         let world_view = mod_brains::TerrainWorld(self.terrain);
         for pending in pending_batches.into_values() {
-            let inputs: Vec<sc_mod_api::BrainInput> =
-                pending.items.iter().map(|item| item.input.clone()).collect();
-            let raw_outputs = pending.batch.update_batch(&world_view, &inputs);
-            let mut outputs = BTreeMap::new();
-            for out in raw_outputs {
-                outputs.entry(out.id).or_insert(out);
+            let raw_outputs =
+                pending
+                    .batch
+                    .update_batch(&world_view, &pending.inputs, &pending.removed);
+            if pending.items.is_empty() {
+                continue;
             }
-            for mut item in pending.items {
+            let valid_ids: std::collections::BTreeSet<u64> =
+                pending.items.iter().map(|item| item.id).collect();
+            let mut outputs = BTreeMap::new();
+            for out in raw_outputs.into_iter().take(pending.inputs.len()) {
+                if valid_ids.contains(&out.id) {
+                    outputs.entry(out.id).or_insert(out);
+                }
+            }
+            for item in pending.items {
                 let Some(out) = outputs.remove(&item.id) else {
                     if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(item.entity)
                         && let Some(slot) = mb.slots.get_mut(item.slot_index)
@@ -1591,7 +1675,7 @@ impl Engine<'_> {
                     }
                     continue;
                 };
-                if !item.active {
+                let Some(mut active_ctx) = item.active_ctx else {
                     if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(item.entity)
                         && let Some(slot) = mb.slots.get_mut(item.slot_index)
                     {
@@ -1599,7 +1683,7 @@ impl Engine<'_> {
                         slot.last_move = None;
                     }
                     continue;
-                }
+                };
                 let Some(mut n) = self
                     .ecs
                     .get_mut::<CreatureBehavior>(item.entity)
@@ -1622,13 +1706,13 @@ impl Engine<'_> {
                         slot,
                         &mut b,
                         &mut n,
-                        &item.me,
-                        &mut item.bodies,
+                        &active_ctx.me,
+                        &mut active_ctx.bodies,
                         frames,
-                        item.active,
-                        item.has_combat,
-                        item.hit,
-                        item.reach,
+                        true,
+                        active_ctx.has_combat,
+                        active_ctx.hit,
+                        active_ctx.reach,
                         out.importance,
                         out.pilot,
                         &mut pending_hits,
@@ -1637,14 +1721,14 @@ impl Engine<'_> {
                 for (hit_id, point) in pending_hits {
                     self.apply_melee_hit(
                         &mut n.combat,
-                        item.base_seed,
-                        &item.me,
-                        item.mass,
-                        &item.name,
+                        active_ctx.base_seed,
+                        &active_ctx.me,
+                        active_ctx.mass,
+                        &active_ctx.name,
                         frames,
                         hit_id,
                         point,
-                        item.me.rotation.forward(),
+                        active_ctx.me.rotation.forward(),
                     );
                     self.creature_attack_voice(item.id);
                 }

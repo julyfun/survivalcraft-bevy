@@ -1,21 +1,82 @@
 //! Engine-independent data types and traits shared by runtime mod hosts and
-//! compile-time plugins. Boundary structs stay additive: unknown fields are
-//! ignored and new fields default.
+//! compile-time plugins.
+//!
+//! Three compatibility axes are kept separate:
+//! - `API_LEVEL` / `API_FLOOR`: host capability range negotiated during `sc_init`.
+//! - `ENCODING_BIN_V1`: frozen positional binary layout (`bincode` fixint LE)
+//!   used on high-frequency tick paths after `sc_init` negotiation.
+//! - Mod SemVer: mod-to-mod dependency compatibility.
+//!
+//! JSON (`ENCODING_JSON`, used solely for `sc_init`) remains additive:
+//! unknown fields are ignored and new fields default.
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
 /// Minimum host extension API level supported by this runtime.
 pub const API_FLOOR: u32 = 1;
 /// Current host extension API level. Increment when adding host capabilities.
-pub const API_LEVEL: u32 = 1;
+pub const API_LEVEL: u32 = 2;
 
-/// Read-only terrain query opcodes exported by the host as `"sc"."sc_host_call"`.
+/// Frozen positional binary encoding (`bincode` fixint LE) for tick paths.
+pub const ENCODING_BIN_V1: &str = "bin-v1";
+/// JSON wire encoding (used solely for `sc_init` handshake).
+pub const ENCODING_JSON: &str = "json";
+
+/// Maximum serialized ABI payload size accepted by host or guest.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Maximum UTF-8 byte length accepted by a single `host_op::LOG` call.
+pub const MAX_LOG_BYTES: usize = 512;
+
+/// Read-only terrain queries and rate-limited logging exported as `"sc"."sc_host_call"`.
 pub mod host_op {
     pub const BLOCK: i32 = 1;
     pub const TOP_HEIGHT: i32 = 2;
     pub const IS_LOG: i32 = 3;
     pub const IS_LEAF: i32 = 4;
     pub const IS_COLLIDABLE: i32 = 5;
+    /// `a = level (0=debug, 1=info, 2=warn, 3=error)`, `b = guest ptr`, `c = byte len`.
+    pub const LOG: i32 = 6;
+}
+
+/// Frozen `bin-v1` codec (`bincode` fixint little-endian with `MAX_MESSAGE_BYTES` limit).
+///
+/// Unlike JSON, `bin-v1` encodes fields positionally and does not support adding or
+/// reordering fields in place; incompatible layout changes must introduce `bin-v2`.
+pub mod bin_v1 {
+    use super::MAX_MESSAGE_BYTES;
+    use bincode::Options;
+    use serde::{Serialize, de::DeserializeOwned};
+
+    fn options() -> impl Options {
+        bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_little_endian()
+            .with_limit(MAX_MESSAGE_BYTES as u64)
+            .reject_trailing_bytes()
+    }
+
+    pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, String> {
+        let bytes = options().serialize(value).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err(format!(
+                "bin-v1 payload exceeds {MAX_MESSAGE_BYTES} bytes ({})",
+                bytes.len()
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err(format!(
+                "bin-v1 payload exceeds {MAX_MESSAGE_BYTES} bytes ({})",
+                bytes.len()
+            ));
+        }
+        // Slice decoding enforces trailing-byte rejection and avoids `Read` overhead;
+        // explicit length check above + serde's cautious preallocation bound memory.
+        options().deserialize(bytes).map_err(|e| e.to_string())
+    }
 }
 
 /// Packs a `(ptr, len)` guest linear-memory slice into one `i64` ABI return value.
@@ -43,6 +104,22 @@ pub struct InitResponse {
     pub min_api: u32,
     pub encoding: String,
     pub brains: Vec<String>,
+}
+
+/// Batch brain tick request received by guests.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrainTickRequest {
+    pub inputs: Vec<BrainInput>,
+    /// Creature IDs permanently removed from the simulation (never decimated live creatures).
+    pub removed: Vec<u64>,
+}
+
+/// Borrowing host-side view matching [`BrainTickRequest`]'s exact wire layout.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct BrainTickRequestRef<'a> {
+    pub inputs: &'a [BrainInput],
+    pub removed: &'a [u64],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -226,5 +303,141 @@ mod tests {
                 max_positions: 0,
             })
         );
+    }
+
+    #[test]
+    fn bin_v1_round_trip_matches_ref_and_locks_layout() {
+        let input = BrainInput {
+            id: 42,
+            seed: 9,
+            active: true,
+            dt: 0.05,
+            game_time: 12.5,
+            sky_light: 1.0,
+            position: [1.0, 65.0, 2.0],
+            velocity: [0.0, 0.0, -1.0],
+            forward: [0.0, 0.0, -1.0],
+            size: [0.5, 0.65, 0.5],
+            health: 1.0,
+            health_change: 0.0,
+            standing: true,
+            climbing: false,
+            immersion: 0.0,
+            chase_mask: 48,
+            flee_mask: 1,
+            path_stuck: false,
+            path_idle: true,
+            hit_moment: false,
+            last_attacker: Some(BodyId::Player(7)),
+            nearby: vec![PerceivedBody {
+                id: BodyId::Player(7),
+                position: [2.0, 65.0, 2.0],
+                velocity: [0.0; 3],
+                health: 1.0,
+                category: 0,
+                player: true,
+                held_item: 88,
+                holding_food: true,
+            }],
+        };
+        let owned = BrainTickRequest {
+            inputs: vec![input],
+            removed: vec![99, 100],
+        };
+        let borrowed = BrainTickRequestRef {
+            inputs: &owned.inputs,
+            removed: &owned.removed,
+        };
+
+        let bin_owned = bin_v1::encode(&owned).unwrap();
+        let bin_borrowed = bin_v1::encode(&borrowed).unwrap();
+        assert_eq!(bin_owned, bin_borrowed);
+        let expected_req: [u8; 205] = [
+            1, 0, 0, 0, 0, 0, 0, 0, // inputs.len = 1
+            42, 0, 0, 0, 0, 0, 0, 0, // id = 42
+            9, 0, 0, 0, // seed = 9
+            1, // active = true
+            205, 204, 76, 61, // dt = 0.05
+            0, 0, 0, 0, 0, 0, 41, 64, // game_time = 12.5
+            0, 0, 128, 63, // sky_light = 1.0
+            0, 0, 128, 63, 0, 0, 130, 66, 0, 0, 0, 64, // position = [1, 65, 2]
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 191, // velocity = [0, 0, -1]
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 191, // forward = [0, 0, -1]
+            0, 0, 0, 63, 102, 102, 38, 63, 0, 0, 0, 63, // size = [0.5, 0.65, 0.5]
+            0, 0, 128, 63, // health = 1.0
+            0, 0, 0, 0, // health_change = 0.0
+            1, 0, // standing = true, climbing = false
+            0, 0, 0, 0, // immersion = 0.0
+            48, 0, 0, 0, // chase_mask = 48
+            1, 0, 0, 0, // flee_mask = 1
+            0, 1, 0, // path_stuck = false, path_idle = true, hit_moment = false
+            1, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, // last_attacker = Some(Player(7))
+            1, 0, 0, 0, 0, 0, 0, 0, // nearby.len = 1
+            0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, // nearby[0].id = Player(7)
+            0, 0, 0, 64, 0, 0, 130, 66, 0, 0, 0, 64, // position = [2, 65, 2]
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // velocity = [0, 0, 0]
+            0, 0, 128, 63, // health = 1.0
+            0, 0, 0, 0, // category = 0
+            1, // player = true
+            88, 0, 0, 0, // held_item = 88
+            1, // holding_food = true
+            2, 0, 0, 0, 0, 0, 0, 0, // removed.len = 2
+            99, 0, 0, 0, 0, 0, 0, 0, // removed[0] = 99
+            100, 0, 0, 0, 0, 0, 0, 0, // removed[1] = 100
+        ];
+        assert_eq!(bin_owned.as_slice(), expected_req.as_slice());
+        let decoded: BrainTickRequest = bin_v1::decode(&bin_owned).unwrap();
+        assert_eq!(decoded, owned);
+
+        // JSON wire equivalence between owned and borrowed request structs.
+        let json_owned = serde_json::to_vec(&owned).unwrap();
+        let json_borrowed = serde_json::to_vec(&borrowed).unwrap();
+        assert_eq!(json_owned, json_borrowed);
+        let json_decoded: BrainTickRequest = serde_json::from_slice(&json_borrowed).unwrap();
+        assert_eq!(json_decoded, owned);
+
+        let outputs = vec![BrainTickOutput {
+            id: 42,
+            importance: 90.0,
+            pilot: Pilot {
+                movement: MoveIntent::MoveTo(MoveOrder {
+                    point: [2.0, 65.0, 2.0],
+                    speed: 1.25,
+                    range: 0.5,
+                    max_positions: 200,
+                }),
+                look_at: Some([2.0, 66.4, 2.0]),
+                attack: Some(BodyId::Creature(5)),
+                jump: 1.0,
+            },
+        }];
+        let out_bytes = bin_v1::encode(&outputs).unwrap();
+        let expected_resp: [u8; 78] = [
+            1, 0, 0, 0, 0, 0, 0, 0, // len = 1
+            42, 0, 0, 0, 0, 0, 0, 0, // id = 42
+            0, 0, 180, 66, // importance = 90.0
+            2, 0, 0, 0, // MoveIntent::MoveTo = 2
+            0, 0, 0, 64, 0, 0, 130, 66, 0, 0, 0, 64, // point = [2, 65, 2]
+            0, 0, 160, 63, // speed = 1.25
+            0, 0, 0, 63, // range = 0.5
+            200, 0, 0, 0, // max_positions = 200
+            1, 0, 0, 0, 64, 205, 204, 132, 66, 0, 0, 0, 64, // look_at = Some([2, 66.4, 2])
+            1, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, // attack = Some(Creature(5))
+            0, 0, 128, 63, // jump = 1.0
+        ];
+        assert_eq!(out_bytes.as_slice(), expected_resp.as_slice());
+        let out_decoded: Vec<BrainTickOutput> = bin_v1::decode(&out_bytes).unwrap();
+        assert_eq!(out_decoded, outputs);
+    }
+
+    #[test]
+    fn bin_v1_rejects_oversized_length_prefix_and_trailing_bytes() {
+        let mut forged = Vec::with_capacity(8);
+        forged.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+        assert!(bin_v1::decode::<BrainTickRequest>(&forged).is_err());
+
+        let mut trailing = bin_v1::encode(&BrainTickRequest::default()).unwrap();
+        trailing.push(0);
+        assert!(bin_v1::decode::<BrainTickRequest>(&trailing).is_err());
     }
 }

@@ -1,4 +1,4 @@
 id = "fox"
 version = "0.1.0"
 kind = "server_client"
-min_api = 1
+min_api = 2

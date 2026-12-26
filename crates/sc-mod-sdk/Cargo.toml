@@ -1,0 +1,12 @@
+[package]
+name = "sc-mod-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sc-mod-api.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

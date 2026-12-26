@@ -920,6 +920,7 @@ pub(super) fn spawn_creature_bundle(
     let mut entity = world.spawn((bundle, super::Simulated));
     if let Some(entries) = entries {
         entity.insert(super::mod_brains::ModBrains::from_entries(
+            id,
             &entries,
             seed ^ id as u32,
         ));
