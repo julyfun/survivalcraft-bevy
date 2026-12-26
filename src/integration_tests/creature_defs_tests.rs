@@ -1078,6 +1078,123 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
 }
 
 #[test]
+fn fox_and_canyon_dual_mod_survival_and_handshake() {
+    crate::plugins::register();
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir_all(Path::new("examples/fox_mod/package"), &dir.path().join("mods/fox"));
+    copy_dir_all(
+        Path::new("examples/canyon_mod/package"),
+        &dir.path().join("mods/canyon"),
+    );
+    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
+    let save_path = dir.path().join("Worlds/DualMod/world.server.json");
+    std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
+    let cfg = Config {
+        natural_spawning: true,
+        seed: 42,
+        flat: false,
+        survival: true,
+        save: save_path.clone(),
+        source: None,
+    };
+    let mut core = Core::open(cfg, base_catalog).unwrap();
+    assert_eq!(core.active_mods.len(), 2);
+    assert!(core.simulation.terrain().landform().is_some());
+    assert!(
+        core.simulation
+            .catalog()
+            .creatures
+            .extra_spawns()
+            .iter()
+            .any(|e| e.template == "fox:Fox")
+    );
+    assert!(
+        core.simulation
+            .catalog()
+            .creatures
+            .extra_spawns()
+            .iter()
+            .any(|e| e.template == "fox:Hare")
+    );
+    let (pid, _) = core.join("Explorer".into(), None).unwrap();
+    core.local_owner = Some(pid);
+    let spawn = Vec3::from_array(core.player(pid).unwrap().view.position);
+    let ground = (spawn - Vec3::Y * sc_world::locomotion::EYE)
+        .floor()
+        .as_ivec3()
+        - IVec3::Y;
+    assert_eq!(
+        core.simulation.terrain().safe_spawn_column(ground.x, ground.z),
+        Some(ground.y)
+    );
+    let vanilla_geo = sc_core::noise::Geography::new(42, Default::default());
+    let canyon_geo = core.simulation.terrain().geography();
+    let mut diffs = 0usize;
+    for dx in (-160..=160).step_by(32) {
+        for dz in (-160..=160).step_by(32) {
+            let (x, z) = (ground.x as f32 + dx as f32, ground.z as f32 + dz as f32);
+            let s = vanilla_geo.shore(x, z);
+            if (canyon_geo.height(x, z, s) - vanilla_geo.height(x, z, s)).abs() > 4.0 {
+                diffs += 1;
+            }
+        }
+    }
+    assert!(diffs >= 20, "canyon landform must diverge from vanilla (diffs={diffs})");
+
+    // Spawn a real fox on the canyon terrain and run active WASM brain ticks alongside natural population.
+    let fox = core
+        .simulation
+        .spawn_creature_from_template(
+            42,
+            "fox:Fox",
+            Vec3::new(spawn.x + 2.0, ground.y as f32 + 1.0, spawn.z),
+            0.0,
+            0.0,
+        )
+        .unwrap();
+    hold_meat(&mut core, pid);
+    core.simulation.terrain_mut().ensure(sc_world::terrain::key(ground));
+    for tick in 0..40 {
+        step_active(&mut core, pid, tick);
+    }
+    let alive_fox = core.simulation.creature(fox).expect("fox present");
+    assert!(alive_fox.view.health > 0.0, "fox should remain alive");
+    assert!(alive_fox.view.position[1].is_finite());
+    assert!(
+        fox_slot(&core, fox).importance > 0.0,
+        "fox WASM brain must stay enabled and emit positive importance on canyon terrain"
+    );
+    let saved_landform_hash = core.simulation.terrain().landform_hash();
+    let saved_landform = core
+        .simulation
+        .terrain()
+        .landform()
+        .cloned()
+        .expect("canyon landform present before save");
+    core.save().unwrap();
+    drop(core);
+
+    let library = sc_server::world_library::Library {
+        root: dir.path().into(),
+    };
+    let (reloaded, lease) = library
+        .load(&save_path, Catalog::load(Path::new("assets")).unwrap())
+        .unwrap();
+    assert_eq!(
+        reloaded.simulation.terrain().landform_hash(),
+        saved_landform_hash
+    );
+    let (_, welcome) =
+        Client::local_locked_with_options(reloaded, None, lease, None, None, &Default::default())
+            .unwrap();
+    assert!(welcome.mods.iter().any(|m| m.id == "fox"));
+    assert!(welcome.mods.iter().any(|m| m.id == "canyon"));
+    assert!(welcome.creatures.iter().any(|c| c.name == "fox:Fox"));
+    assert!(welcome.creatures.iter().any(|c| c.name == "fox:Hare"));
+    assert_eq!(welcome.terrain.as_ref(), Some(&saved_landform));
+}
+
+#[test]
 fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
     crate::plugins::register();
     let dir = tempfile::tempdir().unwrap();
