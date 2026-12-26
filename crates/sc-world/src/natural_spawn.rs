@@ -80,6 +80,52 @@ pub struct Habitat {
     pub under: u16,
     pub light: u8,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraSpawn {
+    pub weight: f32,
+    pub temperature: [i32; 2],
+    pub humidity: [i32; 2],
+    pub ground: Vec<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtraSpawnEntry {
+    pub template: String,
+    pub rule: ExtraSpawn,
+}
+
+impl ExtraSpawn {
+    pub fn validate(&self, name: &str) -> Result<(), String> {
+        let valid_range = |[lo, hi]: [i32; 2]| 0 <= lo && lo <= hi && hi <= 15;
+        if !self.weight.is_finite()
+            || self.weight <= 0.
+            || self.weight > 10.
+            || !valid_range(self.temperature)
+            || !valid_range(self.humidity)
+            || self.ground.is_empty()
+            || self.ground.iter().any(|&id| id >= 1024)
+        {
+            return Err(format!("Invalid natural_spawn for {name}"));
+        }
+        Ok(())
+    }
+
+    pub fn suitable(&self, h: Habitat) -> f32 {
+        let [t0, t1] = self.temperature;
+        let [u0, u1] = self.humidity;
+        if h.shore > 20.
+            && (t0..=t1).contains(&h.temperature)
+            && (u0..=u1).contains(&h.humidity)
+            && self.ground.contains(&h.under)
+        {
+            self.weight
+        } else {
+            0.
+        }
+    }
+}
+
 /// All 58 original suitability closures, in original registration order. This is
 /// the base suitability; the exact-name population reduction is applied by callers.
 pub fn weight(kind: usize, h: Habitat) -> f32 {

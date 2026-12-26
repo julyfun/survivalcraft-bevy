@@ -69,6 +69,24 @@ pub enum Work {
     Manage,
     Lighting,
 }
+#[derive(Debug, PartialEq)]
+enum Candidate {
+    Original(usize),
+    Extra(usize),
+}
+
+impl Candidate {
+    fn spawn(self, w: &mut impl World, random: &mut Random, p: [i32; 3]) -> usize {
+        match self {
+            Self::Original(i) => natural_groups::spawn_kind(w, random, i, p),
+            Self::Extra(i) => {
+                let entry = w.extra_spawns()[i].clone();
+                natural_groups::spawn_extra(w, random, &entry, p)
+            }
+        }
+    }
+}
+
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
@@ -216,9 +234,9 @@ impl State {
         p: [i32; 3],
         location: u8,
         constant: Option<bool>,
-    ) -> Option<usize> {
-        let ids: Vec<_> = rules::data()
-            .metadata
+    ) -> Option<Candidate> {
+        let metadata = &rules::data().metadata;
+        let ids: Vec<_> = metadata
             .iter()
             .enumerate()
             .filter(|(_, k)| {
@@ -226,20 +244,29 @@ impl State {
             })
             .map(|(i, _)| i)
             .collect();
-        // Habitat queries are pure; sample once instead of repeating shore noise per species.
+        let extras = if location == 0 && constant != Some(true) {
+            w.extra_spawns()
+        } else {
+            &[]
+        };
+        // Sample shore noise once and preserve the original registration order.
         let h = w.habitat(p);
         let weights: Vec<_> = ids
             .iter()
-            .map(|&i| {
-                let n = rules::weight(i, h);
-                if w.count_template(&rules::data().metadata[i].name) > 8 {
-                    n * 0.25
-                } else {
-                    n
-                }
-            })
+            .map(|&i| natural_groups::adjusted(w, &metadata[i].name, rules::weight(i, h)))
+            .chain(
+                extras
+                    .iter()
+                    .map(|e| natural_groups::adjusted(w, &e.template, e.rule.suitable(h))),
+            )
             .collect();
-        rules::weighted(&mut self.random, &weights).map(|n| ids[n])
+        rules::weighted(&mut self.random, &weights).map(|n| {
+            if n < ids.len() {
+                Candidate::Original(ids[n])
+            } else {
+                Candidate::Extra(n - ids.len())
+            }
+        })
     }
     fn spawn_chunk(
         &mut self,
@@ -271,7 +298,7 @@ impl State {
             if let Some(p) = rules::chunk_point(w, &mut self.random, k, location)
                 && let Some(i) = self.choice(w, p, location, Some(constant))
             {
-                let n = natural_groups::spawn_kind(w, &mut self.random, i, p);
+                let n = i.spawn(w, &mut self.random, p);
                 total += n;
                 area += n;
             }
@@ -309,7 +336,7 @@ impl State {
                     break;
                 }
                 if let Some(i) = self.choice(w, p, location, None) {
-                    natural_groups::spawn_kind(w, &mut self.random, i, p);
+                    i.spawn(w, &mut self.random, p);
                 }
             }
         }

@@ -3,6 +3,7 @@
     "name": "fox:Fox",
     "parent": "Wolf_Gray",
     "tables": {
+      "natural_spawn": { "weight": 0.08, "temperature": [2, 14], "humidity": [4, 15], "ground": [2, 8, 62] },
       "body": {
         "size": [0.5, 0.65, 0.5],
         "mass": 18.0,
@@ -50,6 +51,7 @@
     "name": "fox:Hare",
     "parent": "Wolf_Coyote",
     "tables": {
+      "natural_spawn": { "weight": 0.14, "temperature": [1, 15], "humidity": [2, 15], "ground": [2, 7, 8, 62] },
       "body": {
         "size": [0.35, 0.45, 0.35],
         "mass": 4.0,

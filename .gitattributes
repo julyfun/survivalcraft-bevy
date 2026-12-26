@@ -39,3 +39,4 @@ assets/fonts/Pericles/Pericles-W03-Regular-v3.ttf filter=lfs diff=lfs merge=lfs 
 assets/baked/*.png filter=lfs diff=lfs merge=lfs -text
 assets/packs/**/*.png filter=lfs diff=lfs merge=lfs -text
 examples/**/*.glb filter=lfs diff=lfs merge=lfs -text
+examples/fox_mod/package/server.wasm filter=lfs diff=lfs merge=lfs -text

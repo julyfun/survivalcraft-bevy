@@ -1,40 +1,28 @@
 //! Fox runtime mod guest module built on `sc-mod-sdk`.
-//!
-//! Drives `"fox:Fox"` with four prioritized behaviors:
-//! 1. `Flee -> ClimbTree -> Rest` when threatened by `flee_mask` predators.
-//! 2. `Stalk -> Pounce` when hunting `chase_mask` prey (birds / hares).
-//! 3. `Curious` toward nearby players holding food.
-//! 4. Deterministic `Idle / Wander`.
+//! Native roaming takes over when no threat, prey or food attracts the fox.
 use sc_mod_sdk::{
     BodyId, BrainInput, CreatureBrain, PerceivedBody, Pilot, export_brain_mod, log, world,
 };
 
-#[derive(Clone, Debug)]
+struct Fox {
+    mode: Mode,
+    failed_perch: Option<([i32; 3], f32)>,
+}
+
+#[derive(Clone, Copy)]
+struct Perch {
+    trunk: [i32; 3],
+    point: [f32; 3],
+}
+
 enum Mode {
-    Idle { timer: f32 },
-    Wander { timer: f32, target: [f32; 3] },
+    Passive,
     Stalk,
     Pounce { target: BodyId, jumped: bool },
-    FleeTree { perch: [f32; 3] },
-    RestCanopy { timer: f32 },
-    FleeGround { retry_timer: f32 },
+    FleeTree { perch: Perch, timer: f32 },
+    RestCanopy { perch: [f32; 3], timer: f32 },
+    FleeGround { target: [f32; 3], retry_timer: f32 },
     Curious,
-}
-
-struct FoxState {
-    rng: u32,
-    mode: Mode,
-}
-
-impl FoxState {
-    fn next_unit(&mut self) -> f32 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x.max(1);
-        (x as f32) / (u32::MAX as f32)
-    }
 }
 
 fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -50,11 +38,11 @@ fn dist_xz_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     dx * dx + dz * dz
 }
 
-fn nearest_body<'a>(
-    input: &'a BrainInput,
+fn nearest_body(
+    input: &BrainInput,
     max_dist_sq: f32,
     predicate: impl Fn(&PerceivedBody) -> bool,
-) -> Option<&'a PerceivedBody> {
+) -> Option<&PerceivedBody> {
     let mut best: Option<(f32, &PerceivedBody)> = None;
     for body in &input.nearby {
         if body.health <= 0.0 || !predicate(body) {
@@ -68,178 +56,265 @@ fn nearest_body<'a>(
     best.map(|(_, body)| body)
 }
 
-fn flee_ground_away(pos: [f32; 3], pred: [f32; 3]) -> [f32; 3] {
-    let dx = pos[0] - pred[0];
-    let dz = pos[2] - pred[2];
-    let len = (dx * dx + dz * dz).sqrt().max(0.01);
-    [pos[0] + (dx / len) * 12.0, pos[1], pos[2] + (dz / len) * 12.0]
+// Split the per-tick budget between searching trees and checking escape routes.
+const QUERY_BUDGET: i32 = 128;
+
+fn ground_height(x: i32, z: i32, y: i32, budget: &mut i32) -> Option<i32> {
+    if *budget < 4 {
+        return None;
+    }
+    *budget -= 2;
+    let top = world::top_height(x, z);
+    let under_leaves = world::is_leaf(x, top, z);
+    let start = if under_leaves {
+        (top - 1).min(y + 2)
+    } else {
+        top
+    };
+    for ground in (y - 2..=start).rev() {
+        if *budget < 3 {
+            break;
+        }
+        *budget -= 1;
+        let id = world::block(x, ground, z) & 1023;
+        if matches!(id, 18 | 92 | 226 | 229 | 232 | 233) {
+            return None;
+        }
+        if id == 0 {
+            continue;
+        }
+        *budget -= 1;
+        if under_leaves && world::is_leaf(x, ground, z) {
+            continue;
+        }
+        *budget -= 1;
+        if !world::is_collidable(x, ground, z) {
+            continue;
+        }
+        return (ground <= y + 1).then_some(ground);
+    }
+    None
 }
 
-fn find_tree_perch(pos: [f32; 3], predator: [f32; 3]) -> Option<[f32; 3]> {
-    let bx = pos[0].floor() as i32;
-    let by = pos[1].floor() as i32;
-    let bz = pos[2].floor() as i32;
-    let mut calls_left = 120i32;
-    let mut best: Option<(f32, [f32; 3])> = None;
+fn flee_ground_away(pos: [f32; 3], pred: [f32; 3]) -> [f32; 3] {
+    let away = (pos[2] - pred[2]).atan2(pos[0] - pred[0]);
+    let mut budget = QUERY_BUDGET;
+    let mut best = pos;
+    let mut farthest = 0;
+    for offset in [0., 0.6, -0.6, 1.2, -1.2] {
+        let (dz, dx) = (away + offset).sin_cos();
+        let mut y = pos[1].floor() as i32 - 1;
+        let mut last = (pos[0].floor() as i32, pos[2].floor() as i32);
+        let mut blocked = false;
+        for step in 1..=16 {
+            let x = pos[0] + dx * (step as f32 * 0.75);
+            let z = pos[2] + dz * (step as f32 * 0.75);
+            let cell = (x.floor() as i32, z.floor() as i32);
+            if cell != last {
+                if cell.0 != last.0 && cell.1 != last.1 {
+                    let bx = if dx > 0. { cell.0 as f32 } else { last.0 as f32 };
+                    let bz = if dz > 0. { cell.1 as f32 } else { last.1 as f32 };
+                    let tx = (bx - pos[0]) / dx;
+                    let tz = (bz - pos[2]) / dz;
+                    let mids = if (tx - tz).abs() < 1e-4 {
+                        [Some((cell.0, last.1)), Some((last.0, cell.1))]
+                    } else if tx < tz {
+                        [Some((cell.0, last.1)), None]
+                    } else {
+                        [Some((last.0, cell.1)), None]
+                    };
+                    for mid in mids.into_iter().flatten() {
+                        let Some(height) = ground_height(mid.0, mid.1, y, &mut budget) else {
+                            blocked = true;
+                            break;
+                        };
+                        y = height;
+                    }
+                    if blocked {
+                        break;
+                    }
+                }
+                let Some(height) = ground_height(cell.0, cell.1, y, &mut budget) else {
+                    break;
+                };
+                y = height;
+                last = cell;
+            }
+            if step > farthest {
+                best = [x, y as f32 + 1., z];
+                farthest = step;
+            }
+        }
+        if farthest == 16 || budget < 4 {
+            break;
+        }
+    }
+    best
+}
 
-    for r in 1..=8i32 {
+fn find_tree_perch(pos: [f32; 3], failed: Option<[i32; 3]>) -> Option<Perch> {
+    let [bx, by, bz] = pos.map(|v| v.floor() as i32);
+    let mut budget = QUERY_BUDGET;
+    for r in 1..=4i32 {
         for dx in -r..=r {
             for dz in -r..=r {
                 if dx.abs().max(dz.abs()) != r {
                     continue;
                 }
-                if calls_left < 6 {
-                    return best.map(|(_, p)| p);
+                let (x, z) = (bx + dx, bz + dz);
+                if budget == 0 {
+                    return None;
                 }
-                let x = bx + dx;
-                let z = bz + dz;
-                calls_left -= 1;
-                let top = world::top_height(x, z);
-                if top < by + 3 {
+                budget -= 1;
+                if !world::is_log(x, by, z) {
                     continue;
                 }
-                let mut log_y = None;
-                for y in (by + 2..=top).rev() {
-                    if calls_left <= 0 {
-                        break;
-                    }
-                    calls_left -= 1;
-                    if world::is_log(x, y, z) {
-                        log_y = Some(y);
-                        break;
-                    }
+                // The descending search and continuity check together inspect at most 14 logs.
+                if budget < 15 {
+                    return None;
                 }
-                let Some(ly) = log_y else {
+                budget -= 15;
+                let top = world::top_height(x, z);
+                let Some(ly) = (by + 2..=top.min(by + 14))
+                    .rev()
+                    .find(|&y| world::is_log(x, y, z))
+                else {
                     continue;
                 };
-                let mut perch = [x as f32 + 0.5, ly as f32 + 1.0, z as f32 + 0.5];
-                'canopy: for ox in [-2i32, -1, 1, 2] {
-                    for oz in [-2i32, -1, 1, 2] {
-                        if calls_left < 2 {
-                            break 'canopy;
-                        }
-                        let lx = x + ox;
-                        let lz = z + oz;
-                        calls_left -= 1;
-                        if world::is_leaf(lx, ly, lz) {
-                            calls_left -= 1;
-                            if !world::is_collidable(lx, ly + 1, lz) {
-                                perch = [lx as f32 + 0.5, ly as f32 + 1.0, lz as f32 + 0.5];
-                                break 'canopy;
-                            }
-                        }
+                let trunk = [x, ly, z];
+                if Some(trunk) == failed || !(by + 1..ly).all(|y| world::is_log(x, y, z)) {
+                    continue;
+                }
+                let faces = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+                let mut open = false;
+                for (ox, oz) in faces {
+                    let cost = ly - by + 2;
+                    if budget < cost {
+                        return None;
+                    }
+                    budget -= cost;
+                    if (by..=ly + 1).all(|y| !world::is_collidable(x + ox, y, z + oz)) {
+                        open = true;
+                        break;
                     }
                 }
-                let self_d = dist_xz_sq(pos, perch).sqrt();
-                let pred_d = dist_xz_sq(predator, perch).sqrt();
-                let score = pred_d - self_d * 0.6;
-                if best.is_none_or(|(bs, _)| score > bs) {
-                    best = Some((score, perch));
+                if !open {
+                    continue;
+                }
+                for (ox, oz) in faces.into_iter().chain([(0, 0)]) {
+                    if budget < 2 {
+                        return None;
+                    }
+                    budget -= 2;
+                    let (lx, lz) = (x + ox, z + oz);
+                    if !world::is_collidable(lx, ly + 1, lz)
+                        && ((ox, oz) == (0, 0) || world::is_leaf(lx, ly, lz))
+                    {
+                        return Some(Perch {
+                            trunk,
+                            point: [lx as f32 + 0.5, ly as f32 + 1., lz as f32 + 0.5],
+                        });
+                    }
                 }
             }
         }
-        if best.is_some() && r >= 4 {
-            break;
-        }
     }
-    best.map(|(_, p)| p)
+    None
 }
 
-impl CreatureBrain for FoxState {
-    fn new(seed: u32) -> Self {
+fn on_perch(input: &BrainInput, perch: [f32; 3]) -> bool {
+    input.standing
+        && dist_xz_sq(input.position, perch) <= 2.25
+        && input.position[1] >= perch[1] - 0.6
+}
+
+impl CreatureBrain for Fox {
+    fn new(_: u32) -> Self {
         Self {
-            rng: seed.max(1),
-            mode: Mode::Idle { timer: 1.5 },
+            mode: Mode::Passive,
+            failed_perch: None,
         }
     }
 
     fn tick(&mut self, input: &BrainInput, pilot: &mut Pilot) -> f32 {
-        let flee_range_sq = match self.mode {
-            Mode::FleeTree { .. } | Mode::RestCanopy { .. } | Mode::FleeGround { .. } => {
-                18.0 * 18.0
-            }
-            _ => 14.0 * 14.0,
+        self.failed_perch = self
+            .failed_perch
+            .and_then(|(trunk, left)| (left > input.dt).then_some((trunk, left - input.dt)));
+        let flee_range = match self.mode {
+            Mode::FleeTree { .. } | Mode::RestCanopy { .. } | Mode::FleeGround { .. } => 18.,
+            _ => 14.,
         };
-        let threat = if input.flee_mask != 0 {
-            nearest_body(input, flee_range_sq, |b| (b.category & input.flee_mask) != 0)
-        } else {
-            None
-        };
-
-        // Priority 1: Flee -> ClimbTree -> Rest.
-        if let Some(pred) = threat {
-            let pred_eye = [pred.position[0], pred.position[1] + 0.6, pred.position[2]];
-            match self.mode {
-                Mode::RestCanopy { timer } => {
-                    self.mode = Mode::RestCanopy {
-                        timer: (timer - input.dt).max(0.0),
-                    };
-                    if input.active {
-                        pilot.stop();
-                        pilot.look_at(pred_eye);
-                    }
-                    return 120.0;
-                }
-                Mode::FleeTree { perch } => {
-                    if input.standing
-                        && dist_xz_sq(input.position, perch) <= 2.25
-                        && input.position[1] >= perch[1] - 0.6
-                    {
-                        self.mode = Mode::RestCanopy { timer: 4.0 };
-                        if input.active {
-                            pilot.stop();
-                            pilot.look_at(pred_eye);
-                        }
-                        return 120.0;
-                    }
-                    if input.active {
-                        pilot.move_to(perch, 1.25, 0.75, 400);
-                    }
-                    return 220.0;
-                }
-                Mode::FleeGround { retry_timer } if retry_timer > 0.0 => {
-                    self.mode = Mode::FleeGround {
-                        retry_timer: (retry_timer - input.dt).max(0.0),
-                    };
-                    if input.active {
-                        pilot.move_to(flee_ground_away(input.position, pred.position), 1.3, 1.0, 200);
-                    }
-                    return 220.0;
-                }
-                _ => {
-                    if input.active {
-                        if let Some(perch) = find_tree_perch(input.position, pred.position) {
-                            self.mode = Mode::FleeTree { perch };
-                            pilot.move_to(perch, 1.25, 0.75, 400);
-                        } else {
-                            self.mode = Mode::FleeGround { retry_timer: 1.0 };
-                            pilot.move_to(flee_ground_away(input.position, pred.position), 1.3, 1.0, 200);
-                        }
-                    } else {
-                        self.mode = Mode::FleeGround { retry_timer: 0.0 };
-                    }
-                    return 220.0;
-                }
-            }
-        } else if let Mode::RestCanopy { timer } = self.mode {
-            let next_timer = timer - input.dt;
-            if next_timer > 0.0 {
-                self.mode = Mode::RestCanopy { timer: next_timer };
+        let threat = nearest_body(input, flee_range * flee_range, |b| {
+            b.category & input.flee_mask != 0
+        });
+        if let Mode::RestCanopy { perch, timer } = &mut self.mode {
+            *timer = if threat.is_some() {
+                4.
+            } else {
+                *timer - input.dt
+            };
+            if *timer > 0. && on_perch(input, *perch) {
                 if input.active {
                     pilot.stop();
+                    if let Some(pred) = threat {
+                        pilot.look_at([pred.position[0], pred.position[1] + 0.6, pred.position[2]]);
+                    }
                 }
-                return 120.0;
+                return 120.;
             }
-            self.mode = Mode::Idle { timer: 1.0 };
+            if threat.is_some() {
+                self.mode = Mode::Passive;
+            }
+        }
+        if let Some(pred) = threat {
+            if !input.active {
+                return 220.;
+            }
+            match &mut self.mode {
+                Mode::FleeTree { perch, timer } => {
+                    if on_perch(input, perch.point) {
+                        self.mode = Mode::RestCanopy {
+                            perch: perch.point,
+                            timer: 4.,
+                        };
+                        pilot.stop();
+                        return 120.;
+                    }
+                    *timer -= input.dt;
+                    if *timer > 0. && (input.climbing || !input.path_stuck) {
+                        pilot.move_to(perch.point, 1.25, 0.75, 400);
+                        return 220.;
+                    }
+                    self.failed_perch = Some((perch.trunk, 6.));
+                }
+                Mode::FleeGround {
+                    target,
+                    retry_timer,
+                } if *retry_timer > input.dt => {
+                    *retry_timer -= input.dt;
+                    pilot.move_to(*target, 1.3, 1., 200);
+                    return 220.;
+                }
+                _ => {
+                    if let Some(perch) =
+                        find_tree_perch(input.position, self.failed_perch.map(|f| f.0))
+                    {
+                        self.mode = Mode::FleeTree { perch, timer: 7. };
+                        pilot.move_to(perch.point, 1.25, 0.75, 400);
+                        return 220.;
+                    }
+                }
+            }
+            let target = flee_ground_away(input.position, pred.position);
+            self.mode = Mode::FleeGround {
+                target,
+                retry_timer: 1.5,
+            };
+            pilot.move_to(target, 1.3, 1., 200);
+            return 220.;
         }
 
-        // Priority 2: Stalk -> Pounce on birds / hares matching chase_mask.
-        let prey = if input.chase_mask != 0 {
-            nearest_body(input, 16.0 * 16.0, |b| (b.category & input.chase_mask) != 0)
-        } else {
-            None
-        };
-        if let Some(prey) = prey {
+        if let Some(prey) = nearest_body(input, 16. * 16., |b| b.category & input.chase_mask != 0) {
             let d_sq = dist_sq(input.position, prey.position);
             let prey_eye = [prey.position[0], prey.position[1] + 0.35, prey.position[2]];
             if d_sq > 6.5 * 6.5 {
@@ -249,7 +324,8 @@ impl CreatureBrain for FoxState {
                     pilot.look_at(prey_eye);
                 }
             } else {
-                let mut jumped = matches!(self.mode, Mode::Pounce { target, jumped: true } if target == prey.id);
+                let mut jumped =
+                    matches!(self.mode, Mode::Pounce { target, jumped: true } if target == prey.id);
                 if input.active {
                     pilot.move_to(prey.position, 1.45, 0.5, 200);
                     if input.standing && !jumped {
@@ -267,7 +343,6 @@ impl CreatureBrain for FoxState {
             return 90.0;
         }
 
-        // Priority 3: Curiosity toward a player holding food.
         if let Some(player) = nearest_body(input, 12.0 * 12.0, |b| b.player && b.holding_food) {
             let d_sq = dist_sq(input.position, player.position);
             let head = [
@@ -287,50 +362,16 @@ impl CreatureBrain for FoxState {
             return 45.0;
         }
 
-        // Priority 4: Deterministic Idle / Wander.
-        match self.mode {
-            Mode::Idle { timer } => {
-                let next = timer - input.dt;
-                if next <= 0.0 {
-                    let angle = self.next_unit() * std::f32::consts::TAU;
-                    let radius = 4.0 + self.next_unit() * 3.0;
-                    let target = [
-                        input.position[0] + angle.cos() * radius,
-                        input.position[1],
-                        input.position[2] + angle.sin() * radius,
-                    ];
-                    self.mode = Mode::Wander { timer: 4.0, target };
-                    8.0
-                } else {
-                    self.mode = Mode::Idle { timer: next };
-                    0.0
-                }
-            }
-            Mode::Wander { timer, target } => {
-                let next = timer - input.dt;
-                if next <= 0.0 || dist_xz_sq(input.position, target) <= 1.0 {
-                    self.mode = Mode::Idle {
-                        timer: 2.0 + self.next_unit() * 2.0,
-                    };
-                    0.0
-                } else {
-                    self.mode = Mode::Wander { timer: next, target };
-                    if input.active {
-                        pilot.move_to(target, 0.55, 0.75, 120);
-                    }
-                    8.0
-                }
-            }
-            _ => {
-                self.mode = Mode::Idle { timer: 1.5 };
-                0.0
-            }
+        if input.active && !matches!(self.mode, Mode::Passive) {
+            pilot.stop();
         }
+        self.mode = Mode::Passive;
+        0.
     }
 }
 
 export_brain_mod!(
-    FoxState,
+    Fox,
     brains: ["fox:Fox"],
     on_init: || log::info("fox:Fox brain initialized"),
 );

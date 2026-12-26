@@ -2,6 +2,7 @@ use super::*;
 use crate::natural_spawn::{Habitat, Terrain};
 use serde_json::{Value, json};
 struct W {
+    extras: Vec<rules::ExtraSpawnEntry>,
     h: Habitat,
     location: u8,
     radius: i32,
@@ -61,6 +62,9 @@ impl Terrain for W {
     }
 }
 impl natural_groups::World for W {
+    fn extra_spawns(&self) -> &[rules::ExtraSpawnEntry] {
+        &self.extras
+    }
     fn count_template(&self, name: &str) -> usize {
         self.live.iter().filter(|d| d.template == name).count()
     }
@@ -124,6 +128,7 @@ fn natural_population_original_chunk_and_random_full_loops_caps_stored_density_a
             .collect();
         let initial = live.len();
         let mut w = W {
+            extras: Vec::new(),
             h: serde_json::from_value(context["habitat"].clone()).unwrap(),
             location: context["location"].as_u64().unwrap() as u8,
             radius: input["radius"].as_i64().unwrap() as i32,
@@ -189,6 +194,7 @@ fn natural_population_original_update_pending_queue_shuffles_living_mode_and_all
         let dt = input["dt"].as_f64().unwrap() as f32;
         assert!(dt > 0.);
         let mut w = W {
+            extras: Vec::new(),
             h: serde_json::from_value(row["habitat"].clone()).unwrap(),
             location: 0,
             radius: 3,
@@ -245,4 +251,66 @@ fn natural_population_original_update_pending_queue_shuffles_living_mode_and_all
     assert_eq!(r["cases"].as_array().unwrap().len(), 62);
     assert_eq!(created, 46);
     std::fs::write(sc_core::test_fixtures::workspace_path("validation/natural-population-update-source.json"),serde_json::to_vec_pretty(&json!({"cases":62,"created":created,"positive_original_dt":true,"all_four_seasons_offset2_and_winter120_exact":true,"living_mode_preserves_or_consumes_pending_queues_exact":true,"original_update_shared_rng_and_created_entities_exact":true,"manager_tested_separately":true})).unwrap()).unwrap();
+}
+
+#[test]
+fn extra_spawn_only_joins_nonconstant_surface_draws() {
+    let mut w = W {
+        extras: Vec::new(),
+        h: Habitat {
+            shore: 30.,
+            sky: 1.,
+            temperature: 9,
+            humidity: 9,
+            y: 125,
+            top: 124,
+            under: 1,
+            light: 15,
+        },
+        location: 0,
+        radius: 1,
+        live: Vec::new(),
+        cameras: Vec::new(),
+        initial: 0,
+    };
+    let p = [2, 125, 3];
+    let mut state = State::new(42);
+    let mut random = state.random.clone();
+    assert_eq!(state.choice(&w, p, 0, Some(false)), None);
+    random.unit();
+    assert_eq!(state.random.state(), random.state());
+    let entry = rules::ExtraSpawnEntry {
+        template: "test:Fox".into(),
+        rule: rules::ExtraSpawn {
+            weight: 1.,
+            temperature: [9, 9],
+            humidity: [9, 9],
+            ground: vec![1],
+        },
+    };
+    let cases = [(1, None), (2, Some(false)), (0, Some(true))];
+    let mut original = State::new(7);
+    let expected = cases.map(|(loc, c)| original.choice(&w, p, loc, c));
+    w.extras.push(entry);
+    let mut extended = State::new(7);
+    assert_eq!(
+        cases.map(|(loc, c)| extended.choice(&w, p, loc, c)),
+        expected
+    );
+    assert_eq!(extended.random.state(), original.random.state());
+    for constant in [Some(false), None] {
+        let candidate = state.choice(&w, p, 0, constant).unwrap();
+        assert_eq!(candidate, Candidate::Extra(0));
+        random.unit();
+        assert_eq!(state.random.state(), random.state());
+    }
+    assert_eq!(Candidate::Extra(0).spawn(&mut w, &mut state.random, p), 1);
+    let d = &w.live[0];
+    assert_eq!(d.template, "test:Fox");
+    assert!(!d.constant);
+    assert!((2.4..=2.6).contains(&d.position[0]));
+    assert_eq!(d.position[1], 126.1);
+    assert!((3.4..=3.6).contains(&d.position[2]));
+    w.live.resize(9, d.clone());
+    assert_eq!(natural_groups::extra_suitability(&w, &w.extras[0], p), 0.25);
 }

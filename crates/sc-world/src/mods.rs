@@ -274,7 +274,7 @@ fn parse_creatures(id: &str, bytes: &[u8]) -> Result<Vec<CreatureDef>, String> {
                 def.name
             ));
         };
-        if suffix.is_empty() || !names.insert(def.name.as_str()) {
+        if suffix.is_empty() || !def.valid_name() || !names.insert(def.name.as_str()) {
             return Err(format!(
                 "Mod '{id}': invalid or duplicate creature name '{}'",
                 def.name
@@ -1294,6 +1294,14 @@ pub fn mods_dir_for_save(save_path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_population_delimiters_in_creature_names() {
+        for name in ["fox:a,b", "fox:a;b"] {
+            let defs = serde_json::json!([{"name": name, "parent": "Wolf_Gray"}]);
+            assert!(parse_creatures("fox", defs.to_string().as_bytes()).is_err());
+        }
+    }
 
     fn write_file(root: &Path, rel: &str, data: &[u8]) {
         let path = root.join(rel);

@@ -131,6 +131,9 @@ impl rules::Terrain for HabitatWorld<'_, '_, '_> {
     }
 }
 impl natural_groups::World for HabitatWorld<'_, '_, '_> {
+    fn extra_spawns(&self) -> &[rules::ExtraSpawnEntry] {
+        self.catalog.creatures.extra_spawns()
+    }
     fn count_template(&self, name: &str) -> usize {
         self.residents
             .iter()

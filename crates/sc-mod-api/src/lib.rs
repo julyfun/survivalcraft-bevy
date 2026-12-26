@@ -56,23 +56,31 @@ pub mod bin_v1 {
     }
 
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, String> {
-        let bytes = options().serialize(value).map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_MESSAGE_BYTES {
-            return Err(format!(
-                "bin-v1 payload exceeds {MAX_MESSAGE_BYTES} bytes ({})",
-                bytes.len()
-            ));
-        }
+        let mut bytes = Vec::new();
+        encode_into(value, &mut bytes)?;
         Ok(bytes)
     }
 
-    pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    pub fn encode_into<T: Serialize + ?Sized>(value: &T, buf: &mut Vec<u8>) -> Result<(), String> {
+        buf.clear();
+        options()
+            .serialize_into(&mut *buf, value)
+            .map_err(|e| e.to_string())?;
+        check_len(buf)
+    }
+
+    fn check_len(bytes: &[u8]) -> Result<(), String> {
         if bytes.len() > MAX_MESSAGE_BYTES {
             return Err(format!(
                 "bin-v1 payload exceeds {MAX_MESSAGE_BYTES} bytes ({})",
                 bytes.len()
             ));
         }
+        Ok(())
+    }
+
+    pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+        check_len(bytes)?;
         // Slice decoding enforces trailing-byte rejection and avoids `Read` overhead;
         // explicit length check above + serde's cautious preallocation bound memory.
         options().deserialize(bytes).map_err(|e| e.to_string())
@@ -278,6 +286,18 @@ pub fn mod_seed_hash(mod_id: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encode_into_reuses_and_clears_bounded_buffer() {
+        let mut buf = vec![42; 256];
+        let ptr = buf.as_ptr();
+        for ids in [&[7u64, 9][..], &[]] {
+            bin_v1::encode_into(ids, &mut buf).unwrap();
+            assert_eq!(buf, bin_v1::encode(ids).unwrap());
+            assert_eq!(ptr, buf.as_ptr());
+        }
+        assert!(bin_v1::encode_into(&vec![0u8; MAX_MESSAGE_BYTES], &mut buf).is_err());
+    }
 
     #[test]
     fn boundary_types_are_additive_and_seed_hash_is_deterministic() {

@@ -573,37 +573,216 @@ fn copy_dir_all(src: &Path, dst: &Path) {
     }
 }
 
-fn ensure_fox_wasm() -> std::path::PathBuf {
-    let wasm = Path::new("target/fox_mod/wasm32-unknown-unknown/release/fox_mod.wasm");
-    let status = std::process::Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--manifest-path",
-            "examples/fox_mod/Cargo.toml",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--release",
-            "--target-dir",
-            "target/fox_mod",
-        ])
-        .status()
+fn fox_package() -> (tempfile::TempDir, Catalog, std::path::PathBuf) {
+    crate::plugins::register();
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir_all(
+        Path::new("examples/fox_mod/package"),
+        &dir.path().join("mods/fox"),
+    );
+    let save = dir.path().join("Worlds/FoxWorld/world.server.json");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    (dir, Catalog::load(Path::new("assets")).unwrap(), save)
+}
+
+fn fox_slot(core: &Core, id: u64) -> &sc_sim::simulation::brains::ModBrainSlot {
+    let entity = core.simulation.creature(id).unwrap().entity;
+    &core
+        .simulation
+        .world
+        .get::<sc_sim::simulation::brains::ModBrains>(entity)
+        .unwrap()
+        .slots[0]
+}
+
+fn hold_meat(core: &mut Core, pid: u64) {
+    core.configure_player(pid, |actor| {
+        let sel = actor.view.selected as usize;
+        actor.view.inventory.slots[sel].value = 88;
+        actor.view.inventory.slots[sel].count = 4;
+    });
+}
+
+fn step_active(core: &mut Core, pid: u64, tick: u64) {
+    use sc_world::protocol::{Input, Intent};
+
+    if tick.is_multiple_of(15) {
+        core.command(
+            pid,
+            tick / 15 + 1,
+            core.tick(),
+            Intent::Input(Input {
+                active: true,
+                ..Default::default()
+            }),
+        )
         .unwrap();
-    assert!(status.success(), "building fox_mod.wasm failed");
-    wasm.to_path_buf()
+    }
+    core.step();
+    assert!(
+        core.simulation_error.is_none(),
+        "{:?}",
+        core.simulation_error
+    );
+}
+
+#[test]
+fn fox_survival_natural_population_and_passive_brain_round_trip() {
+    let (_dir, catalog, save) = fox_package();
+    let config = Config {
+        natural_spawning: true,
+        survival: true,
+        flat: true,
+        seed: 2792,
+        save,
+        source: None,
+    };
+    let mut core = Core::open(config.clone(), catalog.clone()).unwrap();
+    core.simulation.set_spawn_point([8.5, 67., 8.5]);
+    let (_, token) = core.join("Observer".into(), None).unwrap();
+    core.simulation.time_mut().calendar.game_time = 1.;
+    core.simulation.time_mut().elapsed = 1.;
+    for _ in 0..2 {
+        core.simulation.update_logical_lighting().unwrap();
+    }
+    assert!(core.simulation.lighting().ready([0, 0]));
+    core.update_natural_population().unwrap();
+    let find = |template: &str| {
+        core.creatures()
+            .find(|c| c.view.model == template && !c.constant_spawn)
+            .unwrap_or_else(|| panic!("Missing natural {template}"))
+            .view
+            .id
+    };
+    let (fox, hare) = (find("fox:Fox"), find("fox:Hare"));
+    core.save().unwrap();
+    drop(core);
+
+    let mut loaded = Core::open(config, catalog).unwrap();
+    let (pid, _) = loaded.join("Observer".into(), Some(&token)).unwrap();
+    assert_eq!(
+        loaded.simulation.creature(fox).unwrap().view.model,
+        "fox:Fox"
+    );
+    assert_eq!(
+        loaded.simulation.creature(hare).unwrap().view.model,
+        "fox:Hare"
+    );
+    step_active(&mut loaded, pid, 0);
+    assert_eq!(fox_slot(&loaded, fox).importance, 90.);
+    for tick in 1..45 {
+        step_active(&mut loaded, pid, tick);
+    }
+    // Isolate the fox after the nearby chunks have populated.
+    let others: Vec<_> = loaded
+        .creatures()
+        .map(|c| c.view.id)
+        .filter(|&id| id != fox)
+        .collect();
+    for id in others {
+        loaded.simulation.remove_creature(id);
+    }
+    let mut native_idle = false;
+    for tick in 45..120 {
+        step_active(&mut loaded, pid, tick);
+        let slot = fox_slot(&loaded, fox);
+        assert!(slot.ticked && slot.last_move.is_none());
+        assert_eq!(slot.importance, 0.);
+        let f = loaded.simulation.creature(fox).unwrap();
+        let behavior = f.navigation.as_ref().unwrap().behavior.as_ref().unwrap();
+        native_idle |= behavior.walk.active || behavior.look.active;
+    }
+    assert!(native_idle);
+
+    let distance = |core: &Core| {
+        Vec3::from_array(core.simulation.creature(fox).unwrap().view.position)
+            .distance(Vec3::from_array(core.player(pid).unwrap().view.position))
+    };
+    let before = distance(&loaded);
+    hold_meat(&mut loaded, pid);
+    for tick in 120..210 {
+        step_active(&mut loaded, pid, tick);
+    }
+    assert_eq!(fox_slot(&loaded, fox).importance, 45.);
+    assert!(distance(&loaded) < before - 1.);
+}
+
+fn escape_scene(core: &mut Core, x: i32) -> (u64, u64) {
+    let terrain = core.simulation.terrain_mut();
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            terrain.ensure(IVec2::new((x >> 4) + dx, dz));
+        }
+    }
+    for y in 65..=70 {
+        terrain.edit(IVec3::new(x, y, 8), 9);
+    }
+    // Leave the east face open from the base to the crown.
+    for lx in x - 2..=x {
+        for z in 7..=9 {
+            if (lx, z) != (x, 8) {
+                terrain.edit(IVec3::new(lx, 70, z), 12);
+            }
+        }
+    }
+    let mut spawn = |name, dx| {
+        core.simulation
+            .spawn_creature_from_template(42, name, Vec3::new(x as f32 + dx, 65., 9.5), 0., 0.)
+            .unwrap()
+    };
+    (spawn("fox:Fox", 3.5), spawn("Wolf_Gray", 8.5))
+}
+
+#[test]
+fn fox_avoids_broken_trunks_and_flees_when_support_is_lost() {
+    let (_dir, catalog, save) = fox_package();
+    let mut core = Core::open(
+        Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: false,
+            save,
+            source: None,
+        },
+        catalog,
+    )
+    .unwrap();
+    let (pid, _) = core.join("Observer".into(), None).unwrap();
+    let (fox, _) = escape_scene(&mut core, 8);
+    let (ground, _) = escape_scene(&mut core, 72);
+    core.simulation.terrain_mut().edit(IVec3::new(72, 67, 8), 0);
+
+    for tick in 0..180 {
+        step_active(&mut core, pid, tick);
+        if tick == 15 {
+            let target = fox_slot(&core, ground).last_move.unwrap().point;
+            assert_eq!(target[1], 65.);
+            assert!(target[0] < 75.5);
+        }
+    }
+    assert!(core.simulation.creature(ground).unwrap().view.position[0] < 73.);
+    assert_eq!(fox_slot(&core, fox).importance, 120.);
+    for x in 6..=8 {
+        for z in 7..=9 {
+            core.simulation.terrain_mut().edit(IVec3::new(x, 70, z), 0);
+        }
+    }
+    for y in 65..70 {
+        core.simulation.terrain_mut().edit(IVec3::new(8, y, 8), 0);
+    }
+    for tick in 180..240 {
+        step_active(&mut core, pid, tick);
+    }
+    let slot = fox_slot(&core, fox);
+    assert_eq!(slot.importance, 220.);
+    assert_eq!(slot.last_move.unwrap().point[1], 65.);
+    assert!(core.simulation.creature(fox).unwrap().view.position[0] < 8.);
 }
 
 #[test]
 fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
-    crate::plugins::register();
-    let wasm = ensure_fox_wasm();
-    let dir = tempfile::tempdir().unwrap();
-    let fox_dir = dir.path().join("mods/fox");
-    copy_dir_all(Path::new("examples/fox_mod/package"), &fox_dir);
-    std::fs::copy(&wasm, fox_dir.join("server.wasm")).unwrap();
-
-    let base_catalog = Catalog::load(Path::new("assets")).unwrap();
-    let save_path = dir.path().join("Worlds/FoxWorld/world.server.json");
-    std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
+    let (_dir, base_catalog, save_path) = fox_package();
 
     // Survival mode must reject /spawn.
     let mut survival_core = Core::open(
@@ -708,11 +887,7 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
 
     // Give observer raw meat (block 88) so the nearby fox approaches curiously.
     assert!(sc_world::food::properties(88).unwrap().nutrition > 0.);
-    core.configure_player(pid, |actor| {
-        let sel = actor.view.selected as usize;
-        actor.view.inventory.slots[sel].value = 88;
-        actor.view.inventory.slots[sel].count = 4;
-    });
+    hold_meat(&mut core, pid);
 
     // 2. Hunting scene (offset +160, 0).
     let hx = px + 160;
@@ -731,56 +906,14 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
     let start_hare_dist = Vec3::from_array(core.simulation.creature(fox_hunt).unwrap().view.position)
         .distance(Vec3::from_array(core.simulation.creature(hare).unwrap().view.position));
 
-    // 3. Flee -> ClimbTree -> Rest scene (offset +320, 0).
-    let tx = px + 320;
-    let tz = pz;
-    {
-        let terrain = core.simulation.terrain_mut();
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                terrain.ensure(sc_world::terrain::key(IVec3::new(tx, py, tz)) + IVec2::new(cx, cz));
-            }
-        }
-        for y in py..=(py + 5) {
-            terrain.edit(IVec3::new(tx, y, tz), 9);
-        }
-        for x in (tx - 2)..=(tx + 2) {
-            for z in (tz - 2)..=(tz + 2) {
-                if (x, z) != (tx, tz) {
-                    terrain.edit(IVec3::new(x, py + 5, z), 12);
-                }
-            }
-        }
-    }
-    let fox_flee = core
-        .simulation
-        .spawn_creature_from_template(42, "fox:Fox", Vec3::new((tx + 2) as f32 + 0.5, py as f32, (tz + 2) as f32 + 0.5), 0., 0.)
-        .unwrap();
-    core.simulation
-        .spawn_creature_from_template(42, "Wolf_Gray", Vec3::new((tx + 5) as f32 + 0.5, py as f32, (tz + 5) as f32 + 0.5), 0., 0.)
-        .unwrap();
-
-    let mut seq = 1u64;
-    let mut max_flee_y = py as f32;
+    let (fox_flee, wolf) = escape_scene(&mut core, 8);
     let mut saw_climb_pitch = false;
     let mut min_curious_dist = f32::MAX;
     let mut min_hunt_dist = start_hare_dist;
     let mut hare_damaged = false;
 
-    for tick in 0..360usize {
-        if tick.is_multiple_of(15) {
-            let _ = core.command(
-                pid,
-                seq,
-                core.tick(),
-                sc_world::protocol::Intent::Input(sc_world::protocol::Input {
-                    active: true,
-                    ..Default::default()
-                }),
-            );
-            seq += 1;
-        }
-        core.step();
+    for tick in 0..360 {
+        step_active(&mut core, pid, tick);
         let ppos = Vec3::from_array(core.player(pid).unwrap().view.position);
         if let Some(f) = core.simulation.creature(fox_curious) {
             let d = Vec3::from_array(f.view.position).distance(ppos);
@@ -799,15 +932,24 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
                 None => hare_damaged = true,
             }
         }
-        if let Some(f) = core.simulation.creature(fox_flee) {
-            max_flee_y = max_flee_y.max(f.view.position[1]);
-            if f.view
-                .pose
-                .as_ref()
-                .is_some_and(|pose| pose.pitch.abs() > 0.2)
-            {
-                saw_climb_pitch = true;
-            }
+        let f = core.simulation.creature(fox_flee).unwrap();
+        if (190..=320).contains(&tick) {
+            assert_eq!(fox_slot(&core, fox_flee).importance, 120.);
+            assert!(f.view.position[1] >= py as f32 + 5.5);
+            assert!(f.body.as_ref().unwrap().standing.is_some());
+        }
+        if f.view
+            .pose
+            .as_ref()
+            .is_some_and(|pose| pose.pitch.abs() > 0.2)
+        {
+            saw_climb_pitch = true;
+        }
+        if tick == 210 {
+            core.simulation.remove_creature(wolf);
+        }
+        if tick >= 332 {
+            assert_eq!(fox_slot(&core, fox_flee).importance, 0.);
         }
     }
 
@@ -822,10 +964,6 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
     assert!(
         hare_damaged || min_hunt_dist < 2.0,
         "hunting fox should damage or pounce onto hare (min={min_hunt_dist}, damaged={hare_damaged})"
-    );
-    assert!(
-        max_flee_y >= (py + 4) as f32,
-        "fleeing fox should climb oak tree >= +4 blocks (max_y={max_flee_y}, base={py})"
     );
     assert!(
         saw_climb_pitch,

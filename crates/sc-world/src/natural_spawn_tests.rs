@@ -313,3 +313,50 @@ fn natural_spawn_original_all_group_callbacks_creations_positions_flags_and_rand
     assert_eq!(count, 153);
     std::fs::write(sc_core::test_fixtures::workspace_path("validation/natural-spawn-groups-source.json"),serde_json::to_vec_pretty(&serde_json::json!({"groups":116,"created":count,"template_position_constant_and_random_exact":true,"maximum_rotation_absolute_error":maximum_rotation_error,"original_component_loads_and_entity_added_events":true,"full_original_ai_or_render_claimed":false})).unwrap()).unwrap();
 }
+
+#[test]
+fn extra_spawn_validates_ranges_and_allows_ground_below_canopy() {
+    let rule = ExtraSpawn {
+        weight: 10.,
+        temperature: [0, 15],
+        humidity: [4, 9],
+        ground: vec![8, 1023],
+    };
+    rule.validate("test").unwrap();
+    let mut invalid = rule.clone();
+    for weight in [0., -1., 10.1, f32::NAN, f32::INFINITY] {
+        invalid.weight = weight;
+        assert!(invalid.validate("test").is_err());
+    }
+    for bounds in [[-1, 1], [9, 8], [0, 16]] {
+        let mut invalid = rule.clone();
+        invalid.temperature = bounds;
+        assert!(invalid.validate("test").is_err());
+        invalid.temperature = rule.temperature;
+        invalid.humidity = bounds;
+        assert!(invalid.validate("test").is_err());
+    }
+    for ground in [vec![], vec![8, 1024]] {
+        let mut invalid = rule.clone();
+        invalid.ground = ground;
+        assert!(invalid.validate("test").is_err());
+    }
+    let h = Habitat {
+        shore: 21.,
+        sky: 1.,
+        temperature: 15,
+        humidity: 4,
+        y: 125,
+        top: 131,
+        under: 8,
+        light: 13,
+    };
+    assert_eq!(rule.suitable(h), 10.);
+    for bad in [
+        Habitat { shore: 20., ..h },
+        Habitat { humidity: 10, ..h },
+        Habitat { under: 7, ..h },
+    ] {
+        assert_eq!(rule.suitable(bad), 0.);
+    }
+}

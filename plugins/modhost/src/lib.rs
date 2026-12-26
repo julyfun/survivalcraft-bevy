@@ -107,6 +107,7 @@ struct Runtime {
     alloc: TypedFunc<i32, i32>,
     free: TypedFunc<(i32, i32), ()>,
     brain_tick: Option<TypedFunc<(i32, i32), i64>>,
+    req_buf: Vec<u8>,
     stats: BatchStats,
 }
 
@@ -242,11 +243,12 @@ impl WasmBrainHost {
         };
         let req_bytes = serde_json::to_vec(&req)
             .map_err(|e| format!("Mod '{mod_id}': sc_init encode error: {e}"))?;
-        let resp_bytes = call_raw_abi_parts(&mut store, memory, alloc, free, init, &req_bytes)
+        let (resp, _): (InitResponse, _) =
+            call_raw_abi_parts(&mut store, memory, alloc, free, init, &req_bytes, |bytes| {
+                serde_json::from_slice(bytes).map_err(|e| e.to_string())
+            })
             .map_err(|e| format!("Mod '{mod_id}': sc_init failed: {e}"))?;
         store.data_mut().host_calls_remaining = 0;
-        let resp: InitResponse = serde_json::from_slice(&resp_bytes)
-            .map_err(|e| format!("Mod '{mod_id}': sc_init decode error: {e}"))?;
         if !(API_FLOOR..=API_LEVEL).contains(&resp.min_api) || resp.min_api > min_api {
             return Err(format!(
                 "Mod '{mod_id}' sc_init min_api {} incompatible with manifest min_api {min_api} and host range {API_FLOOR}..={API_LEVEL}",
@@ -287,6 +289,7 @@ impl WasmBrainHost {
                 alloc,
                 free,
                 brain_tick,
+                req_buf: Vec::new(),
                 stats: BatchStats {
                     guest_memory_bytes,
                     ..Default::default()
@@ -352,17 +355,17 @@ impl BrainBatch for WasmBrainHost {
             *guard = None;
             return Vec::new();
         }
-        let req_bytes = match bin_v1::encode(&BrainTickRequestRef { inputs, removed }) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                warn!(
-                    "Disabling mod '{}' brain host: encode error: {err}",
-                    self.mod_id
-                );
-                *guard = None;
-                return Vec::new();
-            }
-        };
+        if let Err(err) = bin_v1::encode_into(
+            &BrainTickRequestRef { inputs, removed },
+            &mut runtime.req_buf,
+        ) {
+            warn!(
+                "Disabling mod '{}' brain host: encode error: {err}",
+                self.mod_id
+            );
+            *guard = None;
+            return Vec::new();
+        }
         // SAFETY: `world` outlives `world_guard`, which clears the pointer on drop
         // before `update_batch` returns.
         let erased: *const (dyn BrainWorld + 'static) = unsafe {
@@ -380,21 +383,21 @@ impl BrainBatch for WasmBrainHost {
                 runtime.alloc,
                 runtime.free,
                 brain_tick,
-                &req_bytes,
+                &runtime.req_buf,
+                bin_v1::decode,
             );
             let mem = runtime.memory.data_size(&*world_guard.store);
             drop(world_guard);
             (raw, mem)
         };
-        let resp_bytes = match result {
-            Ok(bytes) => bytes,
+        let (outputs, resp_len) = match result {
+            Ok(response) => response,
             Err(err) => {
                 warn!("Disabling mod '{}' brain host: {err}", self.mod_id);
                 *guard = None;
                 return Vec::new();
             }
         };
-        let decoded: Result<Vec<BrainTickOutput>, String> = bin_v1::decode(&resp_bytes);
         let elapsed_us = start.elapsed().as_micros().min(u64::MAX as u128) as u64;
         runtime.stats.calls = runtime.stats.calls.saturating_add(1);
         runtime.stats.creatures = runtime.stats.creatures.saturating_add(inputs.len() as u64);
@@ -402,21 +405,11 @@ impl BrainBatch for WasmBrainHost {
             .stats
             .removed_ids
             .saturating_add(removed.len() as u64);
-        runtime.stats.last_req_bytes = req_bytes.len();
-        runtime.stats.last_resp_bytes = resp_bytes.len();
+        runtime.stats.last_req_bytes = runtime.req_buf.len();
+        runtime.stats.last_resp_bytes = resp_len;
         runtime.stats.guest_memory_bytes = mem_bytes;
         runtime.stats.last_us = elapsed_us;
-        match decoded {
-            Ok(outputs) => outputs,
-            Err(err) => {
-                warn!(
-                    "Disabling mod '{}' brain host: decode error: {err}",
-                    self.mod_id
-                );
-                *guard = None;
-                Vec::new()
-            }
-        }
+        outputs
     }
 }
 
@@ -506,14 +499,15 @@ fn dispatch_host_call(world: &dyn BrainWorld, op: i32, a: i32, b: i32, c: i32) -
     }
 }
 
-fn call_raw_abi_parts(
+fn call_raw_abi_parts<T>(
     store: &mut Store<HostState>,
     memory: Memory,
     alloc: TypedFunc<i32, i32>,
     free: TypedFunc<(i32, i32), ()>,
     func: TypedFunc<(i32, i32), i64>,
     req_bytes: &[u8],
-) -> Result<Vec<u8>, String> {
+    decode: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<(T, usize), String> {
     if req_bytes.len() > MAX_MESSAGE_BYTES {
         return Err(format!(
             "request exceeds {MAX_MESSAGE_BYTES} bytes ({})",
@@ -558,15 +552,12 @@ fn call_raw_abi_parts(
         .checked_add(out_len_usize)
         .filter(|&end| end <= memory.data_size(&*store))
         .ok_or("guest returned out-of-bounds slice")?;
-    let mut out_bytes = vec![0u8; out_end - out_start];
-    if !out_bytes.is_empty() {
-        memory
-            .read(&*store, out_start, &mut out_bytes)
-            .map_err(|e| format!("memory read failed: {e}"))?;
+    let response = decode(&memory.data(&*store)[out_start..out_end]);
+    if out_len != 0 {
         free.call(&mut *store, (out_ptr as i32, out_len as i32))
             .map_err(|e| format!("sc_free failed: {e}"))?;
     }
-    Ok(out_bytes)
+    Ok((response?, out_len_usize))
 }
 
 pub fn load_mods(
@@ -663,6 +654,71 @@ mod tests {
     }
 
     #[test]
+    fn invalid_responses_free_only_valid_nonempty_slices() {
+        let engine = Engine::default();
+        let wasm = wat::parse_str(
+            r#"(module
+            (memory (export "memory") 1)
+            (global $count (export "count") (mut i32) (i32.const 0))
+            (global $ptr (export "ptr") (mut i32) (i32.const 0))
+            (global $len (export "len") (mut i32) (i32.const 0))
+            (func (export "alloc") (param i32) (result i32) (i32.const 64))
+            (func (export "sc_free") (param i32 i32)
+                (global.set $count (i32.add (global.get $count) (i32.const 1)))
+                (global.set $ptr (local.get 0))
+                (global.set $len (local.get 1)))
+            (func (export "tick") (param i32 i32) (result i64)
+                (i64.load (local.get 0))))"#,
+        )
+        .unwrap();
+        let module = Module::new(&engine, &wasm[..]).unwrap();
+        let mut store = Store::new(
+            &engine,
+            HostState {
+                mod_id: "test".into(),
+                limits: StoreLimitsBuilder::new().build(),
+                host_calls_remaining: 0,
+                world: None,
+                log_limiter: LogLimiter::new(),
+            },
+        );
+        let instance = Linker::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .unwrap();
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let alloc = instance.get_typed_func(&store, "alloc").unwrap();
+        let free = instance.get_typed_func(&store, "sc_free").unwrap();
+        let tick = instance.get_typed_func(&store, "tick").unwrap();
+        for (ptr, len, expected) in [
+            (65535, 2, [1, 64, 8]),
+            (0, 0, [2, 64, 8]),
+            (128, 1, [4, 128, 1]),
+        ] {
+            let req = sc_mod_api::pack_slice(ptr, len).to_le_bytes();
+            let err = call_raw_abi_parts(
+                &mut store,
+                memory,
+                alloc,
+                free,
+                tick,
+                &req,
+                bin_v1::decode::<Vec<BrainTickOutput>>,
+            )
+            .unwrap_err();
+            assert_eq!(err.contains("out-of-bounds"), ptr == 65535);
+            let observed = ["count", "ptr", "len"].map(|name| {
+                instance
+                    .get_global(&store, name)
+                    .unwrap()
+                    .get(&store)
+                    .i32()
+                    .unwrap()
+            });
+            assert_eq!(observed, expected);
+        }
+    }
+
+    #[test]
     fn requires_bin_v1_and_records_minimal_stats() {
         let defs = base_defs();
         let expected = vec![BrainTickOutput {
@@ -678,19 +734,23 @@ mod tests {
         let bin_tick = bin_v1::encode(&expected).unwrap();
         let bin_host =
             WasmBrainHost::load("bin_mod", 2, &healthy_wat(bin_init, &bin_tick), &defs).unwrap();
-        let out = bin_host.update_batch(
-            &DummyWorld,
-            &[BrainInput {
-                id: 1,
-                active: true,
-                ..Default::default()
-            }],
-            &[99],
-        );
-        assert_eq!(out, expected);
+        let input = [BrainInput {
+            id: 1,
+            active: true,
+            ..Default::default()
+        }];
+        let request_buffer = || {
+            let guard = bin_host.runtime.lock().unwrap();
+            let buf = &guard.as_ref().unwrap().req_buf;
+            (buf.as_ptr(), buf.len())
+        };
+        assert_eq!(bin_host.update_batch(&DummyWorld, &input, &[99]), expected);
+        let (ptr, len) = request_buffer();
+        assert_eq!(bin_host.update_batch(&DummyWorld, &input, &[]), expected);
+        assert_eq!(request_buffer(), (ptr, len - size_of::<u64>()));
         let stats = bin_host.stats().unwrap();
-        assert_eq!(stats.calls, 1);
-        assert_eq!(stats.creatures, 1);
+        assert_eq!(stats.calls, 2);
+        assert_eq!(stats.creatures, 2);
         assert_eq!(stats.removed_ids, 1);
         assert!(stats.last_req_bytes > 0);
         assert_eq!(stats.last_resp_bytes, bin_tick.len());

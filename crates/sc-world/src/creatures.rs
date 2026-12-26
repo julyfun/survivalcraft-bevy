@@ -49,6 +49,15 @@ pub struct CreatureDef {
     pub tables: BTreeMap<String, serde_json::Value>,
 }
 
+impl CreatureDef {
+    pub(crate) fn valid_name(&self) -> bool {
+        !self.name.is_empty()
+            && self.name == self.name.trim()
+            && !self.name.contains([',', ';'])
+            && !self.name.chars().any(char::is_control)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct UnbalancedStats {
     health_attack: Option<f32>,
@@ -74,6 +83,7 @@ pub struct CreatureDefs {
     pub eggs: BTreeMap<String, f32>,
     pub egg_types: Vec<eggs::Type>,
     pub loot: BTreeMap<String, loot::Profile>,
+    extra_spawns: Vec<natural_spawn::ExtraSpawnEntry>,
     pub natural_defaults: BTreeMap<String, natural_spawn::Defaults>,
     pub animal_food: BTreeMap<String, [f32; 6]>,
     pub milking: BTreeMap<String, milking::Profile>,
@@ -557,6 +567,7 @@ impl CreatureDefs {
             eggs: raw_eggs.profiles,
             egg_types: raw_eggs.types,
             loot: raw_loot.profiles,
+            extra_spawns: Vec::new(),
             natural_defaults: raw_natural.defaults,
             animal_food: raw_food.profiles,
             milking,
@@ -674,18 +685,17 @@ impl CreatureDefs {
     /// balance rules must re-apply balance afterwards.
     pub fn extend(&self, defs: &[CreatureDef]) -> Result<Self, String> {
         let mut out = self.clone();
+        out.reset_balance();
         if defs.is_empty() {
-            out.reset_balance();
             return Ok(out);
         }
-        out.reset_balance();
         if out.base.is_none() {
             out.base = Some(Arc::new(out.clone()));
         }
         for def in defs {
             let name = def.name.as_str();
             let parent = def.parent.as_str();
-            if name.is_empty() || name != name.trim() || name.chars().any(char::is_control) {
+            if !def.valid_name() {
                 return Err(format!("Invalid creature definition name: {name:?}"));
             }
             if out.templates.contains(name) {
@@ -822,6 +832,25 @@ impl CreatureDefs {
                         }
                         Ok(())
                     })?,
+                    // Spawn rules are explicit per template and never inherited.
+                    "natural_spawn" => {
+                        if patch.is_null() {
+                            continue;
+                        }
+                        if !out.bodies.contains_key(name) {
+                            return Err(format!("Creature {name}: natural_spawn requires a body"));
+                        }
+                        if !patch.is_object() {
+                            return Err(format!("Expected natural_spawn object for {name}"));
+                        }
+                        let rule: natural_spawn::ExtraSpawn = serde_json::from_value(patch.clone())
+                            .map_err(|e| format!("Invalid natural_spawn for {name}: {e}"))?;
+                        rule.validate(name)?;
+                        out.extra_spawns.push(natural_spawn::ExtraSpawnEntry {
+                            template: name.to_owned(),
+                            rule,
+                        });
+                    }
                     "natural_defaults" => {
                         patch_entry(&mut out.natural_defaults, table, name, parent, patch, |_| {
                             Ok(())
@@ -966,7 +995,12 @@ impl CreatureDefs {
             out.unbalanced.insert(name.to_owned(), stats);
             out.extra.push(def.clone());
         }
+        out.extra_spawns.sort_by(|a, b| a.template.cmp(&b.template));
         Ok(out)
+    }
+
+    pub fn extra_spawns(&self) -> &[natural_spawn::ExtraSpawnEntry] {
+        &self.extra_spawns
     }
 
     pub fn extra(&self) -> &[CreatureDef] {
@@ -1073,6 +1107,53 @@ pub fn test_defs() -> Result<&'static CreatureDefs, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn natural_rules_are_explicit_sorted_and_validated() {
+        let base = test_defs().unwrap();
+        assert!(base.extra_spawns().is_empty());
+        let rule =
+            json!({"weight": 0.1, "temperature": [2, 14], "humidity": [4, 15], "ground": [8]});
+        let def = |name: &str, parent: &str, patch| CreatureDef {
+            name: name.into(),
+            parent: parent.into(),
+            tables: BTreeMap::from([("natural_spawn".into(), patch)]),
+        };
+        assert!(
+            base.extend(&[def("box", "Chest", rule.clone())])
+                .is_err_and(|e| e.contains("requires a body"))
+        );
+        let mut child = def("child", "parent", json!(null));
+        child.tables.clear();
+        let defs = base
+            .extend(&[
+                def("parent", "Wolf_Gray", rule.clone()),
+                child,
+                def("another", "parent", rule.clone()),
+                def("disabled", "parent", json!(null)),
+            ])
+            .unwrap();
+        assert_eq!(
+            defs.extra_spawns()
+                .iter()
+                .map(|e| e.template.as_str())
+                .collect::<Vec<_>>(),
+            ["another", "parent"]
+        );
+        for name in ["bad,name", "bad;name"] {
+            assert!(
+                base.extend(&[def(name, "Wolf_Gray", rule.clone())])
+                    .is_err()
+            );
+        }
+        for invalid in [
+            json!([1, [0, 1], [0, 1], [8]]),
+            json!({"weight": 1}),
+            json!({"weight": 0, "temperature": [0, 1], "humidity": [0, 1], "ground": [8]}),
+        ] {
+            assert!(base.extend(&[def("bad", "Wolf_Gray", invalid)]).is_err());
+        }
+    }
 
     #[test]
     fn extend_merges_test_fox_from_wolf_gray_and_rejects_invalid_defs() {

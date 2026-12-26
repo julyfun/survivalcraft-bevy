@@ -1289,11 +1289,6 @@ impl Engine<'_> {
                 .collect();
             let world_view = mod_brains::TerrainWorld(self.terrain);
             let mut pending_hits: Vec<(BodyId, Vec3)> = Vec::new();
-            let mut batch_queue: Vec<(
-                std::sync::Arc<dyn mod_brains::BrainBatch>,
-                QueuedBatchItem,
-                sc_mod_api::BrainInput,
-            )> = Vec::new();
             if let Some(mut mb) = self.ecs.get_mut::<ModBrains>(entity) {
                 let slot_count = mb.slots.len();
                 let last_attacker = mb.last_attacker;
@@ -1381,26 +1376,23 @@ impl Engine<'_> {
                                 me: me.clone(),
                                 bodies: std::mem::take(&mut bodies),
                             });
-                            batch_queue.push((
-                                batch.clone(),
-                                QueuedBatchItem {
-                                    entity,
-                                    id,
-                                    slot_index: i,
-                                    active_ctx,
-                                },
-                                make_input(batch_dt, slot_nearby),
-                            ));
+                            let mod_id = batch.mod_id();
+                            let entry = match pending_batches.get_mut(mod_id) {
+                                Some(entry) => entry,
+                                None => pending_batches
+                                    .entry(mod_id.to_owned())
+                                    .or_insert_with(|| PendingBatch::new(batch.clone())),
+                            };
+                            entry.items.push(QueuedBatchItem {
+                                entity,
+                                id,
+                                slot_index: i,
+                                active_ctx,
+                            });
+                            entry.inputs.push(make_input(batch_dt, slot_nearby));
                         }
                     }
                 }
-            }
-            for (batch, item, input) in batch_queue {
-                let entry = pending_batches
-                    .entry(batch.mod_id().to_owned())
-                    .or_insert_with(|| PendingBatch::new(batch));
-                entry.items.push(item);
-                entry.inputs.push(input);
             }
             for (hit_id, point) in pending_hits {
                 self.apply_melee_hit(

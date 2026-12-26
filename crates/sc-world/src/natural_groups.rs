@@ -2,6 +2,9 @@
 use crate::natural_spawn::{self as rules, Terrain};
 use sc_core::noise::Random;
 pub trait World: Terrain {
+    fn extra_spawns(&self) -> &[rules::ExtraSpawnEntry] {
+        &[]
+    }
     fn count_template(&self, name: &str) -> usize;
     /// Validate/create the template before drawing yaw, just like CreateEntity.
     fn create(
@@ -12,24 +15,67 @@ pub trait World: Terrain {
         random: &mut Random,
     ) -> bool;
 }
-pub fn suitability(w: &impl World, kind: usize, point: [i32; 3]) -> f32 {
-    let n = rules::weight(kind, w.habitat(point));
-    if w.count_template(&rules::data().metadata[kind].name) > 8 {
-        n * 0.25
+pub(crate) fn adjusted(w: &impl World, name: &str, weight: f32) -> f32 {
+    if w.count_template(name) > 8 {
+        weight * 0.25
     } else {
-        n
+        weight
     }
 }
+
+pub fn suitability(w: &impl World, kind: usize, point: [i32; 3]) -> f32 {
+    adjusted(
+        w,
+        &rules::data().metadata[kind].name,
+        rules::weight(kind, w.habitat(point)),
+    )
+}
+
+pub fn extra_suitability(w: &impl World, entry: &rules::ExtraSpawnEntry, point: [i32; 3]) -> f32 {
+    adjusted(w, &entry.template, entry.rule.suitable(w.habitat(point)))
+}
+
+pub fn spawn_extra(
+    w: &mut impl World,
+    random: &mut Random,
+    entry: &rules::ExtraSpawnEntry,
+    point: [i32; 3],
+) -> usize {
+    spawn_template(w, random, &entry.template, point, 1, (0, false), |w, p| {
+        extra_suitability(w, entry, p)
+    })
+}
+
 pub fn spawn_group(
     w: &mut impl World,
     random: &mut Random,
     kind: usize,
     template: &str,
     point: [i32; 3],
+    count: i32,
+) -> usize {
+    let k = &rules::data().metadata[kind];
+    spawn_template(
+        w,
+        random,
+        template,
+        point,
+        count,
+        (k.location, k.constant),
+        |w, p| suitability(w, kind, p),
+    )
+}
+
+fn spawn_template<W: World>(
+    w: &mut W,
+    random: &mut Random,
+    template: &str,
+    point: [i32; 3],
     mut count: i32,
+    (location, constant): (u8, bool),
+    suitability: impl Fn(&W, [i32; 3]) -> f32,
 ) -> usize {
     let mut added = 0;
-    let k = &rules::data().metadata[kind];
     for attempt in 0..50 {
         if count <= 0 {
             break;
@@ -40,13 +86,13 @@ pub fn spawn_group(
             p[1] = p[1].wrapping_add(random.range(-4, 8));
             p[2] = p[2].wrapping_add(random.range(-8, 8));
         }
-        if let Some(p) = rules::process_point(w, p, k.location)
-            && suitability(w, kind, p) > 0.
+        if let Some(p) = rules::process_point(w, p, location)
+            && suitability(w, p) > 0.
         {
             let x = p[0] as f32 + (0.4 + random.unit() * (0.6 - 0.4));
             let y = p[1] as f32 + 1.1;
             let z = p[2] as f32 + (0.4 + random.unit() * (0.6 - 0.4));
-            if w.create(template, [x, y, z], k.constant, random) {
+            if w.create(template, [x, y, z], constant, random) {
                 added += 1;
                 count -= 1;
             }
