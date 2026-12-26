@@ -37,6 +37,7 @@ pub mod web_mesh;
 pub mod horizon;
 pub mod layers;
 mod relight;
+pub mod water_pack;
 pub(crate) use relight::FADE_SECONDS;
 pub use relight::VertexLight;
 
@@ -175,6 +176,9 @@ pub struct Landscape {
     horizon: horizon::Horizon,
     jobs: MeshJobs,
     last_stream: Option<StreamState>,
+    pack_water_shader: Option<Handle<Shader>>,
+    pack_water_active: bool,
+    last_pack_revision: Option<u64>,
 }
 impl Landscape {
     pub fn has_fire(&self) -> bool {
@@ -244,6 +248,7 @@ pub fn setup(
     for (id, image, alpha, cull) in [
         (LayerId::Opaque, atlas.image.clone(), AlphaMode::Opaque, back),
         (LayerId::Cutout, atlas.image.clone(), mask, back),
+        (LayerId::PackWater, atlas.image.clone(), AlphaMode::Blend, None),
         (LayerId::Fire, fire_texture, mask, None),
     ] {
         add(id, image, alpha, None, cull);
@@ -924,7 +929,11 @@ impl<'a> BlockMesher<'a> {
     }
 
     fn plugin(&mut self, id: u8) -> &mut MeshBuilder {
-        let layer = LayerId::Plugin(id);
+        let layer = if id == layers::PACK_WATER_ROUTE {
+            LayerId::PackWater
+        } else {
+            LayerId::Plugin(id)
+        };
         let index = self
             .plugins
             .iter()
@@ -1772,14 +1781,18 @@ impl MeshJobs {
     }
 }
 
+type StreamStyle<'w> = (
+    Res<'w, sc_client::options::Options>,
+    ResMut<'w, SurfaceLayers>,
+    Res<'w, TerrainOverrides>,
+    Option<Res<'w, sc_client::asset_pack::ResourcePacks>>,
+    Option<ResMut<'w, Assets<Shader>>>,
+);
+
 pub fn stream(
     mut commands: Commands,
     (mut client, time): (ResMut<Client>, Res<Time<Real>>),
-    (options, mut layers, overrides): (
-        Res<sc_client::options::Options>,
-        ResMut<SurfaceLayers>,
-        Res<TerrainOverrides>,
-    ),
+    (options, mut layers, overrides, packs, mut shaders): StreamStyle,
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
     (mut meshes, mut terrain_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<TerrainMaterial>>),
@@ -1797,6 +1810,49 @@ pub fn stream(
             && let Some(mut material) = terrain_materials.get_mut(handle)
         {
             material.key.fragment.clone_from(&fragment);
+        }
+    }
+    if let (Some(packs), Some(shaders)) = (packs.as_deref(), shaders.as_deref_mut()) {
+        let rev = packs.active.revision();
+        if scene.last_pack_revision != Some(rev) {
+            scene.last_pack_revision = Some(rev);
+            let mut active = None;
+            if let Some(path) = packs.active.resolve_water_shader() {
+                match water_pack::read_bounded(&path)
+                    .and_then(|bytes| water_pack::validate_and_wrap(&bytes))
+                {
+                    Ok(wrapped) => {
+                        let mut shader = Shader::from_wesl(wrapped, "shaders/pack_water.wesl");
+                        shader.validate_shader = bevy::shader::ValidateShader::Enabled;
+                        // Reuse a single handle/path so pack toggles update in place instead of stranding pipelines.
+                        let handle = match &scene.pack_water_shader {
+                            Some(existing) => {
+                                let _ = shaders.insert(existing.id(), shader);
+                                existing.clone()
+                            }
+                            None => {
+                                let created = shaders.add(shader);
+                                scene.pack_water_shader = Some(created.clone());
+                                created
+                            }
+                        };
+                        active = Some(handle);
+                    }
+                    Err(err) => {
+                        bevy::log::warn!(
+                            "Rejecting water shader override '{}'; falling back to built-in water: {err}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+            scene.pack_water_active = active.is_some();
+            if let Some(handle) = active
+                && let Some(mat_handle) = scene.materials.get(&LayerId::PackWater)
+                && let Some(mut mat) = terrain_materials.get_mut(mat_handle)
+            {
+                mat.key.fragment = Some(handle);
+            }
         }
     }
     let Some(center) = client.terrain_center() else {
@@ -1826,7 +1882,7 @@ pub fn stream(
         chunks: world.chunks.len(),
     };
     let scene = &mut *scene;
-    let routes_changed = layers.update(&options.graphics);
+    let routes_changed = layers.update(&options.graphics, scene.pack_water_active);
     let rebuild = set_dark_area_brightness(options.dark_area_brightness()) || routes_changed;
     if rebuild {
         scene.jobs.0.clear();
@@ -1944,6 +2000,7 @@ pub fn stream(
                                 crate::reflection::WATER_LAYER,
                             ),
                             || match layer {
+                                LayerId::PackWater => true,
                                 LayerId::Plugin(id) => layers.iter().any(|(i, surface)| {
                                     i == id && surface.alpha == AlphaMode::Blend
                                 }),

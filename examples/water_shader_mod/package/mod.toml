@@ -1,0 +1,5 @@
+id = "water_shader"
+name = "Stylized Water Shader"
+version = "0.1.0"
+kind = "client_only"
+min_api = 2

@@ -14,6 +14,7 @@
 - `mod.toml`：命名空间 ID、版本、分类、`min_api`、依赖。
 - 数据：沿用游戏数据格式；mod 注册的内容 ID 一律带命名空间，其数字 ID 只作会话内映射，不写入存档。
 - 素材与 Fluent 本地化。
+- `assets/shaders/water.wesl`（仅 `client_only`）：固定水面着色槽位。Mod 只实现 `fn shade_water(in: WaterInput) -> vec4<f32>`，不得声明 `import`、资源绑定、全局变量、入口点、保留引擎符号、循环、`discard` 或预处理指令；文件上限 64 KiB，加载时经 `naga` 同步校验并开启 `ValidateShader::Enabled`，预校验失败直接回退到内置水面（异步 GPU 后端编译失败暂不自动回滚）。切换资源包/模组根列表时生效；当前仅作用于近景水体网格，雾混合使用线性 RGB 混合，远景地平线与自定义纹理/uniform 不在范围。
 - `server.wasm`（可选）：服务端逻辑。
 
 ## 代码边界

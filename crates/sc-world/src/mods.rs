@@ -210,8 +210,9 @@ fn allowed_rel_path(rel: &str, kind: ModKind) -> bool {
                 return true;
             }
             kind == ModKind::ClientOnly
-                && (rel.starts_with("assets/Audio/") || rel.starts_with("assets/Music/"))
-                && matches!(ext, Some("wav" | "ogg"))
+                && (rel == "assets/shaders/water.wesl"
+                    || ((rel.starts_with("assets/Audio/") || rel.starts_with("assets/Music/"))
+                        && matches!(ext, Some("wav" | "ogg"))))
         }
     }
 }
@@ -1594,6 +1595,9 @@ mod tests {
         assert_eq!(info.root, client_dir);
         assert!(allowed_rel_path("assets/Audio/click.wav", ModKind::ClientOnly));
         assert!(allowed_rel_path("assets/Music/theme.ogg", ModKind::ClientOnly));
+        assert!(allowed_rel_path("assets/shaders/water.wesl", ModKind::ClientOnly));
+        assert!(!allowed_rel_path("assets/shaders/other.wesl", ModKind::ClientOnly));
+        assert!(!allowed_rel_path("assets/shaders/water.wesl", ModKind::ServerClient));
         assert!(!allowed_rel_path("assets/Other/clip.wav", ModKind::ClientOnly));
 
         let fallback_dir = dir.path().join("plain");

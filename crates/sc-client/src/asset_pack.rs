@@ -87,17 +87,14 @@ fn collect_override_paths(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
 struct PackRootsState {
     roots: Vec<PathBuf>,
     known_paths: BTreeSet<String>,
+    revision: u64,
 }
 
 #[derive(Clone, Default, Resource)]
 pub struct AssetPackRoots(Arc<RwLock<PackRootsState>>);
 
 impl AssetPackRoots {
-    pub fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let relative = path.strip_prefix("imported").ok()?;
-        if !is_media_override(relative) {
-            return None;
-        }
+    fn resolve_first(&self, relative: &Path) -> Option<PathBuf> {
         let roots = self
             .0
             .read()
@@ -110,6 +107,14 @@ impl AssetPackRoots {
             }
         }
         None
+    }
+
+    pub fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        let relative = path.strip_prefix("imported").ok()?;
+        if !is_media_override(relative) {
+            return None;
+        }
+        self.resolve_first(relative)
     }
 
     /// Replaces the ordered override roots and returns every `imported/...` path
@@ -129,7 +134,20 @@ impl AssetPackRoots {
         let mut reload = std::mem::replace(&mut guard.known_paths, next_paths.clone());
         reload.extend(next_paths);
         guard.roots = next;
+        guard.revision = guard.revision.wrapping_add(1);
         Some(reload.into_iter().collect())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .revision
+    }
+
+    /// Resolve the highest-priority active `shaders/water.wesl` override without enabling arbitrary file reads.
+    pub fn resolve_water_shader(&self) -> Option<PathBuf> {
+        self.resolve_first(Path::new("shaders/water.wesl"))
     }
 }
 

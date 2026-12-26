@@ -55,20 +55,24 @@ pub(super) enum LayerId {
     Opaque,
     Cutout,
     Plugin(u8),
+    PackWater,
     Fire,
 }
+
+pub(super) const PACK_WATER_ROUTE: u8 = u8::MAX;
 
 #[derive(Resource, Default)]
 pub struct SurfaceLayers {
     registered: Vec<SurfaceLayer>,
     enabled: Vec<u8>,
+    pack_water: bool,
     pub(super) routes: Arc<SurfaceRoutes>,
 }
 
 impl SurfaceLayers {
     pub fn register(&mut self, layer: SurfaceLayer) {
         assert!(
-            self.registered.len() < u8::MAX as usize,
+            self.registered.len() < usize::from(PACK_WATER_ROUTE - 1),
             "too many terrain layers"
         );
         self.registered.push(layer);
@@ -81,14 +85,15 @@ impl SurfaceLayers {
             .map(|(i, layer)| ((i + 1) as u8, layer))
     }
 
-    pub(super) fn update(&mut self, graphics: &GraphicsOptions) -> bool {
+    pub(super) fn update(&mut self, graphics: &GraphicsOptions, pack_water: bool) -> bool {
         let active = self
             .iter()
             .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
-        if active
-            .clone()
-            .map(|(id, _)| id)
-            .eq(self.enabled.iter().copied())
+        if self.pack_water == pack_water
+            && active
+                .clone()
+                .map(|(id, _)| id)
+                .eq(self.enabled.iter().copied())
         {
             return false;
         }
@@ -113,8 +118,16 @@ impl SurfaceLayers {
             }
             enabled.push(id);
         }
+        if pack_water {
+            for (block, slot) in routes.fluid.iter_mut().enumerate() {
+                if sc_world::fluids::is_water(block as u16) {
+                    *slot = PACK_WATER_ROUTE;
+                }
+            }
+        }
         self.routes = Arc::new(routes);
         self.enabled = enabled;
+        self.pack_water = pack_water;
         true
     }
 }
@@ -142,6 +155,7 @@ impl LayerId {
             Self::Cutout => 1,
             Self::Plugin(id) => u16::from(id) + 1,
             Self::Fire => 257,
+            Self::PackWater => 258,
         }
     }
 
@@ -149,8 +163,9 @@ impl LayerId {
         match code {
             0 => Self::Opaque,
             1 => Self::Cutout,
-            2..=256 => Self::Plugin((code - 1) as u8),
+            2..=255 => Self::Plugin((code - 1) as u8),
             257 => Self::Fire,
+            258 => Self::PackWater,
             _ => panic!("invalid terrain layer {code}"),
         }
     }

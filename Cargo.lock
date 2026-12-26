@@ -5106,6 +5106,7 @@ dependencies = [
  "flate2",
  "fluent-bundle",
  "js-sys",
+ "naga",
  "roxmltree",
  "sc-audio",
  "sc-client",
