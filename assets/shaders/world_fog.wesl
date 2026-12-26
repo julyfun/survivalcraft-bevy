@@ -31,6 +31,7 @@ struct TerrainSurface {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) fade: f32,
+    @location(4) foliage: f32,
 }
 
 fn terrain_world(v: TerrainVertex) -> vec3<f32> {
@@ -41,14 +42,17 @@ fn terrain_world(v: TerrainVertex) -> vec3<f32> {
 fn terrain_surface(v: TerrainVertex, world: vec3<f32>) -> TerrainSurface {
     let tag = mesh_functions::get_tag(v.instance);
     var color = vec4<f32>(1.0);
+    var foliage = 0.0;
     @if(TERRAIN_LIGHT) {
         let weight = f32(tag & 255u) / 255.0;
         let rgb = mix(v.target_color.rgb, v.previous_color.rgb, weight);
         // Packed alpha bytes [128, 255) encode GPU foliage wind sway; restore exact 1.0 alpha.
+        let has_sway = v.target_color.a >= 0.5 && v.target_color.a < 0.999;
+        foliage = select(0.0, 1.0, has_sway);
         let alpha = select(v.target_color.a, 1.0, v.target_color.a >= 0.5);
         color = vec4<f32>(srgb_to_linear(rgb), alpha);
     }
-    return TerrainSurface(position_world_to_clip(world), world, v.uv, color, bitcast<f32>(tag & ~255u));
+    return TerrainSurface(position_world_to_clip(world), world, v.uv, color, bitcast<f32>(tag & ~255u), foliage);
 }
 
 fn terrain_fog(in: TerrainSurface) -> AirFog {

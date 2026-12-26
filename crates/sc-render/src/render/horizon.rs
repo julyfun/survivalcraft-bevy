@@ -235,6 +235,7 @@ struct Palette {
     averages: Arc<[Vec3]>,
     slots: [u8; 1024],
     season: (i32, i32),
+    natural_tint: bool,
 }
 
 struct Surface<'a> {
@@ -332,14 +333,17 @@ impl<'a> Surface<'a> {
         let cell = IVec3::new(p.x, sample.height as i32, p.y);
         let climate = sc_world::terrain::unpack_climate(sample.climate);
         let (t, h) = sc_world::terrain::seasonal_climate(climate, self.palette.season);
-        let (slot, tint) = super::fixed_material(value, cell, || Some((t, h)))
+        let (slot, tint) = super::fixed_material(value, cell, self.palette.natural_tint, || Some((t, h)))
             .map(|(slot, [r, g, b, _])| (slot, Color::linear_rgb(r, g, b).to_srgba().to_vec3()))
             .unwrap_or_else(|| {
                 let fluid = sc_world::fluids::max_level(id).map(|_| 0);
                 super::face_material(&self.palette.slots, value, dir, false, fluid, |id, top| {
-                    Vec3::from_array(
-                        sc_world::terrain::tint_srgb(id, t, h, cell.y, top).map(f32::from),
-                    ) / 255.
+                    let srgb = if self.palette.natural_tint {
+                        super::natural_tint_srgb(id, t, h, cell.y, top)
+                    } else {
+                        sc_world::terrain::tint_srgb(id, t, h, cell.y, top)
+                    };
+                    Vec3::from_array(srgb.map(f32::from)) / 255.
                 })
             });
         Face {
@@ -979,6 +983,7 @@ pub(super) struct Horizon {
     seeds: Seeds,
     source: ([u8; 16], u32, Continent, bool, [u8; 32]),
     season: (i32, i32),
+    natural_tint: bool,
     settings: HorizonOptions,
     rebuild: bool,
 }
@@ -1014,14 +1019,21 @@ impl Horizon {
         }
     }
 
-    fn update_inputs(&mut self, season: (i32, i32), atlas_changed: bool, settings: HorizonOptions) {
+    fn update_inputs(
+        &mut self,
+        season: (i32, i32),
+        atlas_changed: bool,
+        natural_tint: bool,
+        settings: HorizonOptions,
+    ) {
         let reset = self.settings.quality != settings.quality
             || self.settings.seed_fill != settings.seed_fill;
         if reset {
             self.seeds = Seeds::default();
         }
-        if reset || atlas_changed || self.season != season {
+        if reset || atlas_changed || self.season != season || self.natural_tint != natural_tint {
             self.season = season;
+            self.natural_tint = natural_tint;
             self.settings = settings;
             self.task = None;
             self.rebuild = true;
@@ -1225,6 +1237,7 @@ impl Horizon {
             averages: atlas.averages.clone(),
             slots: world.tiles,
             season: self.season,
+            natural_tint: self.natural_tint,
         };
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let surface = Surface {
@@ -1275,12 +1288,13 @@ type HorizonInputs<'w> = (
     Res<'w, Time<Real>>,
     Res<'w, HorizonOverrides>,
     Res<'w, crate::reflection::PlanarReflection>,
+    Res<'w, super::SurfaceLayers>,
 );
 
 pub fn update(
     mut commands: Commands,
     (mut client, options, game): (ResMut<Client>, Res<Options>, Res<Session>),
-    (world, atlas, time, overrides, reflection): HorizonInputs,
+    (world, atlas, time, overrides, reflection, layers): HorizonInputs,
     mut scene: ResMut<Landscape>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<HorizonMaterial>>),
     mut air: ResMut<air_fog_view::Presentation>,
@@ -1319,7 +1333,12 @@ pub fn update(
             options: settings,
             live: limit > 0,
         };
-        horizon.update_inputs(world.season(), atlas.is_changed(), settings);
+        horizon.update_inputs(
+            world.season(),
+            atlas.is_changed(),
+            layers.routes.natural_tint,
+            settings,
+        );
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs(), &reflection);
         let fragment = overrides.0.selected(&options.graphics);
         if materials.get(&horizon.material).is_some_and(|material| material.key.fragment != fragment)
@@ -1589,6 +1608,7 @@ mod tests {
                 averages: vec![Vec3::ONE; 256].into(),
                 slots,
                 season: (0, 0),
+                natural_tint: false,
             },
             geo,
             tiles: live_only(tiles),
@@ -2201,7 +2221,7 @@ mod tests {
         let mut s = sources(true, false);
         s.options.apply_quality(Ultra);
         let plan = s.rings(Vec2::ZERO, 64);
-        h.update_inputs((0, 0), false, s.options);
+        h.update_inputs((0, 0), false, false, s.options);
         for (id, seed, flat, temperature) in [
             (1, 1, false, 0.),
             (2, 1, false, 0.),
@@ -2222,11 +2242,11 @@ mod tests {
             h.seeds = h.seeds.aligned(&plan);
             h.seeds.get(1, IVec2::ZERO, || layer(42, 8));
             h.bind_world(&mut commands, [id; 16], &world);
-            h.update_inputs((id as i32, 0), true, s.options);
+            h.update_inputs((id as i32, 0), true, false, s.options);
             assert_eq!(h.seeds.get(1, IVec2::ZERO, || panic!()).height, 42);
         }
         s.options.apply_quality(High);
-        h.update_inputs((2, 0), false, s.options);
+        h.update_inputs((2, 0), false, false, s.options);
         assert!(h.seeds.0.is_empty());
         h.seeds = h.seeds.aligned(&plan);
         h.clear(&mut commands);
@@ -2242,18 +2262,22 @@ mod tests {
             ..default()
         };
         let mut settings = HorizonOptions::default();
-        h.update_inputs((0, 0), false, settings);
+        h.update_inputs((0, 0), false, false, settings);
         assert!(h.task.is_some() && !h.rebuild);
-        h.update_inputs((0, 0), true, settings);
+        h.update_inputs((0, 0), true, false, settings);
         assert!(h.task.is_none() && h.rebuild);
         h.task = Some(executor.spawn(std::future::pending()));
-        h.update_inputs((1, 0), false, settings);
+        h.update_inputs((1, 0), false, false, settings);
         assert!(h.task.is_none());
+        h.rebuild = false;
+        h.task = Some(executor.spawn(std::future::pending()));
+        h.update_inputs((1, 0), false, true, settings);
+        assert!(h.task.is_none() && h.rebuild);
         for quality in [High, Low] {
             settings.quality = quality;
             h.rebuild = false;
             h.task = Some(executor.spawn(std::future::pending()));
-            h.update_inputs((1, 0), false, settings);
+            h.update_inputs((1, 0), false, true, settings);
             assert!(h.task.is_none() && h.rebuild);
         }
         h.task = Some(executor.spawn(std::future::pending()));

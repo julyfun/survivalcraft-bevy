@@ -40,6 +40,7 @@ fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         sun.xyz,
         sun.w,
         globals.time,
+        saturate(in.foliage),
     );
 
     if air.haze.w <= 0.0 {

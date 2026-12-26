@@ -64,12 +64,17 @@ pub(super) const PACK_WATER_ROUTE: u8 = u8::MAX;
 #[derive(Resource, Default)]
 pub struct SurfaceLayers {
     registered: Vec<SurfaceLayer>,
+    natural_tint_rules: Vec<(&'static str, &'static str)>,
     enabled: Vec<u8>,
     pack_water: bool,
     pub(super) routes: Arc<SurfaceRoutes>,
 }
 
 impl SurfaceLayers {
+    pub fn register_natural_tint(&mut self, option: &'static str, enabled_value: &'static str) {
+        self.natural_tint_rules.push((option, enabled_value));
+    }
+
     pub fn register(&mut self, layer: SurfaceLayer) {
         assert!(
             self.registered.len() < usize::from(PACK_WATER_ROUTE - 1),
@@ -96,12 +101,17 @@ impl SurfaceLayers {
             sc_client::options::FOLIAGE_LUSH.id,
         );
         let leaf_sprigs = lush_foliage && leaf_sprigs;
+        let natural_tint = self
+            .natural_tint_rules
+            .iter()
+            .any(|&(opt, val)| graphics.is_selected(opt, val));
         let active = self
             .iter()
             .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
         if self.pack_water == pack_water
             && self.routes.lush_foliage == lush_foliage
             && self.routes.leaf_sprigs == leaf_sprigs
+            && self.routes.natural_tint == natural_tint
             && active
                 .clone()
                 .map(|(id, _)| id)
@@ -112,6 +122,7 @@ impl SurfaceLayers {
         let mut routes = SurfaceRoutes {
             lush_foliage,
             leaf_sprigs,
+            natural_tint,
             ..default()
         };
         let mut enabled = Vec::new();
@@ -154,6 +165,7 @@ pub(crate) struct SurfaceRoutes {
     pub(super) fluid: [u8; 1024],
     pub(crate) lush_foliage: bool,
     pub(crate) leaf_sprigs: bool,
+    pub(crate) natural_tint: bool,
 }
 
 impl Default for SurfaceRoutes {
@@ -163,6 +175,7 @@ impl Default for SurfaceRoutes {
             fluid: [0; 1024],
             lush_foliage: false,
             leaf_sprigs: false,
+            natural_tint: false,
         }
     }
 }
@@ -202,8 +215,10 @@ impl SurfaceRoutes {
                 }
             }
         }
-        if self.lush_foliage || self.leaf_sprigs {
-            let flags = u16::from(self.lush_foliage) | (u16::from(self.leaf_sprigs) << 1);
+        if self.lush_foliage || self.leaf_sprigs || self.natural_tint {
+            let flags = u16::from(self.lush_foliage)
+                | (u16::from(self.leaf_sprigs) << 1)
+                | (u16::from(self.natural_tint) << 2);
             rules.extend([2, 0, flags]);
         }
         rules
@@ -218,6 +233,7 @@ impl SurfaceRoutes {
                 2 => {
                     routes.lush_foliage = id & 1 != 0;
                     routes.leaf_sprigs = id & 2 != 0;
+                    routes.natural_tint = id & 4 != 0;
                     continue;
                 }
                 _ => panic!("invalid terrain geometry {kind}"),

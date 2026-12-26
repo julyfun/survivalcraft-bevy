@@ -53,9 +53,9 @@ fn add_dependent_shader(
 fn color_grading() -> ColorGrading {
     ColorGrading {
         global: ColorGradingGlobal {
-            exposure: 0.02,
-            temperature: 0.005,
-            post_saturation: 1.13,
+            exposure: 0.0,
+            temperature: 0.0,
+            post_saturation: 0.96,
             ..default()
         },
         ..default()
@@ -88,7 +88,7 @@ pub fn client(app: &mut App) {
         .register(CameraEffect {
             option: SHADERPACK,
             enabled_value: COMPLEX.id,
-            tonemapping: Tonemapping::KhronosPbrNeutral,
+            tonemapping: Tonemapping::AgX,
             color_grading: color_grading(),
             bloom_intensity: 0.06,
         });
@@ -200,15 +200,15 @@ pub fn client(app: &mut App) {
         fragment: sun_hide,
     });
 
-    app.world_mut()
-        .resource_mut::<SurfaceLayers>()
-        .register(SurfaceLayer {
-            option: SHADERPACK,
-            enabled_value: COMPLEX.id,
-            geometry: Geometry::Fluid,
-            matches: sc_world::fluids::is_water,
-            fragment: water,
-            alpha: AlphaMode::Blend,
-            cull: Some(Face::Back),
-        });
+    let mut surface_layers = app.world_mut().resource_mut::<SurfaceLayers>();
+    surface_layers.register_natural_tint(SHADERPACK, COMPLEX.id);
+    surface_layers.register(SurfaceLayer {
+        option: SHADERPACK,
+        enabled_value: COMPLEX.id,
+        geometry: Geometry::Fluid,
+        matches: sc_world::fluids::is_water,
+        fragment: water,
+        alpha: AlphaMode::Blend,
+        cull: Some(Face::Back),
+    });
 }

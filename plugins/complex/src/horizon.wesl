@@ -98,6 +98,7 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
         sun.xyz,
         sun.w,
         globals.time,
+        0.0,
     );
     let final_rgb = complex_atmosphere::apply_aerial_linear(
         lit,

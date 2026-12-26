@@ -1136,6 +1136,7 @@ impl<'a> BlockMesher<'a> {
             }))
         });
         if let Some(shape) = sc_world::shapes::variant(value) {
+            let natural_tint = self.natural_tint();
             let out = self.output(!matches!(id, 226 | 229));
             let offset = out.pos.len() as u32;
             let paint = sc_world::shapes::paint(value);
@@ -1189,7 +1190,7 @@ impl<'a> BlockMesher<'a> {
                         base_color[3],
                     ]
                 } else if id == 87 {
-                    let tint = world.tint_at(cell, 8, true);
+                    let tint = terrain_tint_at(world, cell, 8, true, natural_tint);
                     [
                         tint[0] * base_color[0],
                         tint[1] * base_color[1],
@@ -1244,15 +1245,17 @@ impl<'a> BlockMesher<'a> {
             }
         }
         let pumpkin = matches!(id, 131 | 244);
-        let (lush_foliage, leaf_sprigs) = match self.layout {
-            MeshLayout::Terrain(routes) => (routes.lush_foliage, routes.leaf_sprigs),
-            MeshLayout::Unified => (false, false),
+        let (lush_foliage, leaf_sprigs, natural_tint) = match self.layout {
+            MeshLayout::Terrain(routes) => {
+                (routes.lush_foliage, routes.leaf_sprigs, routes.natural_tint)
+            }
+            MeshLayout::Unified => (false, false, false),
         };
         if id == 197 {
             let out = self.output(true);
             let face = (data & 3) as usize;
 
-            let tint = world.tint_at(cell, 197, true);
+            let tint = terrain_tint_at(world, cell, 197, true, natural_tint);
             let intensity = sample_light(world.display_light_at(cell)) * FACE_SHADE[OPPOSITE[face]];
             let base = out.pos.len() as u32;
             for (i, corner) in CORNERS[face].iter().enumerate() {
@@ -1276,7 +1279,7 @@ impl<'a> BlockMesher<'a> {
             return;
         }
 
-        let fixed = fixed_material(value, cell, || world.climate_at(cell));
+        let fixed = fixed_material(value, cell, natural_tint, || world.climate_at(cell));
         let plant = pumpkin || sc_world::raycast::cross(id);
         let water_plant = matches!(id, 232 | 233);
         let cube_is_opaque = !plant
@@ -1334,7 +1337,7 @@ impl<'a> BlockMesher<'a> {
                     face,
                     plant,
                     fluid_surface.map(|s| s.texture_offset),
-                    |id, top| world.tint_at(cell, id, top),
+                    |id, top| terrain_tint_at(world, cell, id, top, natural_tint),
                 )
             });
             let face_factor = if plant { 1. } else { FACE_SHADE[face] };
@@ -1410,9 +1413,14 @@ impl<'a> BlockMesher<'a> {
                 }
                 .max(sc_world::lighting::emitted(value));
                 let vertex_tint = if id == 8 && face == 4 {
-                    world.tint_at(cell + IVec3::new(dx, 0, dz), id, true)
+                    terrain_tint_at(world, cell + IVec3::new(dx, 0, dz), id, true, natural_tint)
                 } else {
                     tint
+                };
+                let root_ao = if lush_foliage && plant && !pumpkin && dy == 0 {
+                    ROOT_AO
+                } else {
+                    1.
                 };
                 let sway = if !lush_foliage {
                     0.
@@ -1423,7 +1431,7 @@ impl<'a> BlockMesher<'a> {
                 } else {
                     0.
                 };
-                out.push_color_sway(vertex_tint, sample_light(level) * face_factor, sway);
+                out.push_color_sway(vertex_tint, sample_light(level) * face_factor * root_ao, sway);
             }
             let tris = if !plant && matches!(face, 1 | 2 | 4) {
                 // The diagonal also controls interpolation across non-planar fluid tops.
@@ -1489,7 +1497,7 @@ impl<'a> BlockMesher<'a> {
                 let yaw = unit(24) * std::f32::consts::PI;
                 let half_w = 0.31 + 0.07 * unit(4);
                 let height = 0.38 + 0.14 * unit(12);
-                let tint = world.tint_at(cell, 8, true);
+                let tint = terrain_tint_at(world, cell, 8, true, self.natural_tint());
                 let intensity = sample_light(world.light_at(cell + IVec3::Y)) * 0.96;
                 let out = self.output(true);
                 let center = origin + Vec3::new(cx, 1., cz);
@@ -1499,8 +1507,8 @@ impl<'a> BlockMesher<'a> {
                     out.push_double_sided_quad(
                         84,
                         [
-                            (center - dir, pad, 1. - pad, tint, intensity, 0.),
-                            (center + dir, 1. - pad, 1. - pad, tint, intensity, 0.),
+                            (center - dir, pad, 1. - pad, tint, intensity * ROOT_AO, 0.),
+                            (center + dir, 1. - pad, 1. - pad, tint, intensity * ROOT_AO, 0.),
                             (center + dir + Vec3::Y * height, 1. - pad, pad, tint, intensity, 0.72),
                             (center - dir + Vec3::Y * height, pad, pad, tint, intensity, 0.72),
                         ],
@@ -1510,6 +1518,7 @@ impl<'a> BlockMesher<'a> {
             if open_top {
                 let out_dist = 0.30 + 0.06 * unit(20);
                 let drop = 0.46 + 0.08 * unit(6);
+                let natural_tint = self.natural_tint();
                 for face in 0..4 {
                     let n_id = (neighbor(face) & 1023) as u16;
                     if n_id != 0 && !sc_world::raycast::cross(n_id) {
@@ -1522,17 +1531,17 @@ impl<'a> BlockMesher<'a> {
                     let r1 = origin + IVec3::from_array(c2).as_vec3() + n * 0.008;
                     let t0 = r0 + n * out_dist - Vec3::Y * drop;
                     let t1 = r1 + n * out_dist - Vec3::Y * drop;
-                    let tint0 = world.tint_at(cell + IVec3::new(c3[0], 0, c3[2]), 8, true);
-                    let tint1 = world.tint_at(cell + IVec3::new(c2[0], 0, c2[2]), 8, true);
-                    let l0 = sample_light(corner_level(IVec3::new(c3[0], 1, c3[2]), face)) * 0.92;
-                    let l1 = sample_light(corner_level(IVec3::new(c2[0], 1, c2[2]), face)) * 0.92;
+                    let tint0 = terrain_tint_at(world, cell + IVec3::new(c3[0], 0, c3[2]), 8, true, natural_tint);
+                    let tint1 = terrain_tint_at(world, cell + IVec3::new(c2[0], 0, c2[2]), 8, true, natural_tint);
+                    let l0 = sample_light(corner_level(IVec3::new(c3[0], 1, c3[2]), face));
+                    let l1 = sample_light(corner_level(IVec3::new(c2[0], 1, c2[2]), face));
                     self.output(true).push_double_sided_quad(
                         84,
                         [
-                            (r0, pad, 1. - pad, tint0, l0, 0.),
-                            (r1, 1. - pad, 1. - pad, tint1, l1, 0.),
-                            (t1, 1. - pad, pad, tint1, l1, 0.55),
-                            (t0, pad, pad, tint0, l0, 0.55),
+                            (r0, pad, 1. - pad, tint0, l0 * 0.88, 0.),
+                            (r1, 1. - pad, 1. - pad, tint1, l1 * 0.88, 0.),
+                            (t1, 1. - pad, pad, tint1, l1 * 0.76, 0.55),
+                            (t0, pad, pad, tint0, l0 * 0.76, 0.55),
                         ],
                     );
                 }
@@ -1544,23 +1553,30 @@ impl<'a> BlockMesher<'a> {
         if leaf_sprigs
             && crate::leaves::supported(value)
             && (!crate::leaves::deciduous(value) || ((value >> 17) & 3) != 2)
-            && (0..6).any(|f| (neighbor(f) & 1023) == 0)
         {
+            let (mut sum, mut count) = (0u32, 0u32);
+            for (f, &normal) in NORMALS.iter().enumerate() {
+                if (neighbor(f) & 1023) == 0 {
+                    sum += u32::from(world.light_at(cell + normal));
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                return;
+            }
             let sprig_slot = match crate::leaves::tile(value) {
                 52 => 123,
                 107 => 139,
                 _ => 155,
             };
+            let natural_tint = self.natural_tint();
             let base_tint = world
                 .climate_at(cell)
-                .map_or([1.; 4], |(t, h)| sc_world::terrain::tint_color(id, t, h, cell.y, true));
+                .map_or([1.; 4], |(t, h)| {
+                    terrain_tint_color(id, t, h, cell.y, true, natural_tint)
+                });
             let tint = crate::leaves::color(value, base_tint, Some(cell));
-            let max_light = (0..6)
-                .filter(|&f| (neighbor(f) & 1023) == 0)
-                .map(|f| world.light_at(cell + NORMALS[f]))
-                .max()
-                .unwrap_or_else(|| world.light_at(cell));
-            let intensity = sample_light(max_light) * 0.94;
+            let intensity = sample_light((sum / count) as u8) * 0.90;
             let yaw = unit(8) * std::f32::consts::TAU;
             let center = origin + Vec3::splat(0.5);
             let half = 0.72;
@@ -1572,8 +1588,8 @@ impl<'a> BlockMesher<'a> {
                 out.push_double_sided_quad(
                     sprig_slot,
                     [
-                        (center - right - up, pad, 1. - pad, tint, intensity, 0.90),
-                        (center + right - up, 1. - pad, 1. - pad, tint, intensity, 0.90),
+                        (center - right - up, pad, 1. - pad, tint, intensity * 0.86, 0.90),
+                        (center + right - up, 1. - pad, 1. - pad, tint, intensity * 0.86, 0.90),
                         (center + right + up, 1. - pad, pad, tint, intensity, 0.90),
                         (center - right + up, pad, pad, tint, intensity, 0.90),
                     ],
@@ -1581,10 +1597,77 @@ impl<'a> BlockMesher<'a> {
             }
         }
     }
+
+    #[inline]
+    fn natural_tint(&self) -> bool {
+        match self.layout {
+            MeshLayout::Terrain(routes) => routes.natural_tint,
+            MeshLayout::Unified => false,
+        }
+    }
 }
+
+const ROOT_AO: f32 = 0.68;
+
+/// Natural vegetation biome palette aligned with realistic forest colors (leaves `sc_world` untouched).
+pub(crate) fn natural_tint_srgb(id: u16, t: u8, h: u8, y: i32, top: bool) -> [u8; 3] {
+    let colors = match (id, top) {
+        (8, true) | (19, _) => [
+            [136, 162, 148],
+            [178, 171, 102],
+            [136, 162, 148],
+            [124, 173, 90],
+        ],
+        (12, _) => [[100, 144, 114], [156, 152, 76], [100, 144, 114], [88, 138, 67]],
+        (13, _) => [[98, 154, 104], [160, 128, 72], [96, 164, 108], [118, 162, 86]],
+        (14, _) => [[92, 132, 126], [126, 146, 78], [92, 132, 126], [66, 112, 78]],
+        (225, _) => [[88, 124, 134], [118, 136, 80], [86, 124, 134], [62, 106, 74]],
+        (256, _) => [
+            [132, 158, 146],
+            [148, 158, 140],
+            [132, 158, 140],
+            [126, 164, 118],
+        ],
+        (263, _) => [[98, 154, 104], [160, 128, 72], [92, 158, 102], [112, 158, 84]],
+        (197, _) => [[96, 136, 120], [152, 146, 76], [96, 136, 120], [78, 126, 62]],
+        _ => return sc_world::terrain::tint_srgb(id, t, h, y, top),
+    };
+    let adjustment = (if y > 64 {
+        -0.0008 * ((y - 64) * (y - 64)) as f32
+    } else {
+        0.1 * (64 - y) as f32
+    })
+    .round_ties_even() as i32;
+    let t = ((t as i32 + adjustment) as f32 / 8.).clamp(0., 1.);
+    let h = ((h as f32 - 4.) / 10.).clamp(0., 1.);
+    std::array::from_fn(|i| {
+        let a = (colors[0][i] as f32 + (colors[1][i] - colors[0][i]) as f32 * t) as u8;
+        let b = (colors[2][i] as f32 + (colors[3][i] - colors[2][i]) as f32 * t) as u8;
+        (a as f32 + (b as f32 - a as f32) * h) as u8
+    })
+}
+
+fn terrain_tint_color(id: u16, t: u8, h: u8, y: i32, top: bool, natural: bool) -> [f32; 4] {
+    if !natural {
+        return sc_world::terrain::tint_color(id, t, h, y, top);
+    }
+    let [r, g, b] = natural_tint_srgb(id, t, h, y, top);
+    Color::srgb_u8(r, g, b).to_linear().to_f32_array()
+}
+
+fn terrain_tint_at(world: &Terrain, cell: IVec3, id: u16, top: bool, natural: bool) -> [f32; 4] {
+    if !natural {
+        return world.tint_at(cell, id, top);
+    }
+    world.climate_at(cell).map_or([1.; 4], |(t, h)| {
+        terrain_tint_color(id, t, h, cell.y, top, true)
+    })
+}
+
 fn fixed_material(
     value: u32,
     cell: IVec3,
+    natural_tint: bool,
     climate: impl FnOnce() -> Option<(u8, u8)>,
 ) -> Option<(u32, [f32; 4])> {
     let id = (value & 1023) as u16;
@@ -1606,7 +1689,7 @@ fn fixed_material(
         }
         _ if crate::leaves::supported(value) => {
             let tint = climate().map_or([1.; 4], |(t, h)| {
-                sc_world::terrain::tint_color(id, t, h, cell.y, true)
+                terrain_tint_color(id, t, h, cell.y, true, natural_tint)
             });
             Some((
                 crate::leaves::tile(value),
@@ -1930,10 +2013,11 @@ fn lush_foliage_emits_lawn_tufts_edge_skirts_and_sway_without_affecting_default_
     let routes = SurfaceRoutes {
         lush_foliage: true,
         leaf_sprigs: true,
+        natural_tint: true,
         ..default()
     };
     let rt = SurfaceRoutes::from_sparse(&routes.sparse());
-    assert!(rt.lush_foliage && rt.leaf_sprigs);
+    assert!(rt.lush_foliage && rt.leaf_sprigs && rt.natural_tint);
     let lush = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &rt);
     let opaque = lush.mesh(LayerId::Opaque).unwrap();
     let cutout = lush.mesh(LayerId::Cutout).unwrap();

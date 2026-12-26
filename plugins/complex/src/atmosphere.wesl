@@ -355,21 +355,6 @@ fn render_clouds(
     return vec4<f32>(blended * final_alpha, final_alpha);
 }
 
-fn boost_vibrancy_linear(rgb: vec3<f32>, amount: f32) -> vec3<f32> {
-    var c = rgb;
-    let green_dom = saturate((c.g - max(c.b * 1.25, c.r * 0.55)) / max(c.g, 1e-3));
-    // Keep warm golden-olive chlorophyll energy so grass and oak crowns never clip into neon #00FF00.
-    c = vec3<f32>(
-        max(c.r, c.g * 0.21 * green_dom),
-        c.g * (1.0 + 0.04 * green_dom),
-        c.b + c.g * 0.028 * green_dom,
-    );
-    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let peak = max(max(c.r, c.g), c.b);
-    let midtone_mask = 1.0 - smoothstep(0.48, 0.85, peak);
-    return max(mix(vec3<f32>(luma), c, 1.0 + amount * midtone_mask), vec3<f32>(0.0));
-}
-
 // Identical directional sun/sky + cloud-shadow lighting on near and horizon terrain.
 fn shade_terrain_linear(
     base_linear: vec3<f32>,
@@ -378,30 +363,37 @@ fn shade_terrain_linear(
     sun_dir: vec3<f32>,
     sun_power: f32,
     time: f32,
+    foliage: f32,
 ) -> vec3<f32> {
-    let vibrant = boost_vibrancy_linear(base_linear, 0.14);
     let day = smoothstep(-0.04, 0.20, sun_dir.y);
     let above_ground = smoothstep(44.0, 58.0, world.y);
     // Gentle sky-hemisphere ambient lift keeps dark conifers and shaded cliffs readable instead of pitch black.
-    let luma = dot(vibrant, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let dark_lift = vec3<f32>(0.005, 0.012, 0.011) * (1.0 - smoothstep(0.004, 0.065, luma)) * day * above_ground;
-    let lifted = vibrant + dark_lift;
+    let luma = dot(base_linear, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dark_lift = vec3<f32>(0.005, 0.009, 0.008) * (1.0 - smoothstep(0.004, 0.065, luma)) * day * above_ground;
+    let lifted = base_linear + dark_lift;
 
     let sun_weight = day * sun_power * above_ground;
     if sun_weight <= 0.001 {
         return lifted;
     }
     let cloud_vis = cloud_transmittance(world, sun_dir, time);
-    let ndotl = saturate(dot(face_normal, sun_dir));
     let sun_patch = smoothstep(0.28, 0.94, cloud_vis);
-    let slope_sun = (0.34 + 0.66 * smoothstep(0.0, 0.66, ndotl)) * sun_patch;
-    let cool_shadow = vec3<f32>(0.50, 0.68, 0.95);
+    let raw_ndotl = dot(face_normal, sun_dir);
+    let solid_diffuse = smoothstep(0.0, 0.66, saturate(raw_ndotl));
+    // Crossed grass and outer sprigs have near-vertical plane normals; bias upward and wrap both sides.
+    let is_vertical_card = 1.0 - smoothstep(0.15, 0.45, abs(face_normal.y));
+    let eff_n = normalize(mix(face_normal, vec3<f32>(0.0, 1.0, 0.0), is_vertical_card * 0.72));
+    let wrapped = saturate((dot(eff_n, sun_dir) + 0.55) / 1.55);
+    let back_trans = saturate(-raw_ndotl) * 0.28 * is_vertical_card;
+    let foliage_diffuse = saturate(wrapped + back_trans);
+    let diffuse = mix(solid_diffuse, foliage_diffuse, saturate(foliage));
+    let slope_sun = (0.36 + 0.64 * diffuse) * sun_patch;
+    let cool_shadow = vec3<f32>(0.54, 0.69, 0.92);
     let low_sun = 1.0 - smoothstep(0.08, 0.48, sun_dir.y);
-    let warm_direct = mix(vec3<f32>(1.26, 1.18, 1.01), vec3<f32>(1.50, 1.06, 0.68), low_sun);
+    let warm_direct = mix(vec3<f32>(1.22, 1.15, 1.00), vec3<f32>(1.45, 1.05, 0.70), low_sun);
     let factor = mix(vec3<f32>(1.0), mix(cool_shadow, warm_direct, slope_sun), sun_weight);
-    let raw_lit = lifted * factor;
-    // Soft highlight shoulder prevents high-albedo snow and sand from blowing out to pure white.
-    return raw_lit / (vec3<f32>(1.0) + max(raw_lit - vec3<f32>(0.64), vec3<f32>(0.0)) * 0.48);
+    // AgX tonemapping handles highlight desaturation and roll-off without manual shoulders.
+    return lifted * factor;
 }
 
 // Progressive two-tone aerial perspective: crisp foreground, cool Rayleigh valley depth, warm golden horizon melt.

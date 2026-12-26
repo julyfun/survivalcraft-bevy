@@ -195,6 +195,28 @@ def to_grayscale(rgba: np.ndarray, target_mean: float) -> np.ndarray:
     return out
 
 
+def to_neutral_tintable(rgba: np.ndarray, target_mean: float, keep_chroma: float = 0.35) -> np.ndarray:
+    """Cancel average Patrix tint-compensation bias while keeping subtle blade/leaf micro-hue variation."""
+    out = rgba.copy()
+    gray = luminance(out[:, :, :3])
+    mask = out[:, :, 3] > 0.05
+    if np.any(mask):
+        g_mean = float(gray[mask].mean())
+        if g_mean > 1e-4:
+            norm_gray = gray * ((target_mean / 255.0) / g_mean)
+        else:
+            norm_gray = gray
+        if keep_chroma > 0.0:
+            chroma = out[:, :, :3] / np.maximum(gray[:, :, None], 1e-3)
+            c_mean = chroma[mask].mean(axis=0)
+            c_norm = np.clip(chroma / np.maximum(c_mean[None, None, :], 1e-3), 0.4, 1.8)
+            tint = 1.0 + keep_chroma * (c_norm - 1.0)
+            out[:, :, :3] = np.clip(norm_gray[:, :, None] * tint, 0.0, 1.0)
+        else:
+            out[:, :, :3] = np.clip(norm_gray[:, :, None], 0.0, 1.0)
+    return out
+
+
 def alpha_over(bg: np.ndarray, fg: np.ndarray) -> np.ndarray:
     out = np.zeros_like(bg)
     fa = fg[:, :, 3:4]
@@ -216,12 +238,13 @@ def scale_mean_rgb(rgba: np.ndarray, target_mean: float) -> np.ndarray:
     return out
 
 
-def thicken_leaf(rgba: np.ndarray, target_mean: float, bg_scale: float = 0.72) -> np.ndarray:
-    # Patrix leaves assume bushy multi-quad MC models; layer a shifted darkened copy underneath.
+def thicken_leaf(rgba: np.ndarray, target_mean: float, bg_scale: float = 0.72, bg_alpha: float = 0.45) -> np.ndarray:
+    # Patrix leaves assume bushy multi-quad MC models; layer a light darkened copy underneath without choking gaps.
     back = np.roll(rgba, shift=(TILE // 2, TILE // 2), axis=(0, 1)).copy()
     back[:, :, :3] *= bg_scale
+    back[:, :, 3] *= bg_alpha
     layered = alpha_over(back, rgba)
-    return to_grayscale(layered, target_mean)
+    return to_neutral_tintable(layered, target_mean, keep_chroma=0.35)
 
 
 def build_grass_side(archive, dirt: np.ndarray) -> np.ndarray:
@@ -347,11 +370,21 @@ def main():
             ("short_grass", "assets/minecraft/optifine/ctm/patrix/grass/plant/short/4.png"),
         )
         short_grass_raw = load_rgba(archive, short_grass_path or "short_grass")
-        if archive.has(resolve_path("tall_grass_bottom")):
-            tall_grass_85 = alpha_over(
-                load_rgba(archive, "tall_grass_bottom"),
-                short_grass_raw,
+        if archive.has(resolve_path("tall_grass_bottom")) and archive.has(resolve_path("tall_grass_top")):
+            bottom = load_rgba(archive, "tall_grass_bottom")
+            top = load_rgba(archive, "tall_grass_top")
+            stacked = np.concatenate([top, bottom], axis=0)
+            tall_grass_85 = (
+                np.asarray(
+                    Image.fromarray(np.clip(np.round(stacked * 255.0), 0, 255).astype(np.uint8), "RGBA").resize(
+                        (TILE, TILE), Image.Resampling.LANCZOS
+                    ),
+                    dtype=np.float32,
+                )
+                / 255.0
             )
+        elif archive.has(resolve_path("tall_grass_bottom")):
+            tall_grass_85 = load_rgba(archive, "tall_grass_bottom")
         else:
             tg_path = first_existing(archive, ("bush", "tall_grass_top"))
             tall_grass_85 = load_rgba(archive, tg_path or "tall_grass_top")
@@ -365,10 +398,10 @@ def main():
             37: load_with_ao(archive, "farmland"),
             53: load_with_ao(archive, "farmland_moist"),
             # Grass & Ground Plants
-            0: to_grayscale(load_with_ao(archive, grass_top_path or "grass_block_top"), 147.0),
+            0: to_neutral_tintable(load_with_ao(archive, grass_top_path or "grass_block_top"), 147.0, keep_chroma=0.32),
             3: build_grass_side(archive, dirt),
-            84: to_grayscale(short_grass_raw, 122.0),
-            85: to_grayscale(tall_grass_85, 125.0),
+            84: to_neutral_tintable(short_grass_raw, 128.0, keep_chroma=0.40),
+            85: to_neutral_tintable(tall_grass_85, 128.0, keep_chroma=0.40),
             10: to_grayscale(load_rgba(archive, "vine"), 105.0),
             12: load_rgba(archive, "poppy"),
             13: load_rgba(archive, "allium"),
@@ -421,7 +454,7 @@ def main():
             (155, "assets/minecraft/textures/block/extra/spruce_leaves_extra.png", 120.0),
         ):
             if archive.has(rel):
-                slots[slot] = to_grayscale(load_rgba(archive, rel), mean)
+                slots[slot] = to_neutral_tintable(load_rgba(archive, rel), mean, keep_chroma=0.35)
 
         # Stone, Sand, Gravel, Ores, Bricks, Snow & Ice (CTM-only where base PNGs may carry watermarks).
         optional_blocks = [
