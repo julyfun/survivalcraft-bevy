@@ -165,6 +165,12 @@ impl HorizonOptions {
 
 pub const SHADERPACK: &str = "shaderpack";
 pub const SHADERPACK_LABEL: &str = "ui-setting-shaderpack";
+pub const FOLIAGE: &str = "foliage";
+pub const FOLIAGE_LABEL: &str = "ui-setting-foliage";
+pub const FOLIAGE_LUSH: Choice = Choice {
+    id: "lush",
+    label: "ui-foliage-lush",
+};
 
 #[derive(Clone, Copy)]
 pub struct Choice {
@@ -293,6 +299,10 @@ impl GraphicsOptions {
     pub fn selected(&self, id: &str) -> Choice {
         let (slot, index) = self.current(id);
         slot.choices[index]
+    }
+
+    pub fn is_selected(&self, id: &str, value: &str) -> bool {
+        self.registered.contains_key(id) && self.selected(id).id == value
     }
 
     pub fn cycle(&mut self, id: &str) {

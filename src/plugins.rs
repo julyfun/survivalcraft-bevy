@@ -18,6 +18,13 @@ pub(super) fn register() {
 
 #[cfg(feature = "client")]
 pub(super) fn install_client(_app: &mut bevy::app::App) {
+    _app.world_mut()
+        .resource_mut::<sc_client::options::Options>()
+        .graphics
+        .set_default(
+            sc_client::options::FOLIAGE,
+            sc_client::options::FOLIAGE_LUSH.id,
+        );
     #[cfg(feature = "dawnlight")]
     {
         use sc_dawnlight::DAWNLIGHT;

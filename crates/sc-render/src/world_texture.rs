@@ -14,6 +14,7 @@ pub struct WorldAtlas {
     pub image: Handle<Image>,
     pub source: Handle<Image>,
     pub source_pixels: Vec<u8>,
+    pub has_leaf_sprigs: bool,
     pub(crate) averages: std::sync::Arc<[Vec3]>,
 }
 impl WorldAtlas {
@@ -30,6 +31,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
         image,
         source,
         source_pixels: Vec::new(),
+        has_leaf_sprigs: false,
         averages: default(),
     });
 }
@@ -140,6 +142,34 @@ fn touch_matching<M: Asset>(
     }
 }
 
+/// Checks whether the verified-unused leaf sprig slots (123 oak, 139 birch, 155 spruce)
+/// carry cutout sprite texels (both opaque and transparent pixels) in the active terrain atlas.
+pub fn has_leaf_sprigs(pixels: &[u8], width: usize) -> bool {
+    if width < 32 || !width.is_multiple_of(16) || pixels.len() < width * width * 4 {
+        return false;
+    }
+    let tile = width / 16;
+    [123usize, 139, 155].into_iter().all(|slot| {
+        let x0 = (slot % 16) * tile;
+        let y0 = (slot / 16) * tile;
+        let (mut has_opaque, mut has_clear) = (false, false);
+        for dy in 0..tile {
+            let row = ((y0 + dy) * width + x0) * 4;
+            for rgba in pixels[row..row + tile * 4].chunks_exact(4) {
+                if rgba[3] > 90 {
+                    has_opaque = true;
+                } else {
+                    has_clear = true;
+                }
+                if has_opaque && has_clear {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct DependentMaterials<'w> {
     terrain: Option<ResMut<'w, Assets<crate::render::TerrainMaterial>>>,
@@ -172,17 +202,20 @@ pub fn loaded(
     }
     let replaced_atlas = if refresh && let Some(image) = images.get(&atlas.source) {
         let had_previous = !atlas.source_pixels.is_empty();
+        let source_pixels = image.data.clone();
         let mut filtered = image.clone();
         match prepare(&mut filtered) {
             Ok(averages) => {
-                if let Some(data) = &image.data {
-                    atlas.source_pixels.clone_from(data);
-                }
+                let width = filtered.texture_descriptor.size.width as usize;
                 if let Err(error) = images.insert(atlas.image.id(), filtered) {
                     warn!("Cannot replace filtered terrain atlas: {error}");
                     false
                 } else {
+                    if let Some(data) = source_pixels {
+                        atlas.source_pixels = data;
+                    }
                     atlas.averages = averages.into();
+                    atlas.has_leaf_sprigs = has_leaf_sprigs(&atlas.source_pixels, width);
                     had_previous
                 }
             }
@@ -308,6 +341,7 @@ fn only_source_events_replace_the_palette() {
             image: image.clone(),
             source: source.clone(),
             source_pixels: vec![],
+            has_leaf_sprigs: false,
             averages: default(),
         })
         .add_systems(Update, loaded);
@@ -321,4 +355,79 @@ fn only_source_events_replace_the_palette() {
         let current = &app.world().resource::<WorldAtlas>().averages;
         assert_eq!(std::sync::Arc::ptr_eq(&first, current), handle == &image);
     }
+}
+
+#[test]
+fn leaf_sprig_detection_requires_cutout_slots_and_tracks_atlas_replacement() {
+    let width = 32usize;
+    let tile = width / 16;
+    let make_pixels = |mode: u8| {
+        let mut px = vec![0u8; width * width * 4];
+        for slot in [123usize, 139, 155] {
+            let x0 = (slot % 16) * tile;
+            let y0 = (slot / 16) * tile;
+            for dy in 0..tile {
+                for dx in 0..tile {
+                    let i = ((y0 + dy) * width + x0 + dx) * 4;
+                    px[i + 3] = match mode {
+                        0 => 0,                                  // empty
+                        1 => 255,                                // fully opaque (unrelated pack)
+                        _ => if dx == 0 && dy == 0 { 255 } else { 0 }, // mixed cutout sprite
+                    };
+                }
+            }
+        }
+        px
+    };
+    assert!(!has_leaf_sprigs(&make_pixels(0), width));
+    assert!(!has_leaf_sprigs(&make_pixels(1), width));
+    assert!(has_leaf_sprigs(&make_pixels(2), width));
+
+    let make_img = |mode: u8| {
+        Image::new(
+            bevy::render::render_resource::Extent3d {
+                width: width as u32,
+                height: width as u32,
+                depth_or_array_layers: 1,
+            },
+            bevy::render::render_resource::TextureDimension::D2,
+            make_pixels(mode),
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        )
+    };
+    let mut images = Assets::<Image>::default();
+    let source = images.add(make_img(2));
+    let image = images.reserve_handle();
+    let mut app = App::new();
+    app.add_message::<AssetEvent<Image>>()
+        .insert_resource(images)
+        .insert_resource(WorldAtlas {
+            image,
+            source: source.clone(),
+            source_pixels: vec![],
+            has_leaf_sprigs: false,
+            averages: default(),
+        })
+        .add_systems(Update, loaded);
+    app.update();
+    assert!(app.world().resource::<WorldAtlas>().has_leaf_sprigs);
+
+    let _ = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(source.id(), make_img(0));
+    app.world_mut()
+        .write_message(AssetEvent::Modified { id: source.id() });
+    app.update();
+    assert!(!app.world().resource::<WorldAtlas>().has_leaf_sprigs);
+
+    let _ = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(source.id(), make_img(2));
+    app.world_mut()
+        .write_message(AssetEvent::Modified { id: source.id() });
+    app.update();
+    assert!(app.world().resource::<WorldAtlas>().has_leaf_sprigs);
 }

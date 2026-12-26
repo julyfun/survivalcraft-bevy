@@ -329,6 +329,7 @@ fn moving_piston_rebuilds_geometry_at_a_fixed_anchor() {
         image: default(),
         source: default(),
         source_pixels: vec![],
+        has_leaf_sprigs: false,
         averages: default(),
     });
     world.init_resource::<Presentation>();

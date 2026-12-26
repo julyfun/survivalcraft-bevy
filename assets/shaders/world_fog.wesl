@@ -44,7 +44,9 @@ fn terrain_surface(v: TerrainVertex, world: vec3<f32>) -> TerrainSurface {
     @if(TERRAIN_LIGHT) {
         let weight = f32(tag & 255u) / 255.0;
         let rgb = mix(v.target_color.rgb, v.previous_color.rgb, weight);
-        color = vec4<f32>(srgb_to_linear(rgb), v.target_color.a);
+        // Packed alpha bytes [128, 255) encode GPU foliage wind sway; restore exact 1.0 alpha.
+        let alpha = select(v.target_color.a, 1.0, v.target_color.a >= 0.5);
+        color = vec4<f32>(srgb_to_linear(rgb), alpha);
     }
     return TerrainSurface(position_world_to_clip(world), world, v.uv, color, bitcast<f32>(tag & ~255u));
 }

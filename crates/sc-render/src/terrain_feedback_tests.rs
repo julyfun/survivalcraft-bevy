@@ -582,7 +582,7 @@ fn fluid_layer() -> SurfaceLayer {
 fn water_layer_only_moves_liquid_faces() {
     let mut layers = SurfaceLayers::default();
     layers.register(fluid_layer());
-    layers.update(&water_options(), false);
+    layers.update(&water_options(), false, false);
     for id in [18, 226, 229, 232, 233, 92] {
         let mut world = empty();
         world.edit(IVec3::new(8, 90, 8), id);
@@ -644,9 +644,9 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     graphics.register(LEAVES, LEAVES, dynamic);
     graphics.cycle(LEAVES);
     assert_eq!(graphics.slots().count(), 2);
-    assert!(layers.update(&graphics, false));
+    assert!(layers.update(&graphics, false, false));
     let before = layers.routes.clone();
-    assert!(!layers.update(&graphics, false));
+    assert!(!layers.update(&graphics, false, false));
     assert!(Arc::ptr_eq(&before, &layers.routes));
     let mut world = empty();
     for (x, id) in [(2, 12), (4, 14), (6, 18)] {
@@ -660,7 +660,7 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     }
     for (option, water, leaves) in [(WATER, 0, 2), (LEAVES, 0, 0), (WATER, 1, 0), (LEAVES, 1, 2)] {
         graphics.cycle(option);
-        assert!(layers.update(&graphics, false));
+        assert!(layers.update(&graphics, false, false));
         assert_eq!(layers.routes.fluid[18], water);
         assert_eq!(layers.routes.cube[12], leaves);
     }
@@ -677,15 +677,15 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     for id in ids {
         assert_eq!(LayerId::from_code(id.code()), id);
     }
-    assert!(layers.update(&graphics, true));
+    assert!(layers.update(&graphics, true, false));
     assert_eq!(layers.routes.fluid[18], layers::PACK_WATER_ROUTE);
     let pack_routes = SurfaceRoutes::from_sparse(&layers.routes.sparse());
     assert_eq!(pack_routes.fluid[18], layers::PACK_WATER_ROUTE);
     let water_chunk = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &pack_routes);
     assert_eq!(water_chunk.mesh(LayerId::PackWater).unwrap().count_vertices(), 24);
     assert!(water_chunk.mesh(LayerId::Plugin(1)).is_none());
-    assert!(!layers.update(&graphics, true));
-    assert!(layers.update(&graphics, false));
+    assert!(!layers.update(&graphics, true, false));
+    assert!(layers.update(&graphics, false, false));
     assert_eq!(layers.routes.fluid[18], 1);
 }
 
@@ -706,11 +706,11 @@ fn water_choices_share_one_slot_and_route_exclusively() {
     }
     assert!(graphics.slots().eq([(WATER, WATER)]));
     assert_eq!(graphics.selected(WATER).id, "vanilla");
-    assert!(!layers.update(&graphics, false));
+    assert!(!layers.update(&graphics, false, false));
     for (value, route) in [(DAWN.id, 1), (stylized.id, 2), ("vanilla", 0)] {
         graphics.cycle(WATER);
         assert_eq!(graphics.selected(WATER).id, value);
-        assert!(layers.update(&graphics, false));
+        assert!(layers.update(&graphics, false, false));
         assert_eq!(layers.routes.fluid[18], route);
     }
     assert_eq!(
@@ -730,9 +730,9 @@ fn overlapping_active_routes_are_rejected() {
     });
     let mut graphics = water_options();
     graphics.register("other", "other", DAWN);
-    layers.update(&graphics, false);
+    layers.update(&graphics, false, false);
     graphics.cycle("other");
-    layers.update(&graphics, false);
+    layers.update(&graphics, false, false);
 }
 
 #[test]

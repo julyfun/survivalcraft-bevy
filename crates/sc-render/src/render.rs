@@ -47,6 +47,19 @@ const ATTRIBUTE_PREVIOUS_COLOR: MeshVertexAttribute =
     MeshVertexAttribute::new("ScbPreviousColor", 988_540_918, VertexFormat::Unorm8x4);
 
 pub fn install(app: &mut App) {
+    if app
+        .world()
+        .contains_resource::<sc_client::options::Options>()
+    {
+        app.world_mut()
+            .resource_mut::<sc_client::options::Options>()
+            .graphics
+            .register(
+                sc_client::options::FOLIAGE,
+                sc_client::options::FOLIAGE_LABEL,
+                sc_client::options::FOLIAGE_LUSH,
+            );
+    }
     app.init_resource::<SurfaceLayers>()
         .init_resource::<TerrainOverrides>()
         .init_resource::<HorizonOverrides>()
@@ -723,12 +736,42 @@ impl MeshBuilder {
 
     #[inline]
     fn push_color(&mut self, color: [f32; 4], intensity: f32) {
+        self.push_color_sway(color, intensity, 0.);
+    }
+
+    #[inline]
+    fn push_color_sway(&mut self, color: [f32; 4], intensity: f32, sway: f32) {
         if self.compact {
-            self.packed_colors
-                .push(lit_srgb(color, intensity).to_u8_array());
+            let mut rgba = lit_srgb(color, intensity).to_u8_array();
+            if sway > 0. {
+                // Pack sway weight into alpha [128, 255); world_fog restores exact 1.0 alpha.
+                rgba[3] = (255. - sway.clamp(0., 1.) * 127.).round() as u8;
+            } else {
+                debug_assert!(
+                    rgba[3] < 128 || rgba[3] == 255,
+                    "terrain alpha {} collides with reserved sway range [128, 255)",
+                    rgba[3]
+                );
+            }
+            self.packed_colors.push(rgba);
         } else {
             self.colors.push(lit_color(color, intensity));
         }
+    }
+
+    fn push_double_sided_quad(
+        &mut self,
+        slot: u32,
+        verts: [(Vec3, f32, f32, [f32; 4], f32, f32); 4],
+    ) {
+        let base = self.pos.len() as u32;
+        for (p, u, v, tint, lum, sway) in verts {
+            self.pos.push(p.to_array());
+            self.uv.push(sc_world::fluids::atlas_uv(slot, u, v, false));
+            self.push_color_sway(tint, lum, sway);
+        }
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
     }
 
     fn finish(mut self) -> Mesh {
@@ -1201,6 +1244,10 @@ impl<'a> BlockMesher<'a> {
             }
         }
         let pumpkin = matches!(id, 131 | 244);
+        let (lush_foliage, leaf_sprigs) = match self.layout {
+            MeshLayout::Terrain(routes) => (routes.lush_foliage, routes.leaf_sprigs),
+            MeshLayout::Unified => (false, false),
+        };
         if id == 197 {
             let out = self.output(true);
             let face = (data & 3) as usize;
@@ -1367,7 +1414,16 @@ impl<'a> BlockMesher<'a> {
                 } else {
                     tint
                 };
-                out.push_color(vertex_tint, sample_light(level) * face_factor);
+                let sway = if !lush_foliage {
+                    0.
+                } else if plant {
+                    if dy == 1 { 0.85 } else { 0. }
+                } else if crate::leaves::supported(value) {
+                    0.45
+                } else {
+                    0.
+                };
+                out.push_color_sway(vertex_tint, sample_light(level) * face_factor, sway);
             }
             let tris = if !plant && matches!(face, 1 | 2 | 4) {
                 // The diagonal also controls interpolation across non-planar fluid tops.
@@ -1385,6 +1441,143 @@ impl<'a> BlockMesher<'a> {
                 if double_sided {
                     out.indices.extend([a, c, b]);
                 }
+            }
+        }
+        if lush_foliage {
+            self.emit_lush_foliage(
+                cell,
+                origin,
+                value,
+                leaf_sprigs,
+                &neighbor,
+                &mut corner_level,
+            );
+        }
+    }
+
+    fn emit_lush_foliage(
+        &mut self,
+        cell: IVec3,
+        origin: Vec3,
+        value: u32,
+        leaf_sprigs: bool,
+        neighbor: &impl Fn(usize) -> u32,
+        corner_level: &mut impl FnMut(IVec3, usize) -> u8,
+    ) {
+        let id = (value & 1023) as u16;
+        let data = value >> 14;
+        let world = self.world;
+        let light_table = self.light;
+        let sample_light = |level: u8| light_table[usize::from(level.min(15))];
+        let pad = 0.002;
+        let cell_hash = sc_core::noise::hash(
+            (cell.x as u32)
+                .wrapping_mul(73_856_093)
+                .wrapping_add((cell.y as u32).wrapping_mul(19_349_663))
+                .wrapping_add((cell.z as u32).wrapping_mul(83_492_791)),
+        );
+        let unit = |shift: u32| ((cell_hash >> shift) & 255) as f32 / 255.;
+
+        // (A) Short lawn grass tufts & (B) overhanging cliff-edge grass skirts on open grass blocks.
+        if id == 8 && data == 0 {
+            let above = neighbor(4);
+            let above_id = (above & 1023) as u16;
+            let open_top = !occludes(above, 5, 8) && sc_world::fluids::max_level(above_id).is_none();
+            if above == 0 && (cell_hash & 255) >= 46 {
+                let cx = 0.33 + 0.34 * unit(8);
+                let cz = 0.33 + 0.34 * unit(16);
+                let yaw = unit(24) * std::f32::consts::PI;
+                let half_w = 0.31 + 0.07 * unit(4);
+                let height = 0.38 + 0.14 * unit(12);
+                let tint = world.tint_at(cell, 8, true);
+                let intensity = sample_light(world.light_at(cell + IVec3::Y)) * 0.96;
+                let out = self.output(true);
+                let center = origin + Vec3::new(cx, 1., cz);
+                for q in 0..2 {
+                    let a = yaw + q as f32 * std::f32::consts::FRAC_PI_2;
+                    let dir = Vec3::new(a.cos(), 0., a.sin()) * half_w;
+                    out.push_double_sided_quad(
+                        84,
+                        [
+                            (center - dir, pad, 1. - pad, tint, intensity, 0.),
+                            (center + dir, 1. - pad, 1. - pad, tint, intensity, 0.),
+                            (center + dir + Vec3::Y * height, 1. - pad, pad, tint, intensity, 0.72),
+                            (center - dir + Vec3::Y * height, pad, pad, tint, intensity, 0.72),
+                        ],
+                    );
+                }
+            }
+            if open_top {
+                let out_dist = 0.30 + 0.06 * unit(20);
+                let drop = 0.46 + 0.08 * unit(6);
+                for face in 0..4 {
+                    let n_id = (neighbor(face) & 1023) as u16;
+                    if n_id != 0 && !sc_world::raycast::cross(n_id) {
+                        continue;
+                    }
+                    let c3 = CORNERS[face][3];
+                    let c2 = CORNERS[face][2];
+                    let n = NORMALS[face].as_vec3();
+                    let r0 = origin + IVec3::from_array(c3).as_vec3() + n * 0.008;
+                    let r1 = origin + IVec3::from_array(c2).as_vec3() + n * 0.008;
+                    let t0 = r0 + n * out_dist - Vec3::Y * drop;
+                    let t1 = r1 + n * out_dist - Vec3::Y * drop;
+                    let tint0 = world.tint_at(cell + IVec3::new(c3[0], 0, c3[2]), 8, true);
+                    let tint1 = world.tint_at(cell + IVec3::new(c2[0], 0, c2[2]), 8, true);
+                    let l0 = sample_light(corner_level(IVec3::new(c3[0], 1, c3[2]), face)) * 0.92;
+                    let l1 = sample_light(corner_level(IVec3::new(c2[0], 1, c2[2]), face)) * 0.92;
+                    self.output(true).push_double_sided_quad(
+                        84,
+                        [
+                            (r0, pad, 1. - pad, tint0, l0, 0.),
+                            (r1, 1. - pad, 1. - pad, tint1, l1, 0.),
+                            (t1, 1. - pad, pad, tint1, l1, 0.55),
+                            (t0, pad, pad, tint0, l0, 0.55),
+                        ],
+                    );
+                }
+            }
+            return;
+        }
+
+        // (C) Bushy 3D protruding leaf sprigs on exposed non-winter leaf cubes.
+        if leaf_sprigs
+            && crate::leaves::supported(value)
+            && (!crate::leaves::deciduous(value) || ((value >> 17) & 3) != 2)
+            && (0..6).any(|f| (neighbor(f) & 1023) == 0)
+        {
+            let sprig_slot = match crate::leaves::tile(value) {
+                52 => 123,
+                107 => 139,
+                _ => 155,
+            };
+            let base_tint = world
+                .climate_at(cell)
+                .map_or([1.; 4], |(t, h)| sc_world::terrain::tint_color(id, t, h, cell.y, true));
+            let tint = crate::leaves::color(value, base_tint, Some(cell));
+            let max_light = (0..6)
+                .filter(|&f| (neighbor(f) & 1023) == 0)
+                .map(|f| world.light_at(cell + NORMALS[f]))
+                .max()
+                .unwrap_or_else(|| world.light_at(cell));
+            let intensity = sample_light(max_light) * 0.94;
+            let yaw = unit(8) * std::f32::consts::TAU;
+            let center = origin + Vec3::splat(0.5);
+            let half = 0.72;
+            let out = self.output(true);
+            for (angle_y, tilt_x) in [(yaw, 0.38_f32), (yaw + std::f32::consts::FRAC_PI_2, -0.38_f32)] {
+                let rot = Quat::from_rotation_y(angle_y) * Quat::from_rotation_x(tilt_x);
+                let right = rot * Vec3::X * half;
+                let up = rot * Vec3::Y * half;
+                out.push_double_sided_quad(
+                    sprig_slot,
+                    [
+                        (center - right - up, pad, 1. - pad, tint, intensity, 0.90),
+                        (center + right - up, 1. - pad, 1. - pad, tint, intensity, 0.90),
+                        (center + right + up, 1. - pad, pad, tint, intensity, 0.90),
+                        (center - right + up, pad, pad, tint, intensity, 0.90),
+                    ],
+                );
             }
         }
     }
@@ -1673,6 +1866,128 @@ fn split_chunk_mesh_routes_opaque_cubes_and_cutout_blocks_separately() {
 }
 
 #[test]
+fn lush_foliage_emits_lawn_tufts_edge_skirts_and_sway_without_affecting_default_routes() {
+    let mut world = Terrain::new(42, true);
+    world
+        .chunks
+        .insert(IVec2::ZERO, sc_world::terrain::Chunk::empty());
+    world.edit(IVec3::new(4, 90, 4), 3); // granite
+    // Pick a grass cell whose deterministic hash always spawns a short lawn tuft.
+    let grass_cell = (2..12)
+        .map(|x| IVec3::new(x, 90, 8))
+        .find(|c| {
+            let h = sc_core::noise::hash(
+                (c.x as u32)
+                    .wrapping_mul(73_856_093)
+                    .wrapping_add((c.y as u32).wrapping_mul(19_349_663))
+                    .wrapping_add((c.z as u32).wrapping_mul(83_492_791)),
+            );
+            (h & 255) >= 46
+        })
+        .unwrap();
+    world.edit(grass_cell, 8);
+    world.edit(IVec3::new(10, 90, 12), 13); // exposed birch leaves
+
+    let vanilla = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &SurfaceRoutes::default());
+    let (combined, _) = chunk_mesh(&world, IVec2::ZERO);
+    let vanilla_opaque = vanilla.mesh(LayerId::Opaque).unwrap();
+    let vanilla_cutout = vanilla.mesh(LayerId::Cutout).unwrap();
+    let mesh_verts = |m: &Mesh| -> Vec<([i32; 3], [i32; 2])> {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+            m.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            m.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing uvs");
+        };
+        pos.iter()
+            .zip(uv.iter())
+            .map(|(p, u)| (p.map(|v| (v * 10000.).round() as i32), u.map(|v| (v * 10000.).round() as i32)))
+            .collect()
+    };
+    let mut split_verts = mesh_verts(vanilla_opaque);
+    split_verts.extend(mesh_verts(vanilla_cutout));
+    split_verts.sort_unstable();
+    let mut combined_verts = mesh_verts(&combined);
+    combined_verts.sort_unstable();
+    assert_eq!(split_verts, combined_verts);
+    assert_eq!(
+        vanilla_opaque.indices().unwrap().len() + vanilla_cutout.indices().unwrap().len(),
+        combined.indices().unwrap().len()
+    );
+    for m in [vanilla_opaque, vanilla_cutout] {
+        let Some(bevy::mesh::VertexAttributeValues::Unorm8x4(colors)) =
+            m.attribute(ATTRIBUTE_PACKED_COLOR)
+        else {
+            panic!("vanilla missing packed colors");
+        };
+        assert!(colors.iter().all(|c| c[3] == 255));
+    }
+
+    let routes = SurfaceRoutes {
+        lush_foliage: true,
+        leaf_sprigs: true,
+        ..default()
+    };
+    let rt = SurfaceRoutes::from_sparse(&routes.sparse());
+    assert!(rt.lush_foliage && rt.leaf_sprigs);
+    let lush = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &rt);
+    let opaque = lush.mesh(LayerId::Opaque).unwrap();
+    let cutout = lush.mesh(LayerId::Cutout).unwrap();
+    assert!(
+        cutout.count_vertices() > vanilla_cutout.count_vertices(),
+        "expected lawn tuft, overhanging grass skirt, and leaf sprig vertices"
+    );
+    let Some(bevy::mesh::VertexAttributeValues::Unorm8x4(opaque_colors)) =
+        opaque.attribute(ATTRIBUTE_PACKED_COLOR)
+    else {
+        panic!("opaque missing packed colors");
+    };
+    assert!(opaque_colors.iter().all(|c| c[3] == 255));
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(cutout_pos)) =
+        cutout.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("cutout missing positions");
+    };
+    let Some(bevy::mesh::VertexAttributeValues::Float32x2(cutout_uv)) =
+        cutout.attribute(Mesh::ATTRIBUTE_UV_0)
+    else {
+        panic!("cutout missing uvs");
+    };
+    let Some(bevy::mesh::VertexAttributeValues::Unorm8x4(cutout_colors)) =
+        cutout.attribute(ATTRIBUTE_PACKED_COLOR)
+    else {
+        panic!("cutout missing packed colors");
+    };
+    // Lawn tuft stays strictly shorter than diggable TallGrassBlock (y = 92.0).
+    let max_grass_y = cutout_pos
+        .iter()
+        .filter(|p| {
+            p[0] >= grass_cell.x as f32
+                && p[0] <= grass_cell.x as f32 + 1.
+                && p[2] >= grass_cell.z as f32
+                && p[2] <= grass_cell.z as f32 + 1.
+        })
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    assert!(max_grass_y > 91.2 && max_grass_y <= 91.6, "max_grass_y={max_grass_y}");
+    // Cliff edge skirt extends beyond the grass block footprint.
+    assert!(cutout_pos.iter().any(|p| {
+        p[0] > grass_cell.x as f32 + 1.15 && p[1] > 90.3 && p[1] < 91.0
+    }));
+    // Birch leaf sprig explicitly samples slot 139.
+    let (su0, sv0) = ((139 % 16) as f32 / 16., (139 / 16) as f32 / 16.);
+    assert!(cutout_uv.iter().any(|uv| {
+        uv[0] > su0 && uv[0] < su0 + 1. / 16. && uv[1] > sv0 && uv[1] < sv0 + 1. / 16.
+    }));
+    // Sway alpha encoded in [128, 255) on foliage tips.
+    assert!(cutout_colors.iter().any(|c| (128..255).contains(&c[3])));
+}
+
+#[test]
 fn radial_terrain_keeps_chunks_touching_the_view_distance() {
     let center = IVec2::new(-12, 24);
     let region = MeshRange {
@@ -1787,12 +2102,13 @@ type StreamStyle<'w> = (
     Res<'w, TerrainOverrides>,
     Option<Res<'w, sc_client::asset_pack::ResourcePacks>>,
     Option<ResMut<'w, Assets<Shader>>>,
+    Option<Res<'w, crate::world_texture::WorldAtlas>>,
 );
 
 pub fn stream(
     mut commands: Commands,
     (mut client, time): (ResMut<Client>, Res<Time<Real>>),
-    (options, mut layers, overrides, packs, mut shaders): StreamStyle,
+    (options, mut layers, overrides, packs, mut shaders, atlas): StreamStyle,
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
     (mut meshes, mut terrain_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<TerrainMaterial>>),
@@ -1882,7 +2198,8 @@ pub fn stream(
         chunks: world.chunks.len(),
     };
     let scene = &mut *scene;
-    let routes_changed = layers.update(&options.graphics, scene.pack_water_active);
+    let leaf_sprigs = atlas.as_deref().is_some_and(|a| a.has_leaf_sprigs);
+    let routes_changed = layers.update(&options.graphics, scene.pack_water_active, leaf_sprigs);
     let rebuild = set_dark_area_brightness(options.dark_area_brightness()) || routes_changed;
     if rebuild {
         scene.jobs.0.clear();
@@ -2019,7 +2336,10 @@ pub fn stream(
                     };
                     cmd.insert(next);
                 }
-                let aabb = mesh.get_aabb();
+                let mut aabb = mesh.get_aabb();
+                if layer == LayerId::Cutout && layers.routes.lush_foliage && let Some(b) = &mut aabb {
+                    b.half_extents += bevy::math::Vec3A::splat(0.10);
+                }
                 cmd.insert(Mesh3d(meshes.add(mesh)));
                 if let Some(aabb) = aabb {
                     cmd.insert(aabb);

@@ -85,11 +85,23 @@ impl SurfaceLayers {
             .map(|(i, layer)| ((i + 1) as u8, layer))
     }
 
-    pub(super) fn update(&mut self, graphics: &GraphicsOptions, pack_water: bool) -> bool {
+    pub(super) fn update(
+        &mut self,
+        graphics: &GraphicsOptions,
+        pack_water: bool,
+        leaf_sprigs: bool,
+    ) -> bool {
+        let lush_foliage = graphics.is_selected(
+            sc_client::options::FOLIAGE,
+            sc_client::options::FOLIAGE_LUSH.id,
+        );
+        let leaf_sprigs = lush_foliage && leaf_sprigs;
         let active = self
             .iter()
             .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);
         if self.pack_water == pack_water
+            && self.routes.lush_foliage == lush_foliage
+            && self.routes.leaf_sprigs == leaf_sprigs
             && active
                 .clone()
                 .map(|(id, _)| id)
@@ -97,7 +109,11 @@ impl SurfaceLayers {
         {
             return false;
         }
-        let mut routes = SurfaceRoutes::default();
+        let mut routes = SurfaceRoutes {
+            lush_foliage,
+            leaf_sprigs,
+            ..default()
+        };
         let mut enabled = Vec::new();
         for (id, layer) in active {
             let table = match layer.geometry {
@@ -136,6 +152,8 @@ impl SurfaceLayers {
 pub(crate) struct SurfaceRoutes {
     pub(super) cube: [u8; 1024],
     pub(super) fluid: [u8; 1024],
+    pub(crate) lush_foliage: bool,
+    pub(crate) leaf_sprigs: bool,
 }
 
 impl Default for SurfaceRoutes {
@@ -143,6 +161,8 @@ impl Default for SurfaceRoutes {
         Self {
             cube: [0; 1024],
             fluid: [0; 1024],
+            lush_foliage: false,
+            leaf_sprigs: false,
         }
     }
 }
@@ -182,6 +202,10 @@ impl SurfaceRoutes {
                 }
             }
         }
+        if self.lush_foliage || self.leaf_sprigs {
+            let flags = u16::from(self.lush_foliage) | (u16::from(self.leaf_sprigs) << 1);
+            rules.extend([2, 0, flags]);
+        }
         rules
     }
 
@@ -191,6 +215,11 @@ impl SurfaceRoutes {
             let table = match kind {
                 0 => &mut routes.cube,
                 1 => &mut routes.fluid,
+                2 => {
+                    routes.lush_foliage = id & 1 != 0;
+                    routes.leaf_sprigs = id & 2 != 0;
+                    continue;
+                }
                 _ => panic!("invalid terrain geometry {kind}"),
             };
             table[block as usize] = id as u8;
