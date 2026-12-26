@@ -1211,6 +1211,7 @@ impl Horizon {
                             MeshTag::new(if self.fade.is_some() { 2 } else { 0 }),
                             MeshMaterial3d(self.material.clone()),
                             Transform::from_xyz(center.x as f32, 0., center.y as f32),
+                            bevy::light::NotShadowCaster,
                         ))
                         .id()
                 });

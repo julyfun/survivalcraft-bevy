@@ -379,18 +379,21 @@ fn shade_terrain_linear(
     sun_power: f32,
     rain: f32,
     wet: f32,
+    shadow_vis: f32,
     time: f32,
     foliage: f32,
 ) -> vec3<f32> {
     let day = smoothstep(-0.04, 0.20, sun_dir.y);
-    let above_ground = smoothstep(44.0, 58.0, world.y);
+    // Gate outdoor sky/sun lighting on baked vertex light instead of a fixed world.y threshold
+    // so deep mountain caves stay dark while low coastal valleys still receive sunlight.
+    let sky_open = smoothstep(0.07, 0.48, max(max(baked_color.r, baked_color.g), baked_color.b));
+    let outdoor = smoothstep(0.015, 0.08, max(max(baked_color.r, baked_color.g), baked_color.b));
     // Gentle sky-hemisphere ambient lift keeps dark conifers and shaded cliffs readable instead of pitch black.
     let luma = dot(base_linear, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let dark_lift = vec3<f32>(0.005, 0.009, 0.008) * (1.0 - smoothstep(0.004, 0.065, luma)) * day * above_ground;
+    let dark_lift = vec3<f32>(0.005, 0.009, 0.008) * (1.0 - smoothstep(0.004, 0.065, luma)) * day * outdoor;
     var lit = base_linear + dark_lift;
 
-    let sky_open = smoothstep(0.07, 0.48, max(max(baked_color.r, baked_color.g), baked_color.b));
-    let overcast_w = day * saturate(rain) * above_ground;
+    let overcast_w = day * saturate(rain) * outdoor;
     if overcast_w > 0.001 {
         let up_bias = face_normal.y * 0.5 + 0.5;
         let hemi = mix(0.84, 1.12, up_bias);
@@ -399,10 +402,10 @@ fn shade_terrain_linear(
         lit *= mix(vec3<f32>(1.0), canopy_contrast * hemi, overcast_w);
     }
 
-    let sun_weight = day * sun_power * above_ground;
+    let sun_weight = day * sun_power * outdoor;
     if sun_weight > 0.001 {
         let cloud_vis = cloud_transmittance(world, sun_dir, time);
-        let sun_patch = smoothstep(0.28, 0.94, cloud_vis);
+        let sun_patch = smoothstep(0.28, 0.94, cloud_vis) * saturate(shadow_vis);
         let raw_ndotl = dot(face_normal, sun_dir);
         let solid_diffuse = smoothstep(0.0, 0.66, saturate(raw_ndotl));
         // Crossed grass and outer sprigs have near-vertical plane normals; bias upward and wrap both sides.
@@ -422,7 +425,7 @@ fn shade_terrain_linear(
     }
 
     // Lightweight exposure-gated rain wetness: subtle porous darkening + broad sky-Fresnel sheen.
-    let wet_w = day * saturate(wet) * sky_open * smoothstep(0.08, 0.65, face_normal.y) * above_ground;
+    let wet_w = day * saturate(wet) * sky_open * smoothstep(0.08, 0.65, face_normal.y) * outdoor;
     if wet_w > 0.001 {
         lit *= mix(1.0, 0.88, wet_w);
         let ndotv = saturate(dot(face_normal, view_dir));

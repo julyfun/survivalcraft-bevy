@@ -112,6 +112,7 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
         sun.w,
         air.mirror.z,
         air.mirror.w,
+        1.0,
         globals.time,
         0.0,
     );

@@ -34,6 +34,28 @@ struct TerrainSurface {
     @location(4) foliage: f32,
 }
 
+fn foliage_sway(world: vec3<f32>, weight: f32, time: f32) -> vec3<f32> {
+    // Continuous world-space wave field so neighboring leaf corners move together with no seams.
+    let gust = 0.70 + 0.30 * sin(time * 0.65 + world.x * 0.11 - world.z * 0.09);
+    let phase = world.x * 0.85 + world.z * 0.65 + world.y * 0.45;
+    let dx = (sin(time * 1.90 + phase) + 0.35 * sin(time * 3.10 + phase * 1.7)) * 0.062;
+    let dz = (cos(time * 1.55 + phase * 0.9) + 0.30 * sin(time * 2.65 - phase * 1.3)) * 0.048;
+    let dy = sin(time * 2.20 + phase * 1.2) * 0.016;
+    return world + vec3<f32>(dx, dy, dz) * (weight * gust);
+}
+
+fn has_packed_sway(target_alpha: f32) -> bool {
+    return target_alpha >= 0.5 && target_alpha < 0.999;
+}
+
+fn apply_foliage_sway(world: vec3<f32>, target_alpha: f32, time: f32) -> vec3<f32> {
+    if has_packed_sway(target_alpha) {
+        let sway = saturate((1.0 - target_alpha) * (255.0 / 127.0));
+        return foliage_sway(world, sway, time);
+    }
+    return world;
+}
+
 fn terrain_world(v: TerrainVertex) -> vec3<f32> {
     let transform = mesh_functions::get_world_from_local(v.instance);
     return mesh_functions::mesh_position_local_to_world(transform, vec4<f32>(v.position, 1.0)).xyz;
@@ -47,8 +69,7 @@ fn terrain_surface(v: TerrainVertex, world: vec3<f32>) -> TerrainSurface {
         let weight = f32(tag & 255u) / 255.0;
         let rgb = mix(v.target_color.rgb, v.previous_color.rgb, weight);
         // Packed alpha bytes [128, 255) encode GPU foliage wind sway; restore exact 1.0 alpha.
-        let has_sway = v.target_color.a >= 0.5 && v.target_color.a < 0.999;
-        foliage = select(0.0, 1.0, has_sway);
+        foliage = select(0.0, 1.0, has_packed_sway(v.target_color.a));
         let alpha = select(v.target_color.a, 1.0, v.target_color.a >= 0.5);
         color = vec4<f32>(srgb_to_linear(rgb), alpha);
     }

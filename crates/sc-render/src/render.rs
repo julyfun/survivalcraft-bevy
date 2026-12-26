@@ -63,6 +63,7 @@ pub fn install(app: &mut App) {
     app.init_resource::<SurfaceLayers>()
         .init_resource::<TerrainOverrides>()
         .init_resource::<HorizonOverrides>()
+        .init_resource::<crate::sky::ShadowRules>()
         .add_plugins(MaterialPlugin::<TerrainMaterial>::default());
 }
 
@@ -115,7 +116,15 @@ impl Material for TerrainMaterial {
     }
 
     fn enable_shadows() -> bool {
-        false
+        true
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/terrain_prepass.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/terrain_prepass.wesl".into()
     }
 
     fn specialize(
@@ -126,7 +135,12 @@ impl Material for TerrainMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         let TerrainKey { fragment, cull } = key.bind_group_data;
         descriptor.primitive.cull_mode = cull;
-        if let Some(fragment) = fragment
+        let is_prepass = descriptor
+            .vertex
+            .shader_defs
+            .contains(&"PREPASS_PIPELINE".into());
+        if !is_prepass
+            && let Some(fragment) = fragment
             && let Some(stage) = &mut descriptor.fragment
         {
             stage.shader = fragment;
@@ -2389,6 +2403,10 @@ pub fn stream(
             }
             for (layer, mut mesh) in parts {
                 let entity = chunk.layers.entry((layer, sy)).or_insert_with(|| {
+                    let is_water_or_blended = matches!(layer, LayerId::PackWater)
+                        || matches!(layer, LayerId::Plugin(id) if layers.iter().any(|(i, surface)| {
+                            i == id && surface.alpha == AlphaMode::Blend
+                        }));
                     commands
                         .spawn((
                             MeshMaterial3d(scene.materials[&layer].clone()),
@@ -2397,16 +2415,14 @@ pub fn stream(
                             fade.clone(),
                         ))
                         .insert_if(
+                            bevy::light::NotShadowCaster,
+                            || is_water_or_blended || layer == LayerId::Fire,
+                        )
+                        .insert_if(
                             bevy::camera::visibility::RenderLayers::layer(
                                 crate::reflection::WATER_LAYER,
                             ),
-                            || match layer {
-                                LayerId::PackWater => true,
-                                LayerId::Plugin(id) => layers.iter().any(|(i, surface)| {
-                                    i == id && surface.alpha == AlphaMode::Blend
-                                }),
-                                _ => false,
-                            },
+                            || is_water_or_blended,
                         )
                         .id()
                 });

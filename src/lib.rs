@@ -593,8 +593,18 @@ pub(crate) fn spawn_world_camera(commands: &mut Commands, position: Vec3, body: 
         DirectionalLight {
             illuminance: 8000.,
             shadow_maps_enabled: false,
+            shadow_depth_bias: 0.04,
+            shadow_normal_bias: 1.4,
             ..default()
         },
+        bevy::light::CascadeShadowConfigBuilder {
+            num_cascades: 2,
+            minimum_distance: 0.2,
+            first_cascade_far_bound: 18.0,
+            maximum_distance: 72.0,
+            overlap_proportion: 0.2,
+        }
+        .build(),
         bevy::camera::visibility::RenderLayers::layer(0)
             .with(sc_render::first_person::LAYER),
         Transform::default(),

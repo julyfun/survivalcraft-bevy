@@ -23,6 +23,7 @@ pub const COMPLEX: Choice = Choice {
 };
 const VOLUMETRIC: &str = "complex.volumetric";
 const REFLECTION: &str = "complex.reflection";
+const SHADOWS: &str = "complex.shadows";
 const ON: &str = "on";
 const SWITCH: [Choice; 2] = [
     Choice {
@@ -81,6 +82,8 @@ pub fn client(app: &mut App) {
         graphics.set_default(VOLUMETRIC, desktop_default);
         graphics.register_page_slot("complex", REFLECTION, "ui-complex-reflection", &SWITCH);
         graphics.set_default(REFLECTION, desktop_default);
+        graphics.register_page_slot("complex", SHADOWS, "ui-complex-shadows", &SWITCH);
+        graphics.set_default(SHADOWS, desktop_default);
     }
 
     app.world_mut()
@@ -98,6 +101,13 @@ pub fn client(app: &mut App) {
         .resource_mut::<PlanarReflection>()
         .register(ReflectionRule {
             option: REFLECTION,
+            enabled_value: ON,
+            when,
+        });
+    app.world_mut()
+        .resource_mut::<sc_render::sky::ShadowRules>()
+        .register(sc_render::sky::ShadowRule {
+            option: SHADOWS,
             enabled_value: ON,
             when,
         });

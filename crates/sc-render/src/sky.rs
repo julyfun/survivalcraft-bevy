@@ -13,6 +13,28 @@ pub struct SkyLayer(pub u8);
 /// Explicit render-only fixture override for native QA; ordinary play leaves None.
 #[derive(Resource, Default)]
 pub struct Override(pub Option<Frame>);
+
+pub struct ShadowRule {
+    pub option: &'static str,
+    pub enabled_value: &'static str,
+    pub when: (&'static str, &'static str),
+}
+
+#[derive(Resource, Default)]
+pub struct ShadowRules(Vec<ShadowRule>);
+
+impl ShadowRules {
+    pub fn register(&mut self, rule: ShadowRule) {
+        self.0.push(rule);
+    }
+
+    pub fn active(&self, graphics: &sc_client::options::GraphicsOptions) -> bool {
+        self.0.iter().any(|r| {
+            graphics.is_selected(r.when.0, r.when.1)
+                && graphics.is_selected(r.option, r.enabled_value)
+        })
+    }
+}
 #[derive(Clone, Copy)]
 struct Cache {
     backdrop: f32,
@@ -192,7 +214,7 @@ pub fn update(
     mut commands: Commands,
     game: Res<Session>,
     options: Res<sc_client::options::Options>,
-    overrides: Res<sky_material::SkyOverrides>,
+    (overrides, shadow_rules): (Res<sky_material::SkyOverrides>, Option<Res<ShadowRules>>),
     air: Res<crate::air_fog_view::Presentation>,
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
@@ -203,6 +225,9 @@ pub fn update(
     mut override_assets: ResMut<Assets<SkyOverrideMaterial>>,
 ) {
     if !game.started && qa.0.is_none() {
+        for (mut light, _) in &mut suns {
+            light.shadow_maps_enabled = false;
+        }
         if display.frame.take().is_some() {
             for (_, _, _, mut visibility, _, _) in &mut layers {
                 visibility.set_if_neq(Visibility::Hidden);
@@ -211,6 +236,9 @@ pub fn update(
         return;
     }
     if !air.height_enabled && qa.0.is_none() {
+        for (mut light, _) in &mut suns {
+            light.shadow_maps_enabled = false;
+        }
         for (_, _, _, mut visibility, _, _) in &mut layers {
             visibility.set_if_neq(Visibility::Hidden);
         }
@@ -269,8 +297,12 @@ pub fn update(
             .looking_at(Vec3::ZERO, Vec3::Y)
             .rotation;
         let illuminance = 3900. * sun_dir.y.max(0.) * (1. - rain);
+        let shadows_enabled = shadow_rules.is_some_and(|r| r.active(&options.graphics))
+            && sun_dir.y > 0.03
+            && rain < 0.92;
         for (mut light, mut transform) in &mut suns {
             light.illuminance = illuminance;
+            light.shadow_maps_enabled = shadows_enabled;
             transform.rotation = rotation;
         }
     }
