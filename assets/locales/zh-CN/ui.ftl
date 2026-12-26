@@ -656,6 +656,7 @@ ui-mods-cache-empty = 空
 ui-mods-cache-clear = 清理缓存
 ui-mods-meta-creatures = { $count } 种生物
 ui-mods-meta-deps = 依赖：{ $deps }
+ui-mods-meta-terrain = 地形
 ui-mods-client-group = 客户端模组
 ui-mods-client-empty = 暂无已安装的客户端模组
 ui-mods-server-group = 世界模组（在世界设置中按存档启用）

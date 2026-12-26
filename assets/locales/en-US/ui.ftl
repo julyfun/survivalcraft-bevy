@@ -669,6 +669,7 @@ ui-mods-meta-creatures = { $count ->
    *[other] { $count } creatures
 }
 ui-mods-meta-deps = deps: { $deps }
+ui-mods-meta-terrain = terrain
 ui-mods-client-group = Client Mods
 ui-mods-client-empty = No client-only mods installed
 ui-mods-server-group = World Mods (enable per world in World Options)

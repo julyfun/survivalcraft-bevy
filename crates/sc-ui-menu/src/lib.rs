@@ -81,6 +81,9 @@ pub(crate) fn format_mod_meta(
     if info.has_wasm {
         parts.push("WASM".into());
     }
+    if info.has_terrain {
+        parts.push(locale.text("ui-mods-meta-terrain"));
+    }
     if info.creature_count > 0 {
         let mut args = fluent_bundle::FluentArgs::new();
         args.set("count", info.creature_count);

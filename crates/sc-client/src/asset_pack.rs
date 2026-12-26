@@ -467,7 +467,7 @@ mod tests {
         write(
             &pack_a,
             "mod.toml",
-            b"id = \"alpha\"\nname = \"Alpha\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"alpha\"\nname = \"Alpha\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         write(&pack_a, "assets/Textures/Blocks.png", b"alpha");
 
@@ -475,7 +475,7 @@ mod tests {
         write(
             &pack_b,
             "mod.toml",
-            b"id = \"beta\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"beta\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         write(&pack_b, "assets/Textures/Blocks.png", b"beta");
 
@@ -483,7 +483,7 @@ mod tests {
         write(
             &local_mod,
             "mod.toml",
-            b"id = \"local_tex\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"local_tex\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         write(&local_mod, "assets/Textures/Blocks.png", b"local");
         write(cli.path(), "Textures/Blocks.png", b"cli");

@@ -233,18 +233,29 @@ impl Library {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        let save = allocated
-            .ok_or("No available world directory")?
-            .join("world.server.json");
-        let lease = WorldLock::acquire(&save)?;
-        let join_access = settings.join_access;
-        let mut core = initialize_with_mods(Config { save, ..config }, settings, selected_mods, catalog)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        core.apply_join_policy(join_access, join_password)?;
-        #[cfg(target_arch = "wasm32")]
-        let _ = (join_access, join_password);
-        core.save()?;
-        Ok((core, lease))
+        let directory = allocated.ok_or("No available world directory")?;
+        let save = directory.join("world.server.json");
+        let result = (|| -> Result<(Core, WorldLock), String> {
+            let lease = WorldLock::acquire(&save)?;
+            let join_access = settings.join_access;
+            let mut core =
+                initialize_with_mods(Config { save, ..config }, settings, selected_mods, catalog)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            core.apply_join_policy(join_access, join_password)?;
+            #[cfg(target_arch = "wasm32")]
+            let _ = (join_access, join_password);
+            core.save()?;
+            Ok((core, lease))
+        })();
+        if result.is_err()
+            && let Err(cleanup_err) = fs::remove_dir_all(&directory)
+        {
+            bevy::log::warn!(
+                "Failed to remove incomplete world directory '{}': {cleanup_err}",
+                directory.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        result
     }
     pub fn load(&self, path: &Path, catalog: Catalog) -> Result<(Core, WorldLock), String> {
         let expected = self.resolve(path)?;
@@ -398,5 +409,51 @@ mod tests {
         for (path, data) in saves {
             assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn failed_create_cleans_up_allocated_world_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library {
+            root: dir.path().into(),
+        };
+        let catalog = Catalog::load(Path::new("assets")).unwrap();
+        let missing: std::collections::BTreeSet<String> =
+            ["missing_mod".to_owned()].into_iter().collect();
+        let settings = Settings {
+            name: "Broken".into(),
+            ..Default::default()
+        };
+        assert!(
+            library
+                .create(settings.clone(), None, &missing, catalog.clone(), 1)
+                .is_err()
+        );
+        let worlds_dir = dir.path().join("Worlds");
+        let leftover: Vec<_> = fs::read_dir(&worlds_dir)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(leftover.is_empty(), "expected no orphan world dir, found {leftover:?}");
+
+        let (core, lease) = library
+            .create(settings.clone(), None, &Default::default(), catalog.clone(), 2)
+            .unwrap();
+        let existing_save = worlds_dir.join("World/world.server.json");
+        assert_eq!(core.storage.save, existing_save);
+        let sentinel = worlds_dir.join("World/sentinel.txt");
+        fs::write(&sentinel, b"keep").unwrap();
+        drop(core);
+        drop(lease);
+
+        // Failing World1 allocation must clean up only World1 and leave World intact.
+        assert!(
+            library
+                .create(settings, None, &missing, catalog, 3)
+                .is_err()
+        );
+        assert!(existing_save.is_file());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+        assert!(!worlds_dir.join("World1").exists());
     }
 }

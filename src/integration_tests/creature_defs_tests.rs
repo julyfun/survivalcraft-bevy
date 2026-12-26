@@ -455,7 +455,7 @@ fn landform_all_ocean_refuses_world_creation() {
 #[test]
 fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     crate::plugins::register();
-    let init_json = r#"{"min_api":1,"encoding":"bin-v1","brains":[]}"#;
+    let init_json = r#"{"min_api":2,"encoding":"bin-v1","brains":[]}"#;
     let init_esc = init_json.replace('"', "\\\"");
     let minimal_wasm = wat::parse_str(format!(
         r#"(module
@@ -487,7 +487,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     };
     write(
         "mod.toml",
-        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 1\n",
+        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 2\n",
     );
     write(
         "creatures.json",
@@ -1199,7 +1199,7 @@ fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
     crate::plugins::register();
     let dir = tempfile::tempdir().unwrap();
     let mods_dir = dir.path().join("mods");
-    let init_json = r#"{"min_api":1,"encoding":"bin-v1","brains":[]}"#;
+    let init_json = r#"{"min_api":2,"encoding":"bin-v1","brains":[]}"#;
     let init_esc = init_json.replace('"', "\\\"");
     let valid_wasm = wat::parse_str(format!(
         r#"(module
@@ -1224,7 +1224,7 @@ fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
     };
     write(
         "fox/mod.toml",
-        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 1\n",
+        b"id = \"fox\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 2\n",
     );
     write(
         "fox/creatures.json",
@@ -1233,7 +1233,7 @@ fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
     write("fox/server.wasm", &valid_wasm);
     write(
         "ui_pack/mod.toml",
-        b"id = \"ui_pack\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+        b"id = \"ui_pack\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
     );
     write(
         "ui_pack/locales/zh-CN.ftl",

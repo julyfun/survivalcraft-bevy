@@ -833,7 +833,7 @@ fn scan_server_mods(
         let loaded = load_server_mod_dir(&dir)?;
         let id = loaded.manifest.id.clone();
         if mods.insert(id.clone(), loaded).is_some() {
-            return Err(format!("Duplicate mod id '{id}' in {}", mods_dir.display()));
+            return Err(format!("Duplicate mod id '{id}'"));
         }
     }
     Ok(mods)
@@ -865,10 +865,7 @@ pub fn load_selected_server_mods(
     let mods = scan_server_mods(mods_dir, Some(&filter))?;
     for id in selected {
         if !mods.contains_key(id) {
-            return Err(format!(
-                "Selected mod '{id}' is missing from {}",
-                mods_dir.display()
-            ));
+            return Err(format!("Selected mod '{id}' is missing"));
         }
     }
     topo_sort(mods, |m| &m.manifest.dependencies, "Mod")
@@ -1187,10 +1184,9 @@ pub fn load_saved_mods(mods_dir: &Path, saved: &[SavedMod]) -> Result<Vec<Loaded
     for req in saved {
         let Some(loaded) = available.remove(&req.id) else {
             return Err(format!(
-                "Required mod '{}' v{} is missing from {}",
+                "Required mod '{}' v{} is missing",
                 req.id,
-                req.version,
-                mods_dir.display()
+                req.version
             ));
         };
         if loaded.manifest.version != req.version || loaded.full_hash != req.hash {
@@ -1374,7 +1370,7 @@ mod tests {
             root,
             "mod.toml",
             format!(
-                "id = \"{id}\"\nversion = \"{version}\"\nkind = \"server_client\"\nmin_api = 1\ndependencies = [{deps_toml}]\n"
+                "id = \"{id}\"\nversion = \"{version}\"\nkind = \"server_client\"\nmin_api = 2\ndependencies = [{deps_toml}]\n"
             )
             .as_bytes(),
         );
@@ -1489,6 +1485,20 @@ min_api = 2
         make_mod(&mods_dir.join("alpha"), "alpha", "1.0.0", &["beta"], None);
         assert!(discover_server_mods(&mods_dir).is_err());
 
+        let old_api = tempfile::tempdir().unwrap();
+        write_file(
+            old_api.path(),
+            "mod.toml",
+            b"id = \"legacy\"\nversion = \"1.0.0\"\nkind = \"server_client\"\nmin_api = 1\n",
+        );
+        let old_err = load_server_mod_dir(old_api.path()).unwrap_err();
+        assert!(
+            old_err.contains(&format!(
+                "requires API level 1, supported range is {API_FLOOR}..={API_LEVEL}"
+            )),
+            "{old_err}"
+        );
+
         let bad_api = tempfile::tempdir().unwrap();
         write_file(
             bad_api.path(),
@@ -1589,7 +1599,7 @@ min_api = 2
         write_file(
             &mods_dir.join("ui_pack"),
             "mod.toml",
-            b"id = \"ui_pack\"\nversion = \"2.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"ui_pack\"\nversion = \"2.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         write_file(&mods_dir.join("ui_pack"), "locales/zh-CN.ftl", "hi = 你好\n".as_bytes());
         write_file(
@@ -1708,7 +1718,7 @@ min_api = 2
         write_file(
             &client_dir,
             "mod.toml",
-            b"id = \"patrix\"\nname = \"Patrix 32x\"\nversion = \"0.1.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"patrix\"\nname = \"Patrix 32x\"\nversion = \"0.1.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         write_file(&client_dir, "assets/Textures/Blocks.png", &vec![1u8; MAX_MOD_UNCOMPRESSED_BYTES + 1024]);
         write_file(&client_dir, "assets/Audio/click.wav", b"wav");
@@ -1728,7 +1738,7 @@ min_api = 2
         write_file(
             &fallback_dir,
             "mod.toml",
-            b"id = \"plain\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"plain\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         assert_eq!(inspect_mod_dir(&fallback_dir).unwrap().manifest.display_name(), "plain");
 
@@ -1736,7 +1746,7 @@ min_api = 2
         write_file(
             &bad_name,
             "mod.toml",
-            b"id = \"bad_name\"\nname = \"bad\\nname\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"bad_name\"\nname = \"bad\\nname\"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         assert!(inspect_mod_dir(&bad_name).is_err());
 
@@ -1744,7 +1754,7 @@ min_api = 2
         write_file(
             &ws_name,
             "mod.toml",
-            b"id = \"ws_name\"\nname = \"   \"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 1\n",
+            b"id = \"ws_name\"\nname = \"   \"\nversion = \"1.0.0\"\nkind = \"client_only\"\nmin_api = 2\n",
         );
         assert!(inspect_mod_dir(&ws_name).is_err());
 

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
 /// Minimum host extension API level supported by this runtime.
-pub const API_FLOOR: u32 = 1;
+pub const API_FLOOR: u32 = 2;
 /// Current host extension API level. Increment when adding host capabilities.
 pub const API_LEVEL: u32 = 2;
 

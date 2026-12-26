@@ -1226,6 +1226,7 @@ pub fn lifecycle(world: &mut World) {
                     browser.join_password_prompt = target;
                     browser.error = error;
                 } else {
+                    warn!("World operation failed: {error}");
                     browser.show_error_dialog(error);
                 }
                 browser.dirty = true;
@@ -1584,7 +1585,10 @@ fn report_local_failure(world: &mut World, mode: FailureMode, error: String) {
             game.notice = message;
             frontend::fade_to(&mut game, Page::Home);
         }
-        FailureMode::Local | FailureMode::Open => world.resource_mut::<Browser>().error = error,
+        FailureMode::Local | FailureMode::Open => {
+            warn!("World operation failed: {error}");
+            world.resource_mut::<Browser>().error = error;
+        }
     }
 }
 fn localized(key: &'static str, size: f32) -> impl Bundle {
@@ -2769,7 +2773,29 @@ pub fn draw(
             });
         });
 }
+fn is_mod_or_terrain_diagnostic(error: &str) -> bool {
+    error.starts_with("Mod '")
+        || error.starts_with("Mods '")
+        || error.starts_with("Required mod '")
+        || error.starts_with("Selected mod '")
+        || error.starts_with("Unknown mod '")
+        || error.starts_with("Invalid mod id '")
+        || error.starts_with("Duplicate mod id '")
+        || error.starts_with("Duplicate saved mod entry '")
+        || error.starts_with("Cyclic dependency involving mod '")
+        || error.starts_with("Too many server mods")
+        || error.starts_with("Too many saved mods")
+        || matches!(
+            error,
+            "No safe land spawn found for custom terrain"
+                | "Mounted terrain does not match the server's landform"
+        )
+}
+
 fn error_message(error: &str, locale: &I18n) -> String {
+    if is_mod_or_terrain_diagnostic(error) {
+        return error.to_owned();
+    }
     let key = match error {
         e if e.starts_with("ui-server-") || matches!(e, "ui-world-damaged" | "ui-world-version-unsupported" | "ui-world-invalid-name" | "ui-world-save-failed" | "ui-world-recovery-warning") => e,
         "Protocol version mismatch" => "ui-server-incompatible",
@@ -4196,6 +4222,16 @@ mod loading_tests {
             assert_eq!(error_message(key, &locale), message);
             let reason = "Read failed";
             assert_eq!(error_message(reason, &locale), locale.text("ui-operation-failed"));
+            let mod_err = "Mod 'fox': sc_init failed";
+            assert_eq!(error_message(mod_err, &locale), mod_err);
+            let missing_err = "Selected mod 'fox' is missing";
+            assert_eq!(error_message(missing_err, &locale), missing_err);
+            let multi_terrain_err = "Mods 'a' and 'b' both provide terrain.json";
+            assert_eq!(error_message(multi_terrain_err, &locale), multi_terrain_err);
+            let flat_terrain_err = "Mod 'a': terrain.json cannot be used with flat or imported worlds";
+            assert_eq!(error_message(flat_terrain_err, &locale), flat_terrain_err);
+            let spawn_err = "No safe land spawn found for custom terrain";
+            assert_eq!(error_message(spawn_err, &locale), spawn_err);
         }
     }
 

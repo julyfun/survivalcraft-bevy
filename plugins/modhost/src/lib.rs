@@ -755,11 +755,11 @@ mod tests {
         assert!(stats.last_req_bytes > 0);
         assert_eq!(stats.last_resp_bytes, bin_tick.len());
 
-        // Legacy JSON tick negotiation must be rejected explicitly.
-        let json_init = r#"{"min_api":1,"encoding":"json","brains":["Wolf_Gray"]}"#;
+        // Legacy JSON tick negotiation must be rejected explicitly even when min_api is valid.
+        let json_init = r#"{"min_api":2,"encoding":"json","brains":["Wolf_Gray"]}"#;
         let json_tick = serde_json::to_vec(&expected).unwrap();
         assert!(
-            WasmBrainHost::load("json_mod", 1, &healthy_wat(json_init, &json_tick), &defs).is_err()
+            WasmBrainHost::load("json_mod", 2, &healthy_wat(json_init, &json_tick), &defs).is_err()
         );
     }
 
@@ -818,6 +818,15 @@ mod tests {
         .unwrap();
         let healthy =
             WasmBrainHost::load("healthy", 2, &healthy_wat(init_json, &ok_tick), &defs).unwrap();
+        let init_v1 = r#"{"min_api":1,"encoding":"bin-v1","brains":["Wolf_Gray"]}"#;
+        let old_host_err = WasmBrainHost::load("old_api", 1, &healthy_wat(init_v1, &ok_tick), &defs)
+            .err()
+            .expect("expected API floor error");
+        assert!(old_host_err.contains("requires API level 1"), "{old_host_err}");
+        let old_resp_err = WasmBrainHost::load("old_resp", 2, &healthy_wat(init_v1, &ok_tick), &defs)
+            .err()
+            .expect("expected sc_init min_api error");
+        assert!(old_resp_err.contains("sc_init min_api 1"), "{old_resp_err}");
         assert!(WasmBrainHost::load("bad_api", 99, &healthy_wat(init_json, &ok_tick), &defs).is_err());
 
         let bad_import = wat::parse_str(
