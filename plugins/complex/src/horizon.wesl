@@ -30,8 +30,12 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
     let detail = horizon::clip_and_detail(in, air_dist);
 
     let air = world_fog::shared_fog;
+    let fog_enabled = air.haze.w > 0.0;
     let extension = max(air.haze.w - 1.0, 0.0);
-    let base_fog = world_fog::factor(air, view.world_position.xyz, in.world_position);
+    var base_fog = 0.0;
+    if fog_enabled {
+        base_fog = world_fog::factor(air, view.world_position.xyz, in.world_position);
+    }
     let sun = read_sun();
 
     // Shade upward water surfaces and vertical water seam walls identically; undersides omit reflection.
@@ -72,6 +76,9 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
             planar_w,
             globals.time,
         );
+        if !fog_enabled {
+            return vec4<f32>(water_lit.rgb, 1.0);
+        }
         let final_water = complex_atmosphere::apply_aerial_linear(
             water_lit.rgb,
             view.world_position.xyz,
@@ -82,6 +89,7 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
             air.layer.z,
             sun.xyz,
             sun.w,
+            air.mirror.z,
         );
         return vec4<f32>(final_water, 1.0);
     }
@@ -91,15 +99,25 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
         brightness *= 1.0 + air_dist * select(0.06, 0.16, (dir & 1u) != 0u);
     }
     let base_linear = world_fog::srgb_to_linear(in.color.rgb * brightness);
+    let to_eye = view.world_position.xyz - in.world_position;
+    let view_dir = to_eye / max(length(to_eye), 1e-4);
     let lit = complex_atmosphere::shade_terrain_linear(
         base_linear,
+        world_fog::srgb_to_linear(vec3<f32>(horizon::params.light_blend.x)),
         dir_normal(dir),
         in.world_position,
+        view_dir,
+        air.color.rgb,
         sun.xyz,
         sun.w,
+        air.mirror.z,
+        air.mirror.w,
         globals.time,
         0.0,
     );
+    if !fog_enabled {
+        return vec4<f32>(lit, 1.0);
+    }
     let final_rgb = complex_atmosphere::apply_aerial_linear(
         lit,
         view.world_position.xyz,
@@ -110,6 +128,7 @@ fn fragment(in: horizon::Surface) -> @location(0) vec4<f32> {
         air.layer.z,
         sun.xyz,
         sun.w,
+        air.mirror.z,
     );
     return vec4<f32>(final_rgb, 1.0);
 }

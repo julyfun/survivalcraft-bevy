@@ -65,6 +65,9 @@ fn fragment(surface: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         globals.time,
     );
 
+    if air.haze.w <= 0.0 {
+        return shaded;
+    }
     let extension = max(air.haze.w - 1.0, 0.0);
     let base_fog = world_fog::factor(air, view.world_position.xyz, surface.world);
     let final_rgb = complex_atmosphere::apply_aerial_linear(
@@ -77,6 +80,7 @@ fn fragment(surface: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         air.layer.z,
         sun.xyz,
         sun.w,
+        air.mirror.z,
     );
     return vec4<f32>(final_rgb, shaded.a);
 }

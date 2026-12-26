@@ -75,6 +75,16 @@ impl SurfaceLayers {
         self.natural_tint_rules.push((option, enabled_value));
     }
 
+    pub fn natural_tint(&self) -> bool {
+        self.routes.natural_tint
+    }
+
+    pub fn natural_tint_for(&self, graphics: &GraphicsOptions) -> bool {
+        self.natural_tint_rules
+            .iter()
+            .any(|&(opt, val)| graphics.is_selected(opt, val))
+    }
+
     pub fn register(&mut self, layer: SurfaceLayer) {
         assert!(
             self.registered.len() < usize::from(PACK_WATER_ROUTE - 1),
@@ -101,10 +111,7 @@ impl SurfaceLayers {
             sc_client::options::FOLIAGE_LUSH.id,
         );
         let leaf_sprigs = lush_foliage && leaf_sprigs;
-        let natural_tint = self
-            .natural_tint_rules
-            .iter()
-            .any(|&(opt, val)| graphics.is_selected(opt, val));
+        let natural_tint = self.natural_tint_for(graphics);
         let active = self
             .iter()
             .filter(|(_, l)| graphics.selected(l.option).id == l.enabled_value);

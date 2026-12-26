@@ -44,7 +44,10 @@ impl Default for Presentation {
         }
     }
 }
-pub fn mesh(mut vertices: Vec<Vertex>, kind: usize) -> Mesh {
+pub fn mesh(vertices: Vec<Vertex>, kind: usize) -> Mesh {
+    mesh_styled(vertices, kind, None)
+}
+fn mesh_styled(mut vertices: Vec<Vertex>, kind: usize, soft_rain_rgb: Option<[f32; 3]>) -> Mesh {
     let mut positions = Vec::new();
     let mut uv = Vec::new();
     let mut colors = Vec::new();
@@ -60,11 +63,33 @@ pub fn mesh(mut vertices: Vec<Vertex>, kind: usize) -> Mesh {
             group
         ];
     }
+    if soft_rain_rgb.is_some() && kind == 0 {
+        for tri in vertices.chunks_exact_mut(3) {
+            let mid = [
+                (tri[0].p[0] + tri[1].p[0]) * 0.5,
+                (tri[0].p[1] + tri[1].p[1]) * 0.5,
+                (tri[0].p[2] + tri[1].p[2]) * 0.5,
+            ];
+            for v in &mut tri[..2] {
+                for (p, m) in v.p.iter_mut().zip(mid) {
+                    *p = m + (*p - m) * 0.42;
+                }
+            }
+        }
+    }
     for v in vertices {
         positions.push(v.p);
         uv.push(v.uv);
-        let c = Color::srgba_u8(v.color[0], v.color[1], v.color[2], v.color[3]).to_linear();
-        colors.push([c.red, c.green, c.blue, c.alpha]);
+        if let Some(rgb) = soft_rain_rgb
+            && kind == 0
+        {
+            // Pool::vertices fades RGB and alpha together; premultiply straight linear rain color once by faded alpha.
+            let a = f32::from(v.color[3]) / 255.;
+            colors.push([rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
+        } else {
+            let c = Color::srgba_u8(v.color[0], v.color[1], v.color[2], v.color[3]).to_linear();
+            colors.push([c.red, c.green, c.blue, c.alpha]);
+        }
     }
     for n in (0..positions.len()).step_by(group) {
         let n = n as u32;
@@ -109,6 +134,10 @@ pub fn update(
     mut commands: Commands,
     view: View,
     camera: Single<&Transform, With<Player>>,
+    style: (
+        Option<Res<crate::render::layers::SurfaceLayers>>,
+        Option<Res<sc_client::options::Options>>,
+    ),
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut sound: Query<&mut AudioSink, With<RainLoop>>,
@@ -219,8 +248,27 @@ pub fn update(
     let mut all: [Vec<Vertex>; 2] = [Vec::new(), Vec::new()];
     let mut random = display.random.clone();
     let mut splashes = Vec::new();
+    let soft_rain = match style {
+        (Some(layers), Some(options)) => layers.natural_tint_for(&options.graphics),
+        (Some(layers), None) => layers.natural_tint(),
+        _ => false,
+    };
     let shade = (255. * (0.15 + 0.85 * game.environment.sky)) as u8;
-    let color = [shade, shade, shade, 255];
+    let soft_rain_rgb = soft_rain.then(|| {
+        let c = Color::srgb_u8(
+            shade.saturating_add(8),
+            shade.saturating_add(12),
+            shade.saturating_add(10),
+        )
+        .to_linear();
+        [c.red, c.green, c.blue]
+    });
+    let rain_color = if soft_rain {
+        [255, 255, 255, 120]
+    } else {
+        [shade, shade, shade, 255]
+    };
+    let snow_color = [shade, shade, shade, 255];
     for pool in display.pools.values_mut() {
         if dt > 0. {
             pool.random = random;
@@ -233,6 +281,11 @@ pub fn update(
             ));
             random = pool.random.clone();
         }
+        let color = if pool.kind == 0 {
+            rain_color
+        } else {
+            snow_color
+        };
         all[pool.kind as usize].extend(pool.vertices(camera.translation, *camera.forward(), color));
     }
     display.random = random;
@@ -253,7 +306,7 @@ pub fn update(
             continue;
         }
         if let Some(mut target) = meshes.get_mut(&display.meshes[kind]) {
-            *target = mesh(vertices, kind);
+            *target = mesh_styled(vertices, kind, soft_rain_rgb);
         }
     }
 }

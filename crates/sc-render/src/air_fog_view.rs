@@ -26,7 +26,8 @@ pub struct Uniform {
     pub haze: Vec4,
     /// bottom, top, density, fragment-alpha policy (otherwise vertex alpha)
     pub layer: Vec4,
-    /// x = mirror water_level, y = planar reflection active (0.0 or 1.0)
+    /// x = mirror water_level, y = planar reflection active (0.0 or 1.0),
+    /// z = overcast precipitation (0.0..1.0), w = liquid rain wetness (0.0..1.0, 0 in snow/underwater).
     pub mirror: Vec4,
 }
 impl Uniform {
@@ -184,7 +185,24 @@ pub fn update(
         },
     );
     let mut uniform = Uniform::from_fog(&active);
-    uniform.mirror = reflection.uniform.params;
+    let rain = if enabled { input.rain } else { 0. };
+    let wet = if enabled {
+        let p = camera.0.translation.floor().as_ivec3();
+        let shaft = sc_world::weather::column(&world, p.x, p.z);
+        if shaft.kind == 0 {
+            shaft.intensity
+        } else {
+            0.
+        }
+    } else {
+        0.
+    };
+    uniform.mirror = Vec4::new(
+        reflection.uniform.params.x,
+        reflection.uniform.params.y,
+        rain,
+        wet,
+    );
     if state.uniform != uniform
         && let Some(mut buffer) = buffers.get_mut(AssetId::<ShaderBuffer>::default())
     {

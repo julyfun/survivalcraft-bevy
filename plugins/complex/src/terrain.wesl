@@ -33,14 +33,21 @@ fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
     let base_linear = world_fog::srgb_to_linear(base_srgb);
 
     let sun = read_sun();
+    let to_eye = view.world_position.xyz - in.world;
+    let view_dir = to_eye / max(length(to_eye), 1e-4);
     let lit = complex_atmosphere::shade_terrain_linear(
         base_linear,
+        in.color.rgb,
         face_normal,
         in.world,
+        view_dir,
+        air.color.rgb,
         sun.xyz,
         sun.w,
+        air.mirror.z,
+        air.mirror.w,
         globals.time,
-        saturate(in.foliage),
+        in.foliage,
     );
 
     if air.haze.w <= 0.0 {
@@ -58,6 +65,7 @@ fn fragment(in: world_fog::TerrainSurface) -> @location(0) vec4<f32> {
         air.layer.z,
         sun.xyz,
         sun.w,
+        air.mirror.z,
     );
     return vec4<f32>(final_rgb, 1.0);
 }

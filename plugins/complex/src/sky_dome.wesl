@@ -32,5 +32,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let low_band = sky.parameters.y * (1.0 - smoothstep(-0.02, 0.11, direction.y));
         result = mix(result, mix(sky.fog_color.rgb, horizon_col, sky.parameters.y), low_band);
     }
+    let day = smoothstep(-0.06, 0.16, sun.y);
+    let overcast_col = complex_atmosphere::overcast_sky_color(sky.fog_color.rgb, day);
+    result = mix(result, overcast_col, day * (1.0 - sun_power) * 0.72);
     return vec4<f32>(result, in.color.a);
 }

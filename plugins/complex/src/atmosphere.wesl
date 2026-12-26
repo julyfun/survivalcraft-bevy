@@ -179,6 +179,13 @@ fn sun_color(sun_dir: vec3<f32>) -> vec3<f32> {
     return mix(afternoon, vec3<f32>(1.0, 0.55, 0.22), low_sun);
 }
 
+fn overcast_sky_color(fog_linear: vec3<f32>, day: f32) -> vec3<f32> {
+    let lum = max(dot(fog_linear, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.002);
+    // Luminous neutral-sage overcast canopy matching misty daylight rather than dark storm blue.
+    let neutral = vec3<f32>(0.76, 0.80, 0.77) * (lum * 1.45 + 0.24 * day);
+    return mix(fog_linear, neutral, day * 0.88);
+}
+
 fn horizon_scatter_color(fog_linear: vec3<f32>, sun_dir: vec3<f32>, view_dir: vec3<f32>, sun_power: f32) -> vec3<f32> {
     let day = smoothstep(-0.06, 0.16, sun_dir.y);
     let low_sun = 1.0 - smoothstep(0.06, 0.48, sun_dir.y);
@@ -194,21 +201,25 @@ fn horizon_scatter_color(fog_linear: vec3<f32>, sun_dir: vec3<f32>, view_dir: ve
         mix(vec3<f32>(1.00, 0.85, 0.64), vec3<f32>(1.08, 0.60, 0.26), low_sun),
         0.52 + 0.48 * forward,
     ) * (lum * 1.38 + 0.052 * clear_day);
-    return mix(fog_linear, warm_gold, clear_day * 0.88);
+    let overcast = overcast_sky_color(fog_linear, day);
+    let base = mix(overcast, fog_linear, saturate(sun_power));
+    return mix(base, warm_gold, clear_day * 0.88);
 }
 
 fn zenith_sky_color(fog_linear: vec3<f32>, sun_dir: vec3<f32>, sun_power: f32) -> vec3<f32> {
     let day = smoothstep(-0.06, 0.18, sun_dir.y);
     let lum = max(dot(fog_linear, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.001);
     let azure = vec3<f32>(0.115, 0.275, 0.56) * (lum * 1.46 + 0.038 * day);
-    return mix(fog_linear * 0.55, azure, day * (0.45 + 0.55 * sun_power));
+    let overcast = overcast_sky_color(fog_linear, day) * 0.96;
+    return mix(overcast, azure, day * sun_power);
 }
 
 fn mid_sky_color(fog_linear: vec3<f32>, sun_dir: vec3<f32>, sun_power: f32) -> vec3<f32> {
     let day = smoothstep(-0.06, 0.18, sun_dir.y);
     let lum = max(dot(fog_linear, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.001);
     let soft_azure = vec3<f32>(0.30, 0.46, 0.69) * (lum * 1.38 + 0.038 * day);
-    return mix(fog_linear * 0.75, soft_azure, day * (0.45 + 0.55 * sun_power));
+    let overcast = overcast_sky_color(fog_linear, day);
+    return mix(overcast, soft_azure, day * sun_power);
 }
 
 fn sky_gradient(
@@ -231,7 +242,7 @@ fn sky_gradient(
     let sun_vis = sun_power * smoothstep(-0.06, 0.10, sun_dir.y);
     let mie = (pow(alignment, 7.0) * 0.075 + pow(alignment, 38.0) * 0.26 + pow(alignment, 200.0) * 0.95) * sun_vis;
     let solar = sun_color(sun_dir) * mie;
-    return mix(base_dome, atmo, day * (0.55 + 0.45 * sun_power)) + solar;
+    return mix(base_dome, atmo, day) + solar;
 }
 
 // Physical HDR solar disc rendered exclusively on the background sky dome so opaque clouds occlude it completely.
@@ -274,12 +285,13 @@ fn render_clouds(
     let direct_color = s_col * (1.26 + 0.56 * sun_power) * day;
     let night_ambient = fog_linear * 0.85 + vec3<f32>(0.004, 0.007, 0.014);
     let horizon_bounce = horizon_scatter_color(fog_linear, sun_dir, ray_dir, sun_power);
-    let bottom_amb = mix(
+    let day_bottom = mix(
         mix(fog_linear, vec3<f32>(0.16, 0.21, 0.29), 0.70),
         horizon_bounce,
         0.22,
     ) * mix(0.38, 0.62, sun_power);
-    let top_amb = mix(fog_linear, vec3<f32>(0.58, 0.72, 0.89), 0.72);
+    let bottom_amb = mix(overcast_sky_color(fog_linear, day) * 0.88, day_bottom, sun_power);
+    let top_amb = mix(overcast_sky_color(fog_linear, day) * 1.06, mix(fog_linear, vec3<f32>(0.58, 0.72, 0.89), 0.72), sun_power);
 
     let cos_theta = dot(ray_dir, sun_dir);
     let sun_fwd = saturate(cos_theta);
@@ -355,13 +367,18 @@ fn render_clouds(
     return vec4<f32>(blended * final_alpha, final_alpha);
 }
 
-// Identical directional sun/sky + cloud-shadow lighting on near and horizon terrain.
+// Identical directional sun/sky + cloud-shadow lighting, overcast hemisphere bounce, and damp sheen.
 fn shade_terrain_linear(
     base_linear: vec3<f32>,
+    baked_color: vec3<f32>,
     face_normal: vec3<f32>,
     world: vec3<f32>,
+    view_dir: vec3<f32>,
+    fog_linear: vec3<f32>,
     sun_dir: vec3<f32>,
     sun_power: f32,
+    rain: f32,
+    wet: f32,
     time: f32,
     foliage: f32,
 ) -> vec3<f32> {
@@ -370,33 +387,53 @@ fn shade_terrain_linear(
     // Gentle sky-hemisphere ambient lift keeps dark conifers and shaded cliffs readable instead of pitch black.
     let luma = dot(base_linear, vec3<f32>(0.2126, 0.7152, 0.0722));
     let dark_lift = vec3<f32>(0.005, 0.009, 0.008) * (1.0 - smoothstep(0.004, 0.065, luma)) * day * above_ground;
-    let lifted = base_linear + dark_lift;
+    var lit = base_linear + dark_lift;
+
+    let sky_open = smoothstep(0.07, 0.48, max(max(baked_color.r, baked_color.g), baked_color.b));
+    let overcast_w = day * saturate(rain) * above_ground;
+    if overcast_w > 0.001 {
+        let up_bias = face_normal.y * 0.5 + 0.5;
+        let hemi = mix(0.84, 1.12, up_bias);
+        // Bright open clearings vs cool sheltered under-canopy grass during overcast rain.
+        let canopy_contrast = mix(vec3<f32>(0.76, 0.84, 0.79), vec3<f32>(1.18, 1.20, 1.16), sky_open);
+        lit *= mix(vec3<f32>(1.0), canopy_contrast * hemi, overcast_w);
+    }
 
     let sun_weight = day * sun_power * above_ground;
-    if sun_weight <= 0.001 {
-        return lifted;
+    if sun_weight > 0.001 {
+        let cloud_vis = cloud_transmittance(world, sun_dir, time);
+        let sun_patch = smoothstep(0.28, 0.94, cloud_vis);
+        let raw_ndotl = dot(face_normal, sun_dir);
+        let solid_diffuse = smoothstep(0.0, 0.66, saturate(raw_ndotl));
+        // Crossed grass and outer sprigs have near-vertical plane normals; bias upward and wrap both sides.
+        let is_vertical_card = 1.0 - smoothstep(0.15, 0.45, abs(face_normal.y));
+        let eff_n = normalize(mix(face_normal, vec3<f32>(0.0, 1.0, 0.0), is_vertical_card * 0.72));
+        let wrapped = saturate((dot(eff_n, sun_dir) + 0.55) / 1.55);
+        let back_trans = saturate(-raw_ndotl) * 0.28 * is_vertical_card;
+        let foliage_diffuse = saturate(wrapped + back_trans);
+        let diffuse = mix(solid_diffuse, foliage_diffuse, saturate(foliage));
+        let slope_sun = (0.36 + 0.64 * diffuse) * sun_patch;
+        let cool_shadow = vec3<f32>(0.54, 0.69, 0.92);
+        let low_sun = 1.0 - smoothstep(0.08, 0.48, sun_dir.y);
+        let warm_direct = mix(vec3<f32>(1.22, 1.15, 1.00), vec3<f32>(1.45, 1.05, 0.70), low_sun);
+        let factor = mix(vec3<f32>(1.0), mix(cool_shadow, warm_direct, slope_sun), sun_weight);
+        // AgX tonemapping handles highlight desaturation and roll-off without manual shoulders.
+        lit *= factor;
     }
-    let cloud_vis = cloud_transmittance(world, sun_dir, time);
-    let sun_patch = smoothstep(0.28, 0.94, cloud_vis);
-    let raw_ndotl = dot(face_normal, sun_dir);
-    let solid_diffuse = smoothstep(0.0, 0.66, saturate(raw_ndotl));
-    // Crossed grass and outer sprigs have near-vertical plane normals; bias upward and wrap both sides.
-    let is_vertical_card = 1.0 - smoothstep(0.15, 0.45, abs(face_normal.y));
-    let eff_n = normalize(mix(face_normal, vec3<f32>(0.0, 1.0, 0.0), is_vertical_card * 0.72));
-    let wrapped = saturate((dot(eff_n, sun_dir) + 0.55) / 1.55);
-    let back_trans = saturate(-raw_ndotl) * 0.28 * is_vertical_card;
-    let foliage_diffuse = saturate(wrapped + back_trans);
-    let diffuse = mix(solid_diffuse, foliage_diffuse, saturate(foliage));
-    let slope_sun = (0.36 + 0.64 * diffuse) * sun_patch;
-    let cool_shadow = vec3<f32>(0.54, 0.69, 0.92);
-    let low_sun = 1.0 - smoothstep(0.08, 0.48, sun_dir.y);
-    let warm_direct = mix(vec3<f32>(1.22, 1.15, 1.00), vec3<f32>(1.45, 1.05, 0.70), low_sun);
-    let factor = mix(vec3<f32>(1.0), mix(cool_shadow, warm_direct, slope_sun), sun_weight);
-    // AgX tonemapping handles highlight desaturation and roll-off without manual shoulders.
-    return lifted * factor;
+
+    // Lightweight exposure-gated rain wetness: subtle porous darkening + broad sky-Fresnel sheen.
+    let wet_w = day * saturate(wet) * sky_open * smoothstep(0.08, 0.65, face_normal.y) * above_ground;
+    if wet_w > 0.001 {
+        lit *= mix(1.0, 0.88, wet_w);
+        let ndotv = saturate(dot(face_normal, view_dir));
+        let fresnel = 0.04 + 0.34 * pow(1.0 - ndotv, 4.0);
+        let sheen_mask = smoothstep(0.015, 0.14, luma);
+        lit += overcast_sky_color(fog_linear, day) * (wet_w * fresnel * sheen_mask * 0.22);
+    }
+    return lit;
 }
 
-// Progressive two-tone aerial perspective: crisp foreground, cool Rayleigh valley depth, warm golden horizon melt.
+// Progressive aerial perspective: analytic near-field rain mist + cool Rayleigh depth + warm golden horizon.
 fn apply_aerial_linear(
     lit_linear: vec3<f32>,
     eye: vec3<f32>,
@@ -407,29 +444,35 @@ fn apply_aerial_linear(
     fog_density: f32,
     sun_dir: vec3<f32>,
     sun_power: f32,
+    rain: f32,
 ) -> vec3<f32> {
-    if extension <= 0.001 {
-        return mix(lit_linear, fog_linear, base_fog_factor);
-    }
     let delta = world - eye;
     let dist = length(delta);
     let ray_dir = delta / max(dist, 1e-4);
     let day = smoothstep(-0.06, 0.16, sun_dir.y);
+    let mist_w = (1.0 - exp(-max(dist - 10.0, 0.0) * 0.0085)) * day * saturate(rain);
+    let mist_tone = overcast_sky_color(fog_linear, day);
+    let near_fog_col = mix(fog_linear, mist_tone, saturate(rain) * day * 0.85);
 
-    let weather_haze = clamp((1.0 - sun_power) * 0.85 + fog_density * 24.0, 0.0, 1.0);
+    if extension <= 0.001 {
+        return mix(lit_linear, near_fog_col, max(base_fog_factor, mist_w));
+    }
+
+    let weather_haze = clamp((1.0 - sun_power) * 0.85 + fog_density * 24.0 + rain * 0.65, 0.0, 1.0);
     let valley = 1.0 - smoothstep(60.0, 175.0, world.y);
     let clear_rayleigh = 1.0 - exp(-max(dist - 240.0, 0.0) * (0.00018 + 0.00013 * valley));
     let horizon_close = smoothstep(2000.0, 12200.0, dist);
     let clear_weight = clamp(mix(clear_rayleigh * 0.76, 1.0, horizon_close), 0.0, 1.0);
-    let weight = mix(clear_weight, max(clear_weight, base_fog_factor), weather_haze);
+    let weight = max(mix(clear_weight, max(clear_weight, base_fog_factor), weather_haze), mist_w);
 
     let lum = max(dot(fog_linear, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.002);
     let rayleigh_blue = mix(fog_linear, vec3<f32>(0.28, 0.50, 0.80) * (lum * 1.40 + 0.03 * day), day * sun_power * 0.76);
     let mie_horizon = horizon_scatter_color(fog_linear, sun_dir, ray_dir, sun_power);
-    let haze_tone = mix(rayleigh_blue, mie_horizon, smoothstep(900.0, 4400.0, dist));
+    let clear_tone = mix(rayleigh_blue, mie_horizon, smoothstep(900.0, 4400.0, dist));
+    let haze_tone = mix(clear_tone, mist_tone, saturate(rain) * day * 0.90);
 
     let extended = mix(lit_linear, haze_tone, weight);
-    return mix(mix(lit_linear, fog_linear, base_fog_factor), extended, saturate(extension));
+    return mix(mix(lit_linear, near_fog_col, max(base_fog_factor, mist_w)), extended, saturate(extension));
 }
 
 // Unified cerulean-sapphire water shading shared by near fluid (near_opacity < 1) and horizon water quads (1.0).
