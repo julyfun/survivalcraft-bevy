@@ -663,6 +663,36 @@ fn fox_wasm_mod_spawn_hunt_flee_climb_and_curiosity() {
         core.simulation.catalog().creatures.chase["fox:Fox"].mask,
         48
     );
+    assert_eq!(
+        sc_render::creature_visual::model(core.simulation.catalog(), "fox:Fox"),
+        "fox:Fox"
+    );
+    assert_eq!(
+        sc_render::creature_visual::texture(core.simulation.catalog(), "fox:Fox"),
+        None
+    );
+    assert_eq!(
+        sc_render::creature_visual::model_glb_path(core.simulation.catalog(), "fox:Fox"),
+        "mods/fox/Models/Fox.glb"
+    );
+    assert!(
+        (sc_render::creature_visual::scale(core.simulation.catalog(), "fox:Fox") - 0.0085).abs()
+            < 1e-5
+    );
+    assert!(
+        (sc_render::creature_visual::yaw_offset(core.simulation.catalog(), "fox:Fox")
+            - std::f32::consts::PI)
+            .abs()
+            < 1e-4
+    );
+    assert_eq!(
+        sc_render::creature_visual::animations(core.simulation.catalog(), "fox:Fox"),
+        Some(sc_world::creatures::GltfAnimations {
+            idle: 0,
+            walk: 1,
+            run: 2,
+        })
+    );
 
     let p0 = core.player(pid).unwrap().view.position;
     let px = p0[0].floor() as i32;

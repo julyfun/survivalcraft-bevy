@@ -1,6 +1,10 @@
-//! Read-only authoritative creature pose; per-animal injury/fade materials.
+//! Read-only authoritative creature pose; per-animal injury/fade materials and glTF animation playback.
 use crate::{air_fog_view::FogMaterial, item_lighting::ModelLight};
-use bevy::{platform::time::Instant, prelude::*};
+use bevy::{
+    gltf::GltfAssetLabel,
+    platform::time::Instant,
+    prelude::*,
+};
 use sc_client::{
     camera_motion::{Sample, Seat, Segment},
     client::Client,
@@ -8,8 +12,10 @@ use sc_client::{
 use sc_world::{
     creature_model::{Rig, View as Pose},
     creature_roaming::normalize_angle,
+    creatures::GltfAnimations,
     protocol::CreatureView,
 };
+use std::{collections::HashMap, time::Duration};
 
 #[derive(Clone, PartialEq)]
 struct Frame {
@@ -75,6 +81,40 @@ impl Sample for Frame {
     }
 }
 
+struct CachedAnimGraph {
+    graph: Handle<AnimationGraph>,
+    nodes: [AnimationNodeIndex; 3],
+}
+
+/// Shared `AnimationGraph` cache so all instances of a glTF creature share one graph.
+#[derive(Resource, Default)]
+pub struct AnimGraphs(HashMap<(String, [u32; 3]), CachedAnimGraph>);
+
+impl AnimGraphs {
+    fn get_or_load(
+        &mut self,
+        assets: &AssetServer,
+        graphs: &mut Assets<AnimationGraph>,
+        glb_path: &str,
+        anims: GltfAnimations,
+    ) -> (&Handle<AnimationGraph>, [AnimationNodeIndex; 3]) {
+        let key = (glb_path.to_owned(), [anims.idle, anims.walk, anims.run]);
+        let entry = self.0.entry(key).or_insert_with(|| {
+            let clips = [
+                assets.load(GltfAssetLabel::Animation(anims.idle as usize).from_asset(glb_path.to_owned())),
+                assets.load(GltfAssetLabel::Animation(anims.walk as usize).from_asset(glb_path.to_owned())),
+                assets.load(GltfAssetLabel::Animation(anims.run as usize).from_asset(glb_path.to_owned())),
+            ];
+            let (graph, indices) = AnimationGraph::from_clips(clips);
+            CachedAnimGraph {
+                graph: graphs.add(graph),
+                nodes: [indices[0], indices[1], indices[2]],
+            }
+        });
+        (&entry.graph, entry.nodes)
+    }
+}
+
 #[derive(Component)]
 pub struct Grazer {
     id: u64,
@@ -82,6 +122,11 @@ pub struct Grazer {
     light: ModelLight,
     pub(crate) template: String,
     texture: Option<Handle<Image>>,
+    scale: f32,
+    yaw_offset: f32,
+    anim_binding: Option<(Handle<AnimationGraph>, [AnimationNodeIndex; 3])>,
+    last_pos: Vec3,
+    speed: f32,
     alive: bool,
     motion: Segment<Frame>,
     pose: Pose,
@@ -170,6 +215,45 @@ pub struct Materials<'w, 's> {
     assets: ResMut<'w, Assets<FogMaterial>>,
     meshes: FogMeshQuery<'w, 's>,
 }
+type AnimPlayerQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut AnimationPlayer, Option<&'static mut AnimationTransitions>),
+>;
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Animations<'w, 's> {
+    cache: ResMut<'w, AnimGraphs>,
+    graphs: ResMut<'w, Assets<AnimationGraph>>,
+    players: AnimPlayerQuery<'w, 's>,
+}
+fn gltf_rotation(yaw: f32, pitch: f32, yaw_offset: f32, death: f32, death_side: f32, gltf_anim: bool) -> Quat {
+    let mut rot = Quat::from_rotation_y(yaw);
+    if pitch != 0. {
+        rot *= Quat::from_rotation_x(pitch);
+    }
+    if gltf_anim && death > 0. {
+        let side = if death_side > 0. { 1. } else { -1. };
+        rot *= Quat::from_rotation_z(death * std::f32::consts::FRAC_PI_2 * side);
+    }
+    // Apply glTF forward-axis alignment in model-local space so canonical pitch/roll stay upright.
+    if yaw_offset != 0. {
+        rot *= Quat::from_rotation_y(yaw_offset);
+    }
+    rot
+}
+
+fn placed_position(position: Vec3, height: f32, rot: Quat, pitch: f32, death: f32, gltf_anim: bool) -> Vec3 {
+    if gltf_anim && death > 0. {
+        // Match corpse_pose::body_delta so a rolled glTF mesh rests on the ground instead of hovering.
+        position + Vec3::Y * (0.2 * height * death) + rot * (Vec3::Y * (-0.5 * height * death))
+    } else if pitch != 0. {
+        let pivot = Vec3::Y * (0.5 * height);
+        position + pivot - rot * pivot
+    } else {
+        position
+    }
+}
+
 pub fn update(
     mut commands: Commands,
     view: View,
@@ -177,6 +261,7 @@ pub fn update(
     mut nodes: AnimatedNodes,
     parents: Query<&ChildOf>,
     mut materials: Materials,
+    mut anims: Animations,
 ) {
     let View {
         time,
@@ -196,32 +281,33 @@ pub fn update(
         .collect();
     let now = Instant::now();
     let elapsed = time.elapsed_secs_f64();
+    let dt = time.delta_secs();
     let probe = |position: Vec3, height: f32| position + Vec3::Y * (0.95 * height);
-    let rotation = |v: &CreatureView, yaw: f32, pitch: f32| {
-        let yaw = Quat::from_rotation_y(yaw);
-        if v.model == "Boat"
-            && let Some(body) = catalog.creatures.bodies.get(&v.model)
-            && let Some((surface, fluid)) =
-                sc_world::fluids::surface(&terrain, Vec3::from_array(v.position).floor().as_ivec3())
-            && sc_world::fluids::is_water(fluid)
-            && (0. ..body.size[1]).contains(&(surface - v.position[1]))
-        {
-            let sway = sc_world::locomotion::water_sway(body.mass, game.elapsed);
-            yaw * Quat::from_rotation_x(0.04 * sway)
-        } else if pitch != 0. {
-            yaw * Quat::from_rotation_x(pitch)
-        } else {
-            yaw
-        }
-    };
-    let placed = |position: Vec3, height: f32, rot: Quat, pitch: f32| {
-        let pivot = Vec3::Y * (0.5 * height);
-        if pitch != 0. {
-            position + pivot - rot * pivot
-        } else {
-            position
-        }
-    };
+    let rotation =
+        |v: &CreatureView,
+         yaw: f32,
+         pitch: f32,
+         yaw_offset: f32,
+         death: f32,
+         death_side: f32,
+         gltf_anim: bool| {
+            if v.model == "Boat"
+                && let Some(body) = catalog.creatures.bodies.get(&v.model)
+                && let Some((surface, fluid)) = sc_world::fluids::surface(
+                    &terrain,
+                    Vec3::from_array(v.position).floor().as_ivec3(),
+                )
+                && sc_world::fluids::is_water(fluid)
+                && (0. ..body.size[1]).contains(&(surface - v.position[1]))
+            {
+                let sway = sc_world::locomotion::water_sway(body.mass, game.elapsed);
+                Quat::from_rotation_y(yaw)
+                    * Quat::from_rotation_x(0.04 * sway)
+                    * Quat::from_rotation_y(yaw_offset)
+            } else {
+                gltf_rotation(yaw, pitch, yaw_offset, death, death_side, gltf_anim)
+            }
+        };
     let seat = |v: &CreatureView| {
         let creatures = &catalog.creatures;
         Some(Seat {
@@ -232,28 +318,44 @@ pub fn update(
     let mut present_ids = std::collections::HashSet::with_capacity(by_id.len());
     for (e, mut t, mut animal) in &mut herd {
         if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i])
-            && (animal.template == v.model
-                || crate::creature_visual::model(&catalog, &animal.template)
-                    == crate::creature_visual::model(&catalog, &v.model))
+            && animal.template == v.model
         {
-            let target = Frame::from(v);
-            if animal.template == v.model {
-                animal.motion.push(target, client.tick, now);
-            } else {
-                animal.motion = Segment::new(target, client.tick, now);
-                if let Some(seat) = seat(v) {
-                    commands.entity(e).insert(seat);
-                } else {
-                    commands.entity(e).remove::<Seat>();
-                }
-                animal.template.clone_from(&v.model);
-                animal.texture = texture(&assets, &catalog, &v.model);
-            }
+            animal.motion.push(Frame::from(v), client.tick, now);
             present_ids.insert(animal.id);
             let frame = animal.motion.sample(now);
-            let rot = rotation(v, frame.yaw, frame.pose.pitch);
-            t.translation = placed(frame.position, animal.height, rot, frame.pose.pitch);
+            let gltf_anim = animal.anim_binding.is_some();
+            if gltf_anim && dt > 1e-4 {
+                let delta = frame.position - animal.last_pos;
+                let dist = if frame.pose.pitch.abs() > 0.1 {
+                    delta.length()
+                } else {
+                    delta.xz().length()
+                };
+                if dist < 4.0 {
+                    let inst = dist / dt;
+                    animal.speed += (12. * dt).min(1.) * (inst - animal.speed);
+                }
+                animal.last_pos = frame.position;
+            }
+            let rot = rotation(
+                v,
+                frame.yaw,
+                frame.pose.pitch,
+                animal.yaw_offset,
+                frame.pose.death,
+                frame.pose.death_side,
+                gltf_anim,
+            );
+            t.translation = placed_position(
+                frame.position,
+                animal.height,
+                rot,
+                frame.pose.pitch,
+                frame.pose.death,
+                gltf_anim,
+            );
             t.rotation = rot;
+            t.scale = Vec3::splat(animal.scale);
             let point = probe(frame.position, animal.height);
             animal.light.update(&terrain, point, elapsed);
             animal.alive = v.health > 0.;
@@ -271,20 +373,52 @@ pub fn update(
         }
         let frame = Frame::from(v);
         let height = catalog.creatures.bodies.get(&v.model).map_or(1., |p| p.size[1]);
-        let rot = rotation(v, frame.yaw, frame.pose.pitch);
-        let translation = placed(frame.position, height, rot, frame.pose.pitch);
+        let scale = crate::creature_visual::scale(&catalog, &v.model);
+        let yaw_offset = crate::creature_visual::yaw_offset(&catalog, &v.model);
+        let anim_binding = crate::creature_visual::animations(&catalog, &v.model).map(|spec| {
+            let glb_path = crate::creature_visual::model_glb_path(&catalog, &v.model);
+            let (graph, nodes) = anims
+                .cache
+                .get_or_load(&assets, &mut anims.graphs, &glb_path, spec);
+            (graph.clone(), nodes)
+        });
+        let gltf_anim = anim_binding.is_some();
+        let rot = rotation(
+            v,
+            frame.yaw,
+            frame.pose.pitch,
+            yaw_offset,
+            frame.pose.death,
+            frame.pose.death_side,
+            gltf_anim,
+        );
+        let translation = placed_position(
+            frame.position,
+            height,
+            rot,
+            frame.pose.pitch,
+            frame.pose.death,
+            gltf_anim,
+        );
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(
                 assets.load(crate::creature_visual::model_asset_path(&catalog, &v.model)),
             ),
-            Transform::from_translation(translation).with_rotation(rot),
+            Transform::from_translation(translation)
+                .with_rotation(rot)
+                .with_scale(Vec3::splat(scale)),
             // Scene meshes can render before the first pose and per-instance materials are bound.
             Visibility::Hidden,
             Grazer {
                 id: v.id,
                 template: v.model.clone(),
                 texture: texture(&assets, &catalog, &v.model),
+                scale,
+                yaw_offset,
+                anim_binding,
+                last_pos: frame.position,
+                speed: 0.,
                 height,
                 light: ModelLight::new(&terrain, probe(frame.position, height), elapsed),
                 alive: v.health > 0.,
@@ -302,6 +436,9 @@ pub fn update(
         else {
             continue;
         };
+        if !present_ids.contains(&animal.id) {
+            continue;
+        }
         *t = Transform::from_matrix(sc_world::corpse_pose::apply(
             bone.rest.to_matrix(),
             animal.pose.delta(&bone.name, animal.height),
@@ -315,6 +452,54 @@ pub fn update(
             }
         }
     }
+    for (e, mut player, transitions) in &mut anims.players {
+        let Some(root) = parents.iter_ancestors(e).find(|id| herd.contains(*id)) else {
+            continue;
+        };
+        let Ok((_, _, animal)) = herd.get(root) else {
+            continue;
+        };
+        if !present_ids.contains(&animal.id) {
+            continue;
+        }
+        let Some((graph, nodes)) = animal.anim_binding.as_ref() else {
+            continue;
+        };
+        let Some(mut transitions) = transitions else {
+            let mut created = AnimationTransitions::new();
+            let anim = created.play(&mut player, nodes[0], Duration::ZERO).repeat();
+            if !animal.alive {
+                anim.pause();
+            }
+            commands
+                .entity(e)
+                .try_insert((AnimationGraphHandle(graph.clone()), created));
+            continue;
+        };
+        if !animal.alive {
+            player.pause_all();
+            continue;
+        }
+        let (clip, playback_speed): (usize, f32) = if animal.speed >= 2.8 || animal.pose.gait == 2 {
+            (2, (animal.speed / 3.8).clamp(0.85, 1.75))
+        } else if animal.speed >= 0.15 {
+            (1, (animal.speed / 1.8).clamp(0.75, 1.55))
+        } else {
+            (0, 1.0)
+        };
+        let node = nodes[clip];
+        if transitions.get_main_animation() != Some(node) {
+            transitions
+                .play(&mut player, node, Duration::from_millis(200))
+                .repeat()
+                .set_speed(playback_speed);
+        } else if let Some(active) = player.animation_mut(node) {
+            if active.is_paused() {
+                active.resume();
+            }
+            active.set_speed(playback_speed);
+        }
+    }
     for (e, mut mesh) in &mut materials.meshes {
         let Some(root) = parents.iter_ancestors(e).find(|id| herd.contains(*id)) else {
             continue;
@@ -322,6 +507,9 @@ pub fn update(
         let Ok((_, _, mut animal)) = herd.get_mut(root) else {
             continue;
         };
+        if !present_ids.contains(&animal.id) {
+            continue;
+        }
         if animal.materials.iter().any(|m| m.handle.id() == mesh.id()) {
             continue;
         }
@@ -397,7 +585,7 @@ fn texture(
     crate::creature_visual::texture_asset_path(catalog, template).map(|path| assets.load(path))
 }
 
-/// Release per-animal materials along with the model tree when changing worlds.
+/// Release per-animal materials and cached animation graphs along with the model tree when changing worlds.
 pub fn clear(world: &mut World) {
     let owned: Vec<_> = world
         .query::<(Entity, &Grazer)>()
@@ -420,5 +608,38 @@ pub fn clear(world: &mut World) {
                 .remove(material);
         }
         world.despawn(entity);
+    }
+    if let Some(mut graphs) = world.get_resource_mut::<AnimGraphs>() {
+        let ids: Vec<_> = graphs.0.drain().map(|(_, entry)| entry.graph.id()).collect();
+        if let Some(mut assets) = world.get_resource_mut::<Assets<AnimationGraph>>() {
+            for id in ids {
+                assets.remove(id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gltf_rotation_and_death_grounding_match_canonical_frame() {
+        let climb = gltf_rotation(0., std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 0., 1., true);
+        let nose = climb * Vec3::Z;
+        assert!((nose - Vec3::Y).length() < 1e-4, "climbing nose should point up, got {nose}");
+
+        let death_pos = gltf_rotation(0., 0., std::f32::consts::PI, 1., 1., true);
+        let death_neg = gltf_rotation(0., 0., std::f32::consts::PI, 1., -1., true);
+        assert!(((death_pos * Vec3::Y).x + 1.).abs() < 1e-4);
+        assert!(((death_neg * Vec3::Y).x - 1.).abs() < 1e-4);
+
+        let base = Vec3::new(0., 65., 0.);
+        let height = 0.65;
+        let t = placed_position(base, height, death_pos, 0., 1., true);
+        // Body centerline (y = 0.5 * height) should sit at 0.2 * height above base after rolling.
+        let center_after = t + death_pos * (Vec3::Y * (0.5 * height));
+        assert!((center_after.y - (base.y + 0.2 * height)).abs() < 1e-4);
+        assert!(center_after.x.abs() < 1e-4 && center_after.z.abs() < 1e-4);
     }
 }

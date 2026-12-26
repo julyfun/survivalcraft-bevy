@@ -13,12 +13,30 @@ use std::{
     sync::Arc,
 };
 
+fn default_visual_scale() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GltfAnimations {
+    pub idle: u32,
+    pub walk: u32,
+    pub run: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Visual {
     pub model: String,
     #[serde(default)]
     pub texture: Option<String>,
+    #[serde(default = "default_visual_scale")]
+    pub scale: f32,
+    #[serde(default)]
+    pub yaw_offset: f32,
+    #[serde(default)]
+    pub animations: Option<GltfAnimations>,
 }
 
 /// Extra creature definition layered onto a base registry via JSON merge patch.
@@ -179,6 +197,9 @@ fn visual_from_database(doc: &Document<'_>) -> Result<BTreeMap<String, Visual>, 
                         .get("TextureOverride")
                         .filter(|s| !s.is_empty())
                         .cloned(),
+                    scale: 1.0,
+                    yaw_offset: 0.0,
+                    animations: None,
                 },
             );
             break;
@@ -916,6 +937,17 @@ impl CreatureDefs {
                         if p.texture.as_deref().is_some_and(|t| !valid_asset_ref(t)) {
                             return Err(format!("Invalid visual texture path for {name}"));
                         }
+                        if !p.scale.is_finite() || !(0.0001..=100.0).contains(&p.scale) {
+                            return Err(format!("Invalid visual scale for {name}: {}", p.scale));
+                        }
+                        if !p.yaw_offset.is_finite() {
+                            return Err(format!("Invalid visual yaw_offset for {name}"));
+                        }
+                        if let Some(a) = p.animations
+                            && [a.idle, a.walk, a.run].into_iter().any(|i| i > 64)
+                        {
+                            return Err(format!("Invalid visual animation index for {name}"));
+                        }
                         Ok(())
                     })?,
                     other => {
@@ -988,6 +1020,18 @@ impl CreatureDefs {
 
     pub fn visual_texture(&self, name: &str) -> Option<&str> {
         self.visual.get(name).and_then(|v| v.texture.as_deref())
+    }
+
+    pub fn visual_scale(&self, name: &str) -> f32 {
+        self.visual.get(name).map_or(1.0, |v| v.scale)
+    }
+
+    pub fn visual_yaw_offset(&self, name: &str) -> f32 {
+        self.visual.get(name).map_or(0.0, |v| v.yaw_offset)
+    }
+
+    pub fn visual_animations(&self, name: &str) -> Option<GltfAnimations> {
+        self.visual.get(name).and_then(|v| v.animations)
     }
 
     pub fn has_rig_model(&self, template: &str) -> bool {

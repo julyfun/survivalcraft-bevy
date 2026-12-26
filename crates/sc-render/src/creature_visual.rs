@@ -9,11 +9,27 @@ pub fn texture<'a>(catalog: &'a Catalog, template: &str) -> Option<&'a str> {
     catalog.creatures.visual_texture(template)
 }
 
-pub fn model_asset_path(catalog: &Catalog, template: &str) -> String {
+pub fn model_glb_path(catalog: &Catalog, template: &str) -> String {
     match model(catalog, template).split_once(':') {
-        Some((ns, rel)) => format!("mods/{ns}/Models/{rel}.glb#Scene0"),
-        None => format!("imported/Models/{}.glb#Scene0", model(catalog, template)),
+        Some((ns, rel)) => format!("mods/{ns}/Models/{rel}.glb"),
+        None => format!("imported/Models/{}.glb", model(catalog, template)),
     }
+}
+
+pub fn model_asset_path(catalog: &Catalog, template: &str) -> String {
+    format!("{}#Scene0", model_glb_path(catalog, template))
+}
+
+pub fn scale(catalog: &Catalog, template: &str) -> f32 {
+    catalog.creatures.visual_scale(template)
+}
+
+pub fn yaw_offset(catalog: &Catalog, template: &str) -> f32 {
+    catalog.creatures.visual_yaw_offset(template)
+}
+
+pub fn animations(catalog: &Catalog, template: &str) -> Option<sc_world::creatures::GltfAnimations> {
+    catalog.creatures.visual_animations(template)
 }
 
 pub fn texture_asset_path(catalog: &Catalog, template: &str) -> Option<String> {

@@ -34,7 +34,15 @@
         "flee_mask": 1
       },
       "visual": {
-        "texture": "fox:Textures/Creatures/Fox"
+        "model": "fox:Fox",
+        "texture": null,
+        "scale": 0.0085,
+        "yaw_offset": 3.1415927,
+        "animations": {
+          "idle": 0,
+          "walk": 1,
+          "run": 2
+        }
       }
     }
   },

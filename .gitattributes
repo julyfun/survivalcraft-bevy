@@ -14,6 +14,7 @@ data/** -text -whitespace
 *.bin binary
 *.gz binary
 *.png binary
+*.glb binary
 # Third-party font provenance hashes cover the upstream license bytes too.
 assets/fonts/** -text -whitespace
 *.ttf binary
@@ -37,3 +38,4 @@ tests/fixtures/natural-spawn24/weights.bin.gz filter=lfs diff=lfs merge=lfs -tex
 assets/fonts/Pericles/Pericles-W03-Regular-v3.ttf filter=lfs diff=lfs merge=lfs -text
 assets/baked/*.png filter=lfs diff=lfs merge=lfs -text
 assets/packs/**/*.png filter=lfs diff=lfs merge=lfs -text
+examples/**/*.glb filter=lfs diff=lfs merge=lfs -text

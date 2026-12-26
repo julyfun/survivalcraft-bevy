@@ -304,6 +304,7 @@ pub(super) fn install(
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
         .init_resource::<wildlife::Diagnostics>()
+        .init_resource::<wildlife::AnimGraphs>()
         .init_resource::<kill_view::Presentation>()
         .init_resource::<shapeshift::Presentation>()
         .init_resource::<fireworks_view::Presentation>()
