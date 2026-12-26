@@ -1,7 +1,8 @@
 use crate::sections::{BlockSections, COLUMN_AREA, LightSections, MeshChanges, cell_index};
 use bevy::prelude::*;
-use sc_core::noise::{Continent, Geography};
+use sc_core::noise::{Continent, Geography, HeightProgram, LANDFORM_SEMANTICS_VERSION};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod mesh_transfer;
@@ -240,7 +241,25 @@ pub fn in_radial_stream_range(center: IVec2, key: IVec2, radius: i32) -> bool {
         && (offset - IVec2::ONE).max(IVec2::ZERO).length_squared() <= circle * circle
 }
 
+pub fn landform_hash(program: &HeightProgram) -> [u8; 32] {
+    let bytes = serde_json::to_vec(&(LANDFORM_SEMANTICS_VERSION, program))
+        .unwrap_or_else(|e| unreachable!("landform serialization: {e}"));
+    *blake3::hash(&bytes).as_bytes()
+}
+
 impl Terrain {
+    pub fn geography(&self) -> &Geography {
+        &self.geo
+    }
+
+    pub fn landform(&self) -> Option<&Arc<HeightProgram>> {
+        self.geo.landform()
+    }
+
+    pub fn landform_hash(&self) -> [u8; 32] {
+        self.landform_hash
+    }
+
     /// At a corner, vertex lighting also reaches the diagonal mesh.
     pub fn dirty_mesh(&mut self, k: IVec2, MeshChanges { columns, sections }: MeshChanges) {
         let mut affected = [false; 9];
@@ -272,6 +291,7 @@ pub struct Terrain {
     pub weather: crate::weather::View,
     pub environment: crate::calendar::View,
     geo: Geography,
+    landform_hash: [u8; 32],
     pub seed: u32,
     pub flat: bool,
     pub source: Option<crate::regions::SourceWorld>,
@@ -314,8 +334,28 @@ impl Terrain {
     }
 
     pub fn with_continent(seed: u32, flat: bool, continent: Continent) -> Self {
+        Self::with_landform(seed, flat, continent, None)
+    }
+
+    pub fn with_landform(
+        seed: u32,
+        flat: bool,
+        continent: Continent,
+        program: Option<Arc<HeightProgram>>,
+    ) -> Self {
+        let hash = program.as_deref().map_or([0; 32], landform_hash);
+        Self::from_geography(
+            seed,
+            flat,
+            Geography::with_landform(seed, continent, program),
+            hash,
+        )
+    }
+
+    fn from_geography(seed: u32, flat: bool, geo: Geography, landform_hash: [u8; 32]) -> Self {
         Self {
-            geo: Geography::new(seed, continent),
+            geo,
+            landform_hash,
             environment: crate::calendar::View::default(),
             weather: Default::default(),
             seed,
@@ -349,7 +389,8 @@ impl Terrain {
     }
     /// Snapshot only the chunks sampled by these mesh jobs, including their halo.
     pub fn mesh_snapshot(&self, keys: impl IntoIterator<Item = IVec2>) -> Self {
-        let mut snapshot = Self::with_continent(self.seed, self.flat, self.continent());
+        let mut snapshot =
+            Self::from_geography(self.seed, self.flat, self.geo.clone(), self.landform_hash);
         snapshot.replica = true;
         snapshot.environment = self.environment.clone();
         snapshot.tiles = self.tiles;
@@ -450,22 +491,54 @@ impl Terrain {
             .height(x as f32, z as f32, self.shore_distance(x, z))
             .floor() as i32
     }
-    pub fn spawn(&mut self) -> Vec3 {
+    pub fn safe_spawn_column(&self, x: i32, z: i32) -> Option<i32> {
+        let top = self.top_height(x, z);
+        for y in (self.continent().ocean_level() + 1..=top).rev() {
+            let value = self.value(IVec3::new(x, y, z));
+            let id = (value & 1023) as u16;
+            if matches!(id, 12 | 86 | 127)
+                || crate::fluids::max_level(id).is_some()
+                || crate::block_properties::is_leaf(value)
+            {
+                return None;
+            }
+            // Everything above the first support was checked on the way down.
+            if id != 0 && self.collidable[id as usize] {
+                return sc_core::is_valid_y(y + 2).then_some(y);
+            }
+        }
+        None
+    }
+
+    pub fn try_spawn(&mut self) -> Result<Vec3, String> {
         if let Some(p) = self.source.as_ref().and_then(|s| s.position) {
-            return p;
+            return Ok(p);
         }
         let (x, z) = if self.flat {
             self.geo.flat_spawn()
         } else {
             self.geo.spawn()
         };
+        self.spawn_near(x, z, 30).or_else(|| {
+            [(-96, 0), (96, 0), (0, -96), (0, 96)]
+                .into_iter()
+                .find_map(|(dx, dz)| self.spawn_near(x + dx, z + dz, 8))
+        }).ok_or_else(|| "No safe land spawn found for custom terrain".into())
+    }
+
+    fn spawn_near(&mut self, x: i32, z: i32, radius: i32) -> Option<Vec3> {
         let mut best = f32::NEG_INFINITY;
-        let mut chosen = Vec3::ZERO;
-        for dx in (-30..=30).step_by(2) {
-            for dz in (-30..=30).step_by(2) {
+        let mut chosen = None;
+        for dx in (-radius..=radius).step_by(2) {
+            for dz in (-radius..=radius).step_by(2) {
                 let p = IVec3::new(x + dx, 0, z + dz);
                 self.ensure(key(p));
-                let h = self.top_height(p.x, p.z);
+                let h = if self.landform().is_some() {
+                    let Some(y) = self.safe_spawn_column(p.x, p.z) else { continue };
+                    y
+                } else {
+                    self.top_height(p.x, p.z)
+                };
                 let top = self.get(p.with_y(h));
                 let climate = self.chunks[&key(p)].climate[((p.x & 15) + 16 * (p.z & 15)) as usize];
                 let score = -0.01 * ((dx * dx + dz * dz) as f32).sqrt()
@@ -478,11 +551,11 @@ impl Terrain {
                     };
                 if score > best {
                     best = score;
-                    chosen = Vec3::new(
+                    chosen = Some(Vec3::new(
                         p.x as f32 + 0.5,
                         h as f32 + 1. + crate::locomotion::EYE + 0.01,
                         p.z as f32 + 0.5,
-                    );
+                    ));
                 }
             }
         }
@@ -742,13 +815,8 @@ fn build_chunk(
             None
         }
     });
-    let mut chunk = imported.unwrap_or_else(|| {
-        if flat {
-            crate::generation::flat(geo, k)
-        } else {
-            crate::generation::continent(geo, seed, k)
-        }
-    });
+    let mut chunk =
+        imported.unwrap_or_else(|| crate::generation::generate_chunk(geo, seed, flat, k));
     let error = storage
         .visit_edits(k, |x, y, z, v| chunk.set_value(x, y, z, v))
         .err()
@@ -760,6 +828,75 @@ fn build_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canyon_generation_matches_parallel_mesh_and_horizon_across_origin() {
+        let p: HeightProgram = serde_json::from_str(include_str!(
+            "../../../examples/canyon_mod/package/terrain.json"
+        ))
+        .unwrap();
+        let canyon = || Terrain::with_landform(42, false, default(), Some(Arc::new(p.clone())));
+        let mut world = canyon();
+        let mut parallel = canyon();
+        let mut vanilla = Terrain::new(42, false);
+        let mut keys = [
+            IVec2::NEG_ONE,
+            IVec2::NEG_X,
+            IVec2::NEG_Y,
+            IVec2::ZERO,
+            IVec2::new(17, 31),
+            IVec2::new(64, 64),
+        ];
+        for &k in &keys {
+            world.ensure(k);
+            vanilla.ensure(k);
+        }
+        keys.reverse();
+        parallel.ensure_many(&keys);
+        let mesh = world.mesh_snapshot(keys);
+        assert_eq!(mesh.landform_hash(), world.landform_hash());
+        assert!(Arc::ptr_eq(
+            mesh.landform().unwrap(),
+            world.landform().unwrap()
+        ));
+        let mut changed = 0;
+        let mut error = 0;
+        for k in keys {
+            let chunk = &world.chunks[&k];
+            let other = &parallel.chunks[&k];
+            assert_eq!(chunk.climate, other.climate);
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in 0..crate::generation::GENERATION_HEIGHT {
+                        assert_eq!(chunk.value(x, y, z), other.value(x, y, z));
+                        changed +=
+                            i32::from(chunk.value(x, y, z) != vanilla.chunks[&k].value(x, y, z));
+                    }
+                    let pos = k * 16 + IVec2::new(x, z);
+                    let prediction = crate::horizon::sample_with_footprint(
+                        mesh.geography(),
+                        false,
+                        pos,
+                        Some(4),
+                    );
+                    error += (world.top_height(pos.x, pos.y) - i32::from(prediction.height)).abs();
+                }
+            }
+        }
+        assert!(changed > 10_000, "{changed} differing cells");
+        assert!(
+            error < keys.len() as i32 * 256 * 5,
+            "total height error {error}"
+        );
+        for i in -16..16 {
+            assert!((world.height(-1, i) - world.height(0, i)).abs() <= 16);
+            assert!((world.height(i, -1) - world.height(i, 0)).abs() <= 16);
+        }
+        let pos = world.try_spawn().unwrap().floor().as_ivec3();
+        let top = world.top_height(pos.x, pos.z);
+        assert!(top > world.continent().ocean_level());
+        assert!(!matches!(world.get(pos.with_y(top)), 0 | 18 | 92));
+    }
 
     #[test]
     fn subscription_skips_only_sealed_distant_sections() {

@@ -84,6 +84,7 @@ struct DraftHeader {
     regions: sc_world::region_store::Index,
     source: Option<PathBuf>,
     seed: u32,
+    flat: bool,
     survival: bool,
     calendar: sc_world::calendar::State,
     world_rules: Option<Rules>,
@@ -119,9 +120,9 @@ fn validate_metadata(
     version: u32,
     regions: &sc_world::region_store::Index,
     source: Option<&Path>,
-    seed: u32,
+    (seed, flat): (u32, bool),
     survival: bool,
-    world_rules: Option<&Rules>,
+    world_rules: Option<Rules>,
     world_settings: Option<&sc_world::world_browser::Settings>,
 ) -> Result<(Rules, String), String> {
     super::validate_save_version(version)?;
@@ -132,12 +133,11 @@ fn validate_metadata(
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = source;
-    if world_rules.is_some_and(|r| !r.valid() || (r.mode != Mode::Creative) != survival) {
+    let mut rules = world_rules.unwrap_or_else(|| Rules::legacy(survival));
+    rules.continent = super::terrain_settings(rules.continent, flat)?;
+    if !rules.valid_saved() || (rules.mode != Mode::Creative) != survival {
         return Err("Saved mode/inventory mismatch".into());
     }
-    let rules = world_rules
-        .cloned()
-        .unwrap_or_else(|| Rules::legacy(survival));
     if let Some(settings) = world_settings {
         settings.validate_saved(&rules)?;
     }
@@ -167,9 +167,9 @@ fn validate(_: &Path, saved: Stored, _: &Catalog) -> Result<(Rules, String), Str
         saved.version,
         &saved.regions,
         saved.source.as_deref(),
-        saved.seed,
+        (saved.seed, saved.flat),
         saved.survival,
-        saved.world_rules.as_ref(),
+        saved.world_rules,
         saved.world_settings.as_ref(),
     )
 }
@@ -236,9 +236,9 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         header.version,
         &header.regions,
         header.source.as_deref(),
-        header.seed,
+        (header.seed, header.flat),
         header.survival,
-        header.world_rules.as_ref(),
+        header.world_rules,
         header.world_settings.as_ref(),
     )?;
     rules.read_seasons(&header.calendar);
@@ -394,9 +394,8 @@ fn edit_rules(
         }
         saved.calendar.apply_seasons(&rules);
     }
-    if !rules.valid_terrain()
+    if !rules.valid_saved()
         || !sc_world::world_rules::valid_name(&rules.name)
-        || !sc_world::server_management::valid_max_players(rules.max_players)
         || rules.original_serialization_version != original.original_serialization_version
     {
         return Err("Invalid world properties".into());

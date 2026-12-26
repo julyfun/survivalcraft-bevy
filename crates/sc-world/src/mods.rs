@@ -2,12 +2,14 @@
 //! ordering, and bounded client content archives (excluding server code).
 use crate::creatures::CreatureDef;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use sc_core::noise::HeightProgram;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub use sc_mod_api::{API_FLOOR, API_LEVEL};
@@ -71,6 +73,7 @@ pub struct ModSummary {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientModMount {
+    pub landform_hash: Option<[u8; 32]>,
     pub id: String,
     pub root: PathBuf,
     pub locale_en: Option<String>,
@@ -84,6 +87,7 @@ pub struct InstalledModInfo {
     pub full_hash: String,
     pub creature_count: usize,
     pub has_wasm: bool,
+    pub has_terrain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,12 +124,37 @@ pub struct LoadedMod {
     pub manifest: ModManifest,
     pub root: PathBuf,
     pub creatures: Vec<CreatureDef>,
+    pub terrain: Option<Arc<HeightProgram>>,
     pub wasm: Option<Vec<u8>>,
     pub client_bundle: Vec<u8>,
     pub full_hash: String,
     pub content_hash: String,
     pub locale_en: Option<String>,
     pub locale_zh: Option<String>,
+}
+
+pub fn resolve_terrain_program(
+    mods: &[LoadedMod],
+    flat: bool,
+    has_source: bool,
+) -> Result<Option<Arc<HeightProgram>>, String> {
+    let mut providers = mods
+        .iter()
+        .filter_map(|m| m.terrain.as_ref().map(|p| (&m.manifest.id, p)));
+    let Some((id, program)) = providers.next() else {
+        return Ok(None);
+    };
+    if let Some((other, _)) = providers.next() {
+        return Err(format!(
+            "Mods '{id}' and '{other}' both provide terrain.json"
+        ));
+    }
+    if flat || has_source {
+        return Err(format!(
+            "Mod '{id}': terrain.json cannot be used with flat or imported worlds"
+        ));
+    }
+    Ok(Some(program.clone()))
 }
 
 impl LoadedMod {
@@ -148,6 +177,7 @@ impl LoadedMod {
 
     pub fn client_mount(&self) -> ClientModMount {
         ClientModMount {
+            landform_hash: self.terrain.as_deref().map(crate::terrain::landform_hash),
             id: self.manifest.id.clone(),
             root: self.root.clone(),
             locale_en: self.locale_en.clone(),
@@ -197,7 +227,7 @@ fn allowed_rel_path(rel: &str, kind: ModKind) -> bool {
     }
     match rel {
         "mod.toml" | "locales/en-US.ftl" | "locales/zh-CN.ftl" => true,
-        "creatures.json" | "server.wasm" => kind == ModKind::ServerClient,
+        "creatures.json" | "terrain.json" | "server.wasm" => kind == ModKind::ServerClient,
         _ => {
             if is_wasm_path(rel) {
                 return false;
@@ -385,6 +415,7 @@ fn read_manifest(root: &Path) -> Result<(ModManifest, Vec<u8>), String> {
 struct ParsedPackage {
     manifest: ModManifest,
     creatures: Vec<CreatureDef>,
+    terrain: Option<Arc<HeightProgram>>,
     wasm: Option<Vec<u8>>,
     locale_en: Option<String>,
     locale_zh: Option<String>,
@@ -421,6 +452,16 @@ fn parse_package_files(
         Some(bytes) => parse_creatures(id, bytes)?,
         None => Vec::new(),
     };
+    let terrain = files
+        .get("terrain.json")
+        .map(|bytes| {
+            let program: HeightProgram =
+                serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+            program.validate()?;
+            Ok::<_, String>(Arc::new(program))
+        })
+        .transpose()
+        .map_err(|e| format!("Mod '{id}': invalid terrain.json: {e}"))?;
     let wasm = files.get("server.wasm").cloned();
     let locale_en = files
         .get("locales/en-US.ftl")
@@ -433,6 +474,7 @@ fn parse_package_files(
     Ok(ParsedPackage {
         manifest,
         creatures,
+        terrain,
         wasm,
         locale_en,
         locale_zh,
@@ -564,6 +606,7 @@ fn load_server_mod_dir(root: &Path) -> Result<LoadedMod, String> {
     let ParsedPackage {
         manifest,
         creatures,
+        terrain,
         wasm,
         locale_en,
         locale_zh,
@@ -580,6 +623,7 @@ fn load_server_mod_dir(root: &Path) -> Result<LoadedMod, String> {
         manifest,
         root: root.to_path_buf(),
         creatures,
+        terrain,
         wasm,
         client_bundle,
         full_hash,
@@ -618,6 +662,7 @@ pub fn verify_cached_mod(cache_root: &Path, summary: &ModSummary) -> Option<Clie
     }
     let ParsedPackage {
         manifest,
+        terrain,
         locale_en,
         locale_zh,
         ..
@@ -627,6 +672,7 @@ pub fn verify_cached_mod(cache_root: &Path, summary: &ModSummary) -> Option<Clie
         return None;
     }
     Some(ClientModMount {
+        landform_hash: terrain.as_deref().map(crate::terrain::landform_hash),
         id: manifest.id,
         root,
         locale_en,
@@ -646,6 +692,7 @@ pub fn unpack_client_bundle_to_cache(
     let files = unpack_entries(compressed)?;
     let ParsedPackage {
         manifest,
+        terrain,
         locale_en,
         locale_zh,
         ..
@@ -691,6 +738,7 @@ pub fn unpack_client_bundle_to_cache(
         return Err(format!("Cannot install cached mod '{expected_id}': {err}"));
     }
     Ok(ClientModMount {
+        landform_hash: terrain.as_deref().map(crate::terrain::landform_hash),
         id: manifest.id,
         root: target,
         locale_en,
@@ -829,7 +877,12 @@ pub fn load_selected_server_mods(
 fn should_buffer_for_inspect(rel: &str) -> bool {
     matches!(
         rel,
-        "mod.toml" | "creatures.json" | "server.wasm" | "locales/en-US.ftl" | "locales/zh-CN.ftl"
+        "mod.toml"
+            | "creatures.json"
+            | "terrain.json"
+            | "server.wasm"
+            | "locales/en-US.ftl"
+            | "locales/zh-CN.ftl"
     )
 }
 
@@ -900,6 +953,7 @@ fn inspect_mod_dir(dir: &Path) -> Result<InstalledModInfo, String> {
         full_hash: hasher.finalize().to_hex().to_string(),
         creature_count: parsed.creatures.len(),
         has_wasm: parsed.wasm.is_some(),
+        has_terrain: parsed.terrain.is_some(),
     })
 }
 
@@ -1198,6 +1252,7 @@ pub fn discover_enabled_client_only_mods(
         mounts.insert(
             manifest.id.clone(),
             ClientModMount {
+                landform_hash: None,
                 id: manifest.id,
                 root: dir,
                 locale_en,
@@ -1336,6 +1391,67 @@ mod tests {
         if let Some(wasm) = wasm {
             write_file(root, "server.wasm", wasm);
         }
+    }
+
+    #[test]
+    fn landform_packages_are_exclusive_and_verified_in_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        let cache = dir.path().join("cache");
+        let bytes = include_bytes!("../../../examples/canyon_mod/package/terrain.json");
+        for id in ["alpha", "beta"] {
+            let root = mods.join(id);
+            make_mod(&root, id, "1.0.0", &[], None);
+            write_file(&root, "terrain.json", bytes);
+            assert!(inspect_mod_dir(&root).unwrap().has_terrain);
+        }
+        let loaded = discover_server_mods(&mods).unwrap();
+        let err = resolve_terrain_program(&loaded, false, false).unwrap_err();
+        assert!(err.contains("alpha") && err.contains("beta"));
+        let one = &loaded[..1];
+        assert!(resolve_terrain_program(one, true, false).is_err());
+        assert!(resolve_terrain_program(one, false, true).is_err());
+        let m = &one[0];
+        let p = resolve_terrain_program(one, false, false).unwrap().unwrap();
+        let mounted =
+            unpack_client_bundle_to_cache(&m.client_bundle, "alpha", &m.content_hash, &cache)
+                .unwrap();
+        assert_eq!(
+            mounted.landform_hash,
+            Some(crate::terrain::landform_hash(&p))
+        );
+        assert_eq!(
+            verify_cached_mod(&cache, &m.summary()),
+            Some(mounted.clone())
+        );
+        let mut files = unpack_entries(&m.client_bundle).unwrap();
+        files.insert("terrain.json".into(), br#"{"version":1,"nodes":[],"height":0}"#.to_vec());
+        let mut summary = m.summary();
+        summary.content_hash = hash_entries(files.iter().map(|(k,v)| (k.as_str(), v.as_slice())));
+        let bundle = pack_client_bundle(&files).unwrap();
+        assert!(unpack_client_bundle_to_cache(&bundle, "alpha", &summary.content_hash, &cache)
+            .unwrap_err().contains("invalid terrain.json"));
+        for (path, bytes) in files {
+            write_file(&cache.join(&summary.content_hash), &path, &bytes);
+        }
+        assert!(verify_cached_mod(&cache, &summary).is_none());
+
+        let client = mods.join("ui");
+        write_file(
+            &client,
+            "mod.toml",
+            br#"id = "ui"
+version = "1.0.0"
+kind = "client_only"
+min_api = 2
+"#,
+        );
+        write_file(&client, "terrain.json", bytes);
+        assert!(
+            inspect_mod_dir(&client)
+                .unwrap_err()
+                .contains("terrain.json")
+        );
     }
 
     #[test]

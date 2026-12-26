@@ -25,6 +25,7 @@ pub fn namespace(
     seed: u32,
     flat: bool,
     continent: sc_core::noise::Continent,
+    landform_hash: [u8; 32],
 ) -> Option<Namespace> {
     if id == [0; 16] {
         return None;
@@ -33,7 +34,7 @@ pub fn namespace(
     ns[0] = u8::from(server.is_some());
     ns[1..17].copy_from_slice(&id);
     let server = server.map(|addr| (addr.ip().to_canonical(), addr.port()));
-    let data = serde_json::to_vec(&(1, server, seed, flat, continent)).ok()?;
+    let data = serde_json::to_vec(&(1, server, seed, flat, continent, landform_hash)).ok()?;
     ns[17..].copy_from_slice(blake3::hash(&data).as_bytes());
     Some(ns)
 }
@@ -68,7 +69,7 @@ impl Store {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn server(_: &std::path::Path, _: [u8; 16]) -> Self {
+    pub(crate) fn server(_: &std::path::Path, _: [u8; 16], _: [u8; 32]) -> Self {
         Self::default()
     }
     #[cfg(target_arch = "wasm32")]
@@ -78,10 +79,11 @@ impl Store {
         *self = Self::default();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn server(path: &std::path::Path, id: [u8; 16]) -> Self {
+    pub(crate) fn server(path: &std::path::Path, id: [u8; 16], landform_hash: [u8; 32]) -> Self {
         let mut ns = [0; 49];
         ns[0] = 4;
         ns[1..17].copy_from_slice(&id);
+        ns[17..49].copy_from_slice(&landform_hash);
         Self {
             disk: (id != [0; 16])
                 .then(|| disk::Disk::open(path, ns).ok())

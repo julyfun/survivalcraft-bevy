@@ -36,7 +36,7 @@ pub struct Presentation {
     last_fuses: Vec<[i32; 3]>,
     campfires: Vec<[i32; 3]>,
     last_terrain_revision: Option<u64>,
-    last_world_resets: u64,
+    last_world_resets: u32,
     meshes: Vec<Handle<Mesh>>,
     material: Option<Handle<SplashMaterial>>,
     pub volume: f32,

@@ -1,0 +1,4 @@
+id = "canyon"
+version = "0.1.0"
+kind = "server_client"
+min_api = 2

@@ -42,6 +42,14 @@ pub fn flat(geo: &Geography, k: IVec2) -> Chunk {
     out
 }
 
+pub fn generate_chunk(geo: &Geography, seed: u32, flat: bool, k: IVec2) -> Chunk {
+    if flat {
+        self::flat(geo, k)
+    } else {
+        continent(geo, seed, k)
+    }
+}
+
 pub fn continent(geo: &Geography, seed: u32, k: IVec2) -> Chunk {
     continent_through_pass(geo, seed, k, 4)
 }
@@ -126,12 +134,20 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
             }
         }
     }
-    for x in 0..16 {
-        for z in z1..z1 + 8 {
-            out.climate[(x + 16 * z) as usize] =
-                geo.climate((origin.x + x) as f32, (origin.y + z) as f32);
-        }
-    }
+    let rocks: [_; 128] = std::array::from_fn(|i| {
+        let x = i as i32 % 16;
+        let z = z1 + i as i32 / 16;
+        let wx = (origin.x + x) as f32;
+        let wz = (origin.y + z) as f32;
+        let climate = geo.climate(wx, wz);
+        out.climate[(x + 16 * z) as usize] = climate;
+        let ridge = geo.ridge(wx, wz);
+        rock_layer(
+            sandy(climate, ridge, || geo.shore(wx, wz)),
+            ridge,
+            climate.1,
+        )
+    });
     for gx in 0..4 {
         for gz in 0..2 {
             for gy in 0..GENERATION_HEIGHT as usize / 8 {
@@ -150,12 +166,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
                     for dz in 0..4 {
                         let x = gx as i32 * 4 + dx;
                         let z = z1 + gz as i32 * 4 + dz;
-                        let wx = (origin.x + x) as f32;
-                        let wz = (origin.y + z) as f32;
-                        let (temp, humidity) = out.climate[(x + 16 * z) as usize];
-                        let ridge = geo.ridge(wx, wz);
-                        let sandy = sandy((temp, humidity), ridge, || geo.shore(wx, wz));
-                        let rock = rock_layer(sandy, ridge, humidity);
+                        let rock = &rocks[(x + 16 * (z - z1)) as usize];
                         let mut value = lo;
                         let dy_value = (hi - lo) / 8.;
                         for dy in 0..8 {

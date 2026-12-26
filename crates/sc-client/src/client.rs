@@ -132,12 +132,13 @@ pub struct Client {
     send_elapsed: f32,
     received: Instant,
     pub connected: bool,
-    pub world_resets: u64,
+    pub world_resets: u32,
     reset_view: bool,
 }
 pub struct Welcome {
     pub world_id: [u8; 16],
     pub creatures: Vec<sc_world::creatures::CreatureDef>,
+    pub terrain: Option<std::sync::Arc<sc_core::noise::HeightProgram>>,
     pub mods: Vec<sc_world::mods::ClientModMount>,
     pub stats: Option<sc_world::vital_stats::View>,
     pub rules: sc_world::world_rules::Rules,
@@ -158,6 +159,7 @@ impl Welcome {
         Self {
             world_id: [0; 16],
             creatures: Vec::new(),
+            terrain: None,
             mods: Vec::new(),
             stats: None,
             rules: Default::default(),
@@ -206,7 +208,12 @@ impl Welcome {
         }
     }
     pub fn replica(&self, catalog: &sc_world::catalog::Catalog) -> Terrain {
-        let mut world = Terrain::with_continent(self.seed, self.flat, self.rules.continent);
+        let mut world = Terrain::with_landform(
+            self.seed,
+            self.flat,
+            self.rules.continent,
+            self.terrain.clone(),
+        );
         world.replica = true;
         world.set_environment(self.environment.clone());
         world.weather = self.weather.clone();
@@ -952,11 +959,13 @@ impl Client {
         incoming: Vec<ServerMessage>,
     ) -> Result<(Self, Welcome, String), String> {
         let ServerMessage::Welcome {
+            resets,
             world_id,
             creatures,
             view_radius_limit,
             view_directed_flight,
             seed_terrain_available,
+            terrain,
             stats,
             rules,
             lightning,
@@ -980,6 +989,16 @@ impl Client {
         if version != VERSION {
             return Err("Protocol version mismatch".into());
         }
+        if !rules.continent.valid() || rules.continent.flat() != flat {
+            return Err("Invalid server terrain settings".into());
+        }
+        if let Some(p) = &terrain {
+            if flat || !seed_terrain_available {
+                return Err("Custom terrain requires a generated, non-flat world".into());
+            }
+            p.validate()?;
+        }
+        let terrain = terrain.map(std::sync::Arc::new);
         sc_world::extensions::require_installed(&rules.extensions)?;
         let mut client = Self::dormant();
         client.view_directed_flight = view_directed_flight;
@@ -1005,6 +1024,7 @@ impl Client {
         client.tick = tick;
         client.id = player;
         client.world_id = world_id;
+        client.world_resets = resets;
         if client.remote.is_some() || host.is_some() {
             client.visits.namespace = crate::visits::namespace(
                 world_id,
@@ -1012,6 +1032,9 @@ impl Client {
                 seed,
                 flat,
                 rules.continent,
+                terrain
+                    .as_deref()
+                    .map_or([0; 32], sc_world::terrain::landform_hash),
             );
         }
         client.chat_token.clone_from(&token);
@@ -1029,6 +1052,7 @@ impl Client {
             Welcome {
                 world_id,
                 creatures,
+                terrain,
                 mods: Vec::new(),
                 stats,
                 rules,
@@ -1195,7 +1219,7 @@ impl Client {
     }
     pub fn send_shared_map_chunks(&mut self, chunks: Vec<SharedMapChunk>) -> Result<(), String> {
         if self.connected && !chunks.is_empty() {
-            self.io.as_mut().ok_or("No active connection")?.send(&ClientMessage::ShareMapChunks(chunks))?;
+            self.io.as_mut().ok_or("No active connection")?.send(&ClientMessage::ShareMapChunks(self.world_resets, chunks))?;
         }
         Ok(())
     }
@@ -1664,7 +1688,7 @@ pub fn receive(
                     .horizon
                     .receive(id, reply, &mut client.visits, Instant::now());
             }
-            ServerMessage::WorldReset { tick } => {
+            ServerMessage::WorldReset { tick, resets } => {
                 client.visits.reset();
                 client.horizon.reset();
                 client.extensions.clear();
@@ -1686,7 +1710,7 @@ pub fn receive(
                 client.trails.clear();
                 client.pickables.clear();
                 client.projectiles.clear();
-                client.world_resets = client.world_resets.saturating_add(1);
+                client.world_resets = resets;
                 if let Some(scene) = &mut dirty_landscape {
                     scene.reset = true;
                 }
@@ -1764,6 +1788,10 @@ pub fn receive(
                 environment,
                 lightning,
             } => {
+                if let Err(reason) = rules.check_continent(world.continent()) {
+                    client.connection_lost(&mut game, &locale, reason);
+                    return;
+                }
                 if let Err(reason) = sc_world::extensions::require_installed(&rules.extensions) {
                     client.connection_lost(&mut game, &locale, reason.into());
                     return;
@@ -2820,7 +2848,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
             chunk(3),
             ServerMessage::Horizon(7, sc_world::horizon::Reply::Missing),
             ServerMessage::Pong { nonce: 7 },
-            ServerMessage::WorldReset { tick: 10 },
+            ServerMessage::WorldReset { tick: 10, resets: 1 },
             chunk(4),
             ServerMessage::Saved { tick: 10 },
         ],
@@ -2828,7 +2856,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     );
     assert_eq!(immediate.len(), 3);
     assert!(matches!(immediate[0], ServerMessage::Pong { nonce: 7 }));
-    assert!(matches!(immediate[1], ServerMessage::WorldReset { tick: 10 }));
+    assert!(matches!(immediate[1], ServerMessage::WorldReset { tick: 10, resets: 1 }));
     assert!(matches!(immediate[2], ServerMessage::Saved { tick: 10 }));
     assert_eq!(deferred.len(), 1);
     assert!(matches!(

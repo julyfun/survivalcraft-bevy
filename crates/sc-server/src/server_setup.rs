@@ -165,8 +165,8 @@ impl Service {
         }
         Ok(())
     }
-    pub fn finish(&self) -> Result<(), String> {
-        if let Some(State::Running(runtime)) = &self.state {
+    pub fn finish(&mut self) -> Result<(), String> {
+        if let Some(State::Running(runtime)) = &mut self.state {
             return runtime.finish();
         }
         Ok(())

@@ -977,7 +977,7 @@ pub(super) struct Horizon {
     replan: Arc<AtomicBool>,
     spare_cells: Vec<u32>,
     seeds: Seeds,
-    source: ([u8; 16], u32, Continent, bool),
+    source: ([u8; 16], u32, Continent, bool, [u8; 32]),
     season: (i32, i32),
     settings: HorizonOptions,
     rebuild: bool,
@@ -1001,7 +1001,13 @@ impl Horizon {
     }
 
     fn bind_world(&mut self, commands: &mut Commands, id: [u8; 16], world: &Terrain) {
-        let source = (id, world.seed, world.continent(), world.flat);
+        let source = (
+            id,
+            world.seed,
+            world.continent(),
+            world.flat,
+            world.landform_hash(),
+        );
         if self.source != source {
             self.clear(commands);
             self.source = source;
@@ -1212,7 +1218,7 @@ impl Horizon {
                 .map(|(&k, t)| (k, t.clone()))
                 .collect::<Tiles>()
         });
-        let geo = Geography::new(world.seed, world.continent());
+        let geo = world.geography().clone();
         let flat = world.flat;
         let settings = self.settings;
         let palette = Palette {

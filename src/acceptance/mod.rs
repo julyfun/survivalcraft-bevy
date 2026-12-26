@@ -244,9 +244,9 @@ impl Peer {
     fn receive(&mut self) -> Result<(), String> {
         for m in self.io.receive()? {
             match m {
-                ServerMessage::WorldReset { tick } => {
+                ServerMessage::WorldReset { tick, resets } => {
                     self.tick = tick;
-                    self.resets += 1;
+                    self.resets = resets;
                     self.chunks.clear();
                     self.lights.clear();
                     self.cached_lights.clear();
@@ -262,6 +262,7 @@ impl Peer {
                     self.chest = None;
                 }
                 ServerMessage::Welcome {
+                    resets,
                     stats,
                     rules,
                     lightning,
@@ -274,6 +275,7 @@ impl Peer {
                     you,
                     ..
                 } => {
+                    self.resets = resets;
                     self.stats = stats;
                     self.rules = Some(rules);
                     self.id = player;
@@ -8847,7 +8849,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
             c.simulation.set_catalog(
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             );
-            let rules = Rules {
+            let mut rules = Rules {
                 mode,
                 name: "Mode 42".into(),
                 survival_mechanics: mechanics,
@@ -8906,6 +8908,8 @@ pub fn modes() -> Result<serde_json::Value, String> {
             };
             let owner = h.add(mechanics, Some(owner_token.clone()))?;
             let observer = h.add(true, Some(observer_token.clone()))?;
+            rules.continent.terrain = 2;
+            rules.continent.shore = 0.;
             require(
                 h.peers[owner].rules.as_ref() == Some(&rules)
                     && h.peers[observer].rules.as_ref() == Some(&rules),

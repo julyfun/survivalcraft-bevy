@@ -190,13 +190,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("visits.sqlite");
         let id = [7; 16];
-        let ns = |server| namespace(id, server, 42, false, default()).unwrap();
+        let ns = |server| namespace(id, server, 42, false, default(), [0; 32]).unwrap();
         let local = ns(None);
         let a = ns(Some("127.0.0.1:10".parse().unwrap()));
         let b = ns(Some("127.0.0.1:11".parse().unwrap()));
         assert_eq!(a, ns(Some("[::ffff:127.0.0.1]:10".parse().unwrap())));
-        assert_ne!(local, namespace(id, None, 42, true, default()).unwrap());
-        assert!(namespace([0; 16], None, 42, false, default()).is_none());
+        let canyon = namespace(id, None, 42, false, default(), [1; 32]).unwrap();
+        assert_ne!(local, canyon);
+        assert_ne!(
+            local,
+            namespace(id, None, 42, true, default(), [0; 32]).unwrap()
+        );
+        assert!(namespace([0; 16], None, 42, false, default(), [0; 32]).is_none());
         let open = |ns| Disk::open(&file, ns).unwrap();
         let k = IVec2::splat(-1);
         let leaf = TileKey::at(k * 16, 1);
@@ -215,6 +220,18 @@ mod tests {
             store.flush();
             assert!(store.disk.is_some());
         }
+        let mut server = Store::server(&file, id, [0; 32]);
+        server.process(Batch {
+            snapshots: HashMap::from([(k, (1, Chunk::empty()))]),
+            ..default()
+        });
+        server.flush();
+        let mut original = Store::server(&file, id, [0; 32]);
+        original.load(leaf);
+        assert!(original.fetch(leaf).is_some());
+        let mut other = Store::server(&file, id, [1; 32]);
+        other.load(leaf);
+        assert!(other.fetch(leaf).is_none());
         let mut remote = local;
         remote[0] += 2;
         let mut history = Store {
@@ -240,6 +257,8 @@ mod tests {
             70
         );
         assert!(open(b).read(leaf).unwrap().is_none());
+        assert!(open(canyon).read(leaf).unwrap().is_none());
+        assert!(open(canyon).read(parent).unwrap().is_none());
         let mut store = Store {
             disk: Some(open(a)),
             ..default()

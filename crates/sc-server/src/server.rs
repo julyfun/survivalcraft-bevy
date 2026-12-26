@@ -621,7 +621,7 @@ fn ordered_command(message: &ClientMessage) -> bool {
     matches!(
         message,
         ClientMessage::Command { .. }
-            | ClientMessage::ShareMapChunks(_)
+            | ClientMessage::ShareMapChunks(..)
             | ClientMessage::ViewRadius { .. }
             | ClientMessage::HorizonRequest { .. }
             | ClientMessage::ResyncChunk { .. }
@@ -743,11 +743,10 @@ impl Peer {
     fn welcome(
         &mut self,
         core: &mut Core,
-        name: String,
+        resets: u32,
+        (name, female, skin): (String, bool, String),
         token: Option<String>,
         update_name: bool,
-        female: bool,
-        skin: String,
     ) -> Result<usize, String> {
         let (id, token) =
             core.join_with_profile(name, token.as_deref(), update_name, female, skin)?;
@@ -768,9 +767,11 @@ impl Peer {
         self.io.compress_output();
         self.sync.seed(core, id, core.tick());
         let bytes = self.io.send_counted(&ServerMessage::Welcome {
+            resets,
             world_id: core.online.as_ref().map_or(core.world_id, |o| o.id),
             creatures: core.simulation.catalog().creatures.extra().to_vec(),
             view_directed_flight: true,
+            terrain: core.simulation.terrain().landform().map(|p| (**p).clone()),
             seed_terrain_available: core.simulation.terrain().source.is_none(),
             view_radius_limit: Some(self.view_radius_limit),
             stats: core.stats_view(id),
@@ -1047,6 +1048,7 @@ impl TerrainBatch {
 
 #[derive(Resource)]
 pub struct Runtime {
+    world_resets: u32,
     shared_map: HashMap<[i32; 2], SharedMapChunk>,
     pub core: Core,
     listener: Option<TcpListener>,
@@ -1132,6 +1134,7 @@ impl Runtime {
         world_lock: Option<WorldLock>,
     ) -> Self {
         Self {
+            world_resets: 0,
             shared_map: HashMap::new(),
             core,
             listener,
@@ -1452,7 +1455,7 @@ impl Runtime {
                             dead.push(old);
                         }
                         let peer = &mut self.peers[i];
-                        match peer.welcome(&mut self.core, name, token, update_name, female, skin) {
+                        match peer.welcome(&mut self.core, self.world_resets, (name, female, skin), token, update_name) {
                             Ok(bytes) => self.egress.charge(bytes),
                             Err(reason) => {
                                 let _ = peer.io.send(&ServerMessage::Error(reason));
@@ -1485,8 +1488,8 @@ impl Runtime {
                             peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
                         }
                     }
-                    ClientMessage::ShareMapChunks(chunks) => {
-                        if peer.id.is_some() && self.core.rules().share_map && chunks.len() <= 8
+                    ClientMessage::ShareMapChunks(resets, chunks) => {
+                        if resets == self.world_resets && peer.id.is_some() && self.core.rules().share_map && chunks.len() <= 8
                             && peer.shared_upload.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
                             && chunks.iter().all(|c| c.columns.len() == 256 && c.columns.iter().flatten().all(|s| s.cover <= 1 && s.height < sc_core::WORLD_HEIGHT as u16 && s.light.is_none_or(|v| v <= 15)))
                         {
@@ -1637,9 +1640,13 @@ impl Runtime {
         if self.core.simulation.restart_requested() {
             match self.core.restart_adventure() {
                 Ok(()) => {
+                    self.world_resets = self.world_resets.wrapping_add(1);
                     self.horizon.reset_world();
+                    self.shared_map.clear();
                     let mut reset_dead = Vec::new();
                     for (i, peer) in self.peers.iter_mut().enumerate() {
+                        peer.shared_sent.clear();
+                        peer.shared_upload = None;
                         if peer.id.is_none() {
                             continue;
                         }
@@ -1654,6 +1661,7 @@ impl Runtime {
                         if peer
                             .io
                             .send(&ServerMessage::WorldReset {
+                                resets: self.world_resets,
                                 tick: self.core.tick(),
                             })
                             .is_err()
@@ -1976,11 +1984,13 @@ impl Runtime {
         }
     }
 
-    pub fn finish(&self) -> Result<(), String> {
+    pub fn finish(&mut self) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         if self.world_deleted {
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.horizon.finish(&self.core);
         self.core.save()?;
         self.error.clone().map_or(Ok(()), Err)
     }
@@ -2199,7 +2209,7 @@ impl Driver {
         }
     }
 
-    fn finish(&self) -> Result<(), String> {
+    fn finish(&mut self) -> Result<(), String> {
         match self {
             Self::Runtime(runtime) => runtime.finish(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2246,7 +2256,7 @@ fn update(
     }
 }
 
-fn save_on_exit(driver: Res<Driver>, mut exits: MessageReader<AppExit>, shutdown: Res<Shutdown>) {
+fn save_on_exit(mut driver: ResMut<Driver>, mut exits: MessageReader<AppExit>, shutdown: Res<Shutdown>) {
     if exits.read().next().is_some() {
         shutdown.record(
             driver
@@ -2870,7 +2880,7 @@ fn share_map_obeys_rules_and_backfills_peers() {
     let (_directory, mut runtime, mut sender, id) = local_snapshot_peer();
     runtime.peers[0].id = Some(id);
     let chunk = SharedMapChunk { key: [2, 3], columns: vec![None; 256] };
-    sender.send(&ClientMessage::ShareMapChunks(vec![chunk.clone()])).unwrap();
+    sender.send(&ClientMessage::ShareMapChunks(0, vec![chunk.clone()])).unwrap();
     runtime.poll_io();
     assert!(runtime.shared_map.is_empty());
     assert!(!sender.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(_) | ServerMessage::SharedMapPlayers(_))));
@@ -2882,7 +2892,7 @@ fn share_map_obeys_rules_and_backfills_peers() {
     let mut receiver = runtime.attach_local();
     runtime.peers[1].id = Some(other);
     runtime.peers[1].shared_update = Instant::now() - Duration::from_secs(3);
-    sender.send(&ClientMessage::ShareMapChunks(vec![chunk.clone()])).unwrap();
+    sender.send(&ClientMessage::ShareMapChunks(0, vec![chunk.clone()])).unwrap();
     runtime.poll_io();
     assert_eq!(runtime.shared_map.get(&chunk.key), Some(&chunk));
     assert!(receiver.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(chunks) if chunks.contains(&chunk))));
@@ -2893,6 +2903,34 @@ fn share_map_obeys_rules_and_backfills_peers() {
     runtime.peers[2].shared_update = Instant::now() - Duration::from_secs(3);
     runtime.poll_io();
     assert!(new_receiver.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::SharedMapChunks(chunks) if chunks.contains(&chunk))));
+}
+
+#[cfg(test)]
+#[test]
+fn shared_map_rejects_delayed_upload_after_adventure_reset() {
+    let (_dir, mut runtime, mut sender, id) = local_snapshot_peer();
+    runtime.peers[0].id = Some(id);
+    let mut rules = runtime.core.rules();
+    rules.mode = sc_world::world_rules::Mode::Adventure;
+    rules.share_map = true;
+    runtime.core.simulation.set_world_rules(Some(rules)).unwrap();
+    runtime.core.ensure_adventure_snapshot().unwrap();
+    let chunk = SharedMapChunk { key: [2, 3], columns: vec![None; 256] };
+    let upload = |resets| ClientMessage::ShareMapChunks(resets, vec![chunk.clone()]);
+    sender.send(&upload(0)).unwrap();
+    runtime.poll_io();
+    assert!(runtime.shared_map.contains_key(&chunk.key));
+    runtime.core.simulation.set_restart_requested(true);
+    runtime.cycle();
+    assert_eq!(runtime.world_resets, 1);
+    assert!(sender.receive().unwrap().iter().any(|m| matches!(m, ServerMessage::WorldReset { resets: 1, .. })));
+    sender.send(&upload(0)).unwrap();
+    runtime.poll_io();
+    assert!(runtime.shared_map.is_empty());
+    assert!(runtime.peers[0].shared_upload.is_none());
+    sender.send(&upload(1)).unwrap();
+    runtime.poll_io();
+    assert_eq!(runtime.shared_map.get(&chunk.key), Some(&chunk));
 }
 
 #[cfg(test)]
@@ -3015,11 +3053,10 @@ fn local_peer_survives_inactivity_and_resumes_after_backpressure() {
     runtime.peers[0]
         .welcome(
             &mut runtime.core,
-            "Local".into(),
+            runtime.world_resets,
+            ("Local".into(), false, String::new()),
             None,
             false,
-            false,
-            String::new(),
         )
         .unwrap();
     client.receive().unwrap();

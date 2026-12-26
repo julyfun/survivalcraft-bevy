@@ -21,7 +21,7 @@ struct View {
 }
 #[derive(Default, Resource)]
 pub struct Presentation {
-    epoch: u64,
+    epoch: u32,
     items: BTreeMap<u64, View>,
     tick: Option<u64>,
     material: Option<Handle<crate::air_fog_view::FogMaterial>>,

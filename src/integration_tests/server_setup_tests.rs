@@ -253,6 +253,71 @@ fn management_rechecks_each_request_and_uses_the_startup_password_after_restart(
 }
 
 #[test]
+fn welcome_rejects_invalid_or_inconsistent_continent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = service(&dir.path().join("world.server.json"));
+    create(&mut server);
+    let mut io = connect(&server, "Traveller");
+    let original = until(&mut server, &mut io, |m| {
+        matches!(m, ServerMessage::Welcome { .. })
+    });
+    for invalid in [true, false] {
+        let mut message = original.clone();
+        let ServerMessage::Welcome { rules, flat, .. } = &mut message else {
+            unreachable!()
+        };
+        if invalid {
+            rules.continent.biome = 0.;
+        } else {
+            *flat = !*flat;
+        }
+        let connection = ClientIo::connect(server.address()).unwrap();
+        let err = Client::accept(connection, None, message, Vec::new())
+            .err()
+            .unwrap();
+        assert_eq!(err, "Invalid server terrain settings");
+    }
+
+    use bevy::prelude::*;
+    use sc_client::{Player, Session};
+    use sc_world::terrain::Terrain;
+    let ServerMessage::Welcome {
+        mut rules,
+        weather,
+        environment,
+        lightning,
+        ..
+    } = original.clone()
+    else {
+        unreachable!()
+    };
+    let continent = rules.continent;
+    rules.continent.temperature = if continent.temperature == 0. { 1. } else { 0. };
+    let changed = ServerMessage::WorldState {
+        rules,
+        weather,
+        environment,
+        lightning,
+    };
+    let (client, welcome, _) = Client::accept(io, None, original, vec![changed]).unwrap();
+    assert!(client.connected);
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(client)
+        .insert_resource(Session::from_welcome(&welcome))
+        .insert_resource(welcome.replica(&Catalog::load(Path::new("assets")).unwrap()))
+        .init_resource::<sc_client::options::Options>()
+        .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
+        .add_systems(Update, sc_client::client::receive);
+    app.world_mut()
+        .spawn((Transform::default(), Player::default()));
+    app.update();
+    assert!(!app.world().resource::<Client>().connected);
+    assert_eq!(app.world().resource::<Session>().rules.continent, continent);
+    assert_eq!(app.world().resource::<Terrain>().continent(), continent);
+}
+
+#[test]
 fn admin_lists_only_summaries_and_deletes_offline_characters_without_disconnecting_others() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = service(&dir.path().join("world.server.json"));

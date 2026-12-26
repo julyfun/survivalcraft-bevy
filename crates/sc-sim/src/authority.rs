@@ -54,6 +54,21 @@ pub struct Config {
     pub source: Option<PathBuf>,
 }
 
+pub(crate) fn terrain_settings(
+    mut continent: sc_core::noise::Continent,
+    flat: bool,
+) -> Result<sc_core::noise::Continent, String> {
+    if continent.flat() != flat {
+        if !flat || continent.terrain_level != sc_core::noise::SEA {
+            return Err("Saved terrain mode mismatch".into());
+        }
+        // Untagged flat worlds generated a straight shore at the default sea level.
+        continent.terrain += 2;
+        continent.shore = 0.;
+    }
+    Ok(continent)
+}
+
 pub struct WorldStorage {
     pub save: PathBuf,
     pub source: Option<PathBuf>,
@@ -475,6 +490,7 @@ impl Core {
         continent: sc_core::noise::Continent,
         mod_source: ModSource<'_>,
     ) -> Result<Self, String> {
+        let continent = terrain_settings(continent, config.flat)?;
         let active_mods = {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -519,7 +535,13 @@ impl Core {
             }
             catalog.creatures = catalog.creatures.base().extend(&defs)?;
         }
-        let mut world = Terrain::with_continent(config.seed, config.flat, continent);
+        let terrain_program = sc_world::mods::resolve_terrain_program(
+            &active_mods,
+            config.flat,
+            config.source.is_some(),
+        )?;
+        let mut world =
+            Terrain::with_landform(config.seed, config.flat, continent, terrain_program);
         *world.storage_mut() = region_store::Store::open(
             &config.save,
             saved
@@ -605,7 +627,7 @@ impl Core {
                 return Err("Server save settings/version mismatch".into());
             }
             if saved.world_rules.as_ref().is_some_and(|r| {
-                !r.valid()
+                !r.valid_saved()
                     || (r.mode != sc_world::world_rules::Mode::Creative) != core.simulation.survival()
             }) {
                 return Err("Saved mode/inventory mismatch".into());
@@ -957,7 +979,7 @@ impl Core {
                 rules.extensions = extensions;
                 core.simulation.set_world_rules(Some(rules))?;
             }
-            let spawn = core.simulation.terrain_mut().spawn().to_array();
+            let spawn = core.simulation.terrain_mut().try_spawn()?.to_array();
             core.simulation.set_spawn_point(spawn);
             if let Some(source) = &core.storage.source {
                 for (cell, chest) in sc_world::chest::import_world(source)? {
@@ -1085,7 +1107,7 @@ impl Core {
             let next_id = id.checked_add(1).ok_or("Player identity exhausted")?;
             let mut spawn =
                 self.new_player_spawn(id, name.to_owned(), female, skin, token()?);
-            spawn.position = self.simulation.free_spawn();
+            spawn.position = self.simulation.free_spawn()?;
             self.simulation
                 .spawn_new_player(spawn, self.simulation.seed())?;
             if let Some(online) = &mut self.online {
@@ -2118,7 +2140,7 @@ impl Core {
                     previous.view.skin.to_string(),
                     previous.token.clone(),
                 );
-                spawn.position = fresh.simulation.free_spawn();
+                spawn.position = fresh.simulation.free_spawn()?;
                 fresh
                     .simulation
                     .spawn_new_player(spawn, fresh.simulation.seed())?;

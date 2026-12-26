@@ -23,7 +23,8 @@ fn extract(
         .storage()
         .snapshot(std::iter::once(k).filter(|_| resident.is_none()));
     let source = world.source.as_ref().map(|s| s.path.clone());
-    let (seed, flat, continent) = (world.seed, world.flat, world.continent());
+    let (seed, flat) = (world.seed, world.flat);
+    let geo = world.geography().clone();
     move || {
         if let Some(chunk) = resident {
             return Ok(Some(chunk));
@@ -34,14 +35,7 @@ fn extract(
         };
         store.visit_edits(k, |x, y, z, v| {
             chunk
-                .get_or_insert_with(|| {
-                    let geo = sc_core::noise::Geography::new(seed, continent);
-                    if flat {
-                        sc_world::generation::flat(&geo, k)
-                    } else {
-                        sc_world::generation::continent(&geo, seed, k)
-                    }
-                })
+                .get_or_insert_with(|| sc_world::generation::generate_chunk(&geo, seed, flat, k))
                 .set_value(x, y, z, v);
         })?;
         Ok(chunk)
@@ -130,9 +124,23 @@ enum Job {
 }
 
 #[derive(Default)]
+struct SharedStore {
+    generation: std::sync::atomic::AtomicU64,
+    db: Mutex<Option<pyramid::Store>>,
+}
+
+impl SharedStore {
+    fn lock(&self, generation: u64) -> Option<std::sync::MutexGuard<'_, Option<pyramid::Store>>> {
+        // A reader queued before reset may acquire the lock after the reset writer.
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.generation.load(Ordering::Acquire) == generation).then_some(db)
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Cache {
     pub(super) limit: u16,
-    store: Arc<Mutex<Option<pyramid::Store>>>,
+    store: Arc<SharedStore>,
     writer: Option<Task<()>>,
     dirty: HashSet<IVec2>,
     jobs: HashMap<TileKey, Job>,
@@ -140,11 +148,30 @@ pub(super) struct Cache {
 }
 impl Cache {
     pub(super) fn reset_world(&mut self) {
+        self.store.generation.fetch_add(1, Ordering::AcqRel);
         self.limit = 0;
         self.reset = true;
         self.jobs.clear();
         self.dirty.clear();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn finish(&mut self, core: &Core) {
+        if let Some(writer) = self.writer.take() {
+            bevy::tasks::block_on(writer);
+        }
+        if self.reset {
+            let mut state = self.store.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let db = state.insert(pyramid::Store::server(
+                &core.storage.save.with_extension("horizon.sqlite"),
+                core.world_id,
+                core.simulation.terrain().landform_hash(),
+            ));
+            db.reset();
+            db.flush();
+            self.reset = false;
+        }
+    }
+
     fn schedule(&mut self, core: &Core, keys: &HashMap<TileKey, u64>) {
         let pool =
             AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(1).build());
@@ -163,6 +190,8 @@ impl Cache {
             self.writer = None;
         }
         let world = core.simulation.terrain();
+        let landform_hash = world.landform_hash();
+        let generation = self.store.generation.load(Ordering::Acquire);
         if self.reset || !self.dirty.is_empty() {
             let inputs: Vec<_> = self
                 .dirty
@@ -170,8 +199,8 @@ impl Cache {
                 .take(MAX_JOBS)
                 .map(|k| (k, extract(world, k)))
                 .collect();
-            let store = self.store.clone();
             let reset = std::mem::take(&mut self.reset);
+            let store = self.store.clone();
             let path = core.storage.save.with_extension("horizon.sqlite");
             let id = core.world_id;
             self.writer = Some(pool.spawn(async move {
@@ -179,13 +208,15 @@ impl Cache {
                     .into_iter()
                     .filter_map(|(k, f)| Some((k, (0, f().ok()??))))
                     .collect();
-                let mut state = store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let db = state.get_or_insert_with(|| pyramid::Store::server(&path, id));
-                if reset {
+                let Some(mut state) = store.lock(generation) else { return };
+                let open = || pyramid::Store::server(&path, id, landform_hash);
+                let db = if reset {
+                    let db = state.insert(open());
                     db.reset();
-                }
+                    db
+                } else {
+                    state.get_or_insert_with(open)
+                };
                 db.process(pyramid::Batch {
                     snapshots,
                     ..default()
@@ -209,8 +240,9 @@ impl Cache {
             let load = (key.step == 1).then(|| extract(world, key.tile_xz));
             let task = pool.spawn(async move {
                 let tile = {
-                    let mut state = store.lock().ok()?;
-                    let db = state.get_or_insert_with(|| pyramid::Store::server(&path, id));
+                    let mut state = store.lock(generation)?;
+                    let db = state
+                        .get_or_insert_with(|| pyramid::Store::server(&path, id, landform_hash));
                     db.load(key);
                     if !db.tiles.contains_key(&key)
                         && let Some(load) = load
@@ -225,7 +257,8 @@ impl Cache {
                     db.fetch(key)?
                 };
                 let (revision, data) = tile.samples.encode_if_changed(cached).ok()?;
-                Some(Payload { revision, data })
+                (store.generation.load(Ordering::Acquire) == generation)
+                    .then_some(Payload { revision, data })
             });
             self.jobs.insert(key, Job::Reading(task));
         }
@@ -438,6 +471,28 @@ mod tests {
     }
 
     #[test]
+    fn canyon_unloaded_edit_rebuilds_the_same_base() {
+        let program = serde_json::from_str(include_str!(
+            "../../../../examples/canyon_mod/package/terrain.json"
+        ))
+        .unwrap();
+        let mut world = Terrain::with_landform(42, false, default(), Some(Arc::new(program)));
+        let p = IVec3::new(-1, 150, -1);
+        world.edit(p, 3);
+        let k = key(p);
+        let resident = world.chunks.remove(&k).unwrap();
+        let rebuilt = extract(&world, k)().unwrap().unwrap();
+        assert_eq!(rebuilt.value(15, 150, 15), 3);
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..256 {
+                    assert_eq!(rebuilt.value(x, y, z), resident.value(x, y, z));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn horizon_unloaded_saved_pending_and_resident() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("world.json");
@@ -496,6 +551,79 @@ mod tests {
             }
         );
         assert_eq!(bare.top_value(), ground);
+    }
+
+    #[test]
+    fn horizon_finish_persists_pending_and_in_flight_resets() {
+        let (_dir, mut runtime, _client, _) = local_snapshot_peer();
+        let path = runtime.core.storage.save.with_extension("horizon.sqlite");
+        let id = runtime.core.world_id;
+        let open = || pyramid::Store::server(&path, id, [0; 32]);
+        let key = TileKey::at(IVec2::ZERO, 1);
+        for scheduled in [false, true] {
+            let mut db = open();
+            let mut chunk = Chunk::empty();
+            chunk.set(0, 70, 0, 3);
+            db.process(pyramid::Batch {
+                snapshots: HashMap::from([(IVec2::ZERO, (0, chunk))]),
+                ..default()
+            });
+            db.flush();
+            let mut before = open();
+            before.load(key);
+            assert!(before.fetch(key).is_some());
+            runtime.horizon.reset_world();
+            if scheduled {
+                runtime.horizon.schedule(&runtime.core, &HashMap::new());
+            }
+            runtime.finish().unwrap();
+            let mut after = open();
+            after.load(key);
+            assert!(after.fetch(key).is_none());
+        }
+    }
+
+    #[test]
+    fn horizon_reset_rejects_delayed_snapshot_in_same_namespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = Cache::default();
+        let store = cache.store.clone();
+        let generation = store.generation.load(Ordering::Acquire);
+        let path = dir.path().join("horizon.sqlite");
+        let key = TileKey::at(IVec2::ZERO, 1);
+        let open = || pyramid::Store::server(&path, [7; 16], [3; 32]);
+        let write = |height| {
+            let mut state = store.lock(generation)?;
+            let db = state.get_or_insert_with(open);
+            let mut chunk = Chunk::empty();
+            chunk.set(0, height, 0, 3);
+            db.process(pyramid::Batch {
+                snapshots: HashMap::from([(IVec2::ZERO, (0, chunk))]),
+                ..default()
+            });
+            db.flush();
+            Some(())
+        };
+        assert!(write(70).is_some());
+        let mut before = open();
+        before.load(key);
+        assert!(before.fetch(key).is_some());
+        std::thread::scope(|scope| {
+            let (resume, wait) = mpsc::channel();
+            let delayed = scope.spawn(move || {
+                wait.recv().unwrap();
+                write(80)
+            });
+            cache.reset_world();
+            let mut state = cache.store.lock(generation + 1).unwrap();
+            state.as_mut().unwrap().reset();
+            resume.send(()).unwrap();
+            drop(state);
+            assert!(delayed.join().unwrap().is_none());
+        });
+        let mut db = open();
+        db.load(key);
+        assert!(db.fetch(key).is_none());
     }
 
     #[test]

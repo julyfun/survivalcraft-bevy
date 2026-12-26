@@ -1055,7 +1055,11 @@ impl AuthorityWorld {
         self.world.resource::<WorldConfiguration>().rules.as_ref()
     }
 
-    pub fn set_world_rules(&mut self, rules: Option<sc_world::world_rules::Rules>) -> Result<(), String> {
+    pub fn set_world_rules(&mut self, mut rules: Option<sc_world::world_rules::Rules>) -> Result<(), String> {
+        if let Some(rules) = &mut rules {
+            rules.continent = crate::authority::terrain_settings(rules.continent, self.flat())?;
+            rules.check_continent(self.terrain().continent())?;
+        }
         let balance = rules
             .as_ref()
             .map(|r| r.balance.clone())

@@ -1,3 +1,11 @@
+#[path = "landform.rs"]
+mod landform;
+use landform::CompiledLandform;
+pub use landform::{
+    FieldInput, FieldOp, HeightProgram, LANDFORM_SEMANTICS_VERSION, MAX_LANDFORM_NODES,
+};
+use std::sync::Arc;
+
 const PERM: [u8; 256] = [
     151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69,
     142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148, 247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219,
@@ -168,18 +176,33 @@ impl Continent {
     }
 }
 
+#[derive(Clone)]
 pub struct Geography {
+    landform: Option<Arc<CompiledLandform>>,
     continent: Continent,
     scale: f32,
     offsets: [[f32; 2]; 4],
 }
 impl Geography {
     pub fn new(seed: u32, continent: Continent) -> Self {
+        Self::with_landform(seed, continent, None)
+    }
+
+    pub fn landform(&self) -> Option<&Arc<HeightProgram>> {
+        self.landform.as_ref().map(|p| &p.program)
+    }
+
+    pub fn with_landform(
+        seed: u32,
+        continent: Continent,
+        landform: Option<Arc<HeightProgram>>,
+    ) -> Self {
         let mut random = Random::new(seed);
         let span = if continent.flat() { 2000. } else { 3000. };
         let offsets =
             std::array::from_fn(|_| std::array::from_fn(|_| -span + 2. * span * random.unit()));
         Self {
+            landform: landform.map(|p| Arc::new(CompiledLandform::new(seed, p))),
             offsets,
             continent,
             scale: if continent.is_island() { 1. } else { 1.75 } * continent.biome,
@@ -268,6 +291,9 @@ impl Geography {
         self.height_and_ridge(x, z, shore).0
     }
     pub fn height_and_ridge(&self, x: f32, z: f32, shore: f32) -> (f32, f32) {
+        if let Some(field) = &self.landform {
+            return field.sample(self, x, z, || shore, true);
+        }
         let sat = |x: f32| x.clamp(0., 1.);
         let [mx, mz] = self.offsets[2];
         let [rx, rz] = self.offsets[3];
@@ -371,6 +397,12 @@ pub fn noise3(x: f32, y: f32, z: f32) -> f32 {
 }
 impl Geography {
     pub fn ridge(&self, x: f32, z: f32) -> f32 {
+        if let Some(field) = &self.landform {
+            return field.sample(self, x, z, || self.shore(x, z), false).1;
+        }
+        self.native_ridge(x, z)
+    }
+    fn native_ridge(&self, x: f32, z: f32) -> f32 {
         let [mx, mz] = self.offsets[2];
         1. - (2. * oct(x + mx, z + mz, 0.0006 / self.scale, 3, 1.91, 0.75) - 1.).abs()
     }
@@ -378,14 +410,22 @@ impl Geography {
         let mut best = f32::NEG_INFINITY;
         let mut point = (0, 0);
         let dist = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.);
+        let steps = if self.landform.is_some() {
+            [10., 30., 90.]
+        } else {
+            [0., 5., 10.]
+        };
         for i in (0..1000).step_by(5) {
             let along = -200. + i as f32;
-            for step in [0., 5., 10.] {
+            for step in steps {
                 let sx = self.coast(along, 0.) + step;
                 let sz = self.coast(0., along) + step;
                 for (x, z) in [(sx.floor(), along), (along, sz.floor())] {
                     let height = |xx, zz| self.height(xx, zz, self.shore(xx, zz));
-                    let h = height(x, z);
+                    let (h, ridge) = self.height_and_ridge(x, z, self.shore(x, z));
+                    if self.landform.is_some() && h < self.continent.ocean_level() as f32 + 2. {
+                        continue;
+                    }
                     let nearby = height(x - 8., z - 8.)
                         .max(height(x + 8., z - 8.))
                         .max(height(x - 8., z + 8.))
@@ -411,7 +451,7 @@ impl Geography {
                         - dist(humidity as f32, 4., 15.)
                         - 2. * dist(h, 67., 72.)
                         - 2. * dist((h - nearby).abs(), 0., 4.)
-                        - 30. * dist(self.ridge(x, z), 0., 0.75)
+                        - 30. * dist(ridge, 0., 0.75)
                         - 30. * dist(forest / 25., 0.75, 1.);
                     if score > best {
                         best = score;

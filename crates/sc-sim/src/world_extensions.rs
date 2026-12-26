@@ -16,7 +16,10 @@ impl Core {
         self.simulation
             .world_rules()
             .cloned()
-            .unwrap_or_else(|| Rules::legacy(self.simulation.survival()))
+            .unwrap_or_else(|| Rules {
+                continent: self.simulation.terrain().continent(),
+                ..Rules::legacy(self.simulation.survival())
+            })
     }
 
     pub fn mode(&self) -> Mode {
@@ -42,15 +45,17 @@ impl Core {
         Ok(())
     }
 
-    pub fn apply_initial_rules(&mut self, rules: Rules) -> Result<(), String> {
-        rules.check_continent(self.simulation.terrain().continent())?;
+    pub fn apply_initial_rules(&mut self, mut rules: Rules) -> Result<(), String> {
         if (rules.mode != Mode::Creative) != self.simulation.survival() {
             return Err("Mode and inventory family mismatch".into());
         }
         sc_world::extensions::require_installed(&rules.extensions)?;
-        if !rules.valid() {
+        rules.continent =
+            crate::authority::terrain_settings(rules.continent, self.simulation.flat())?;
+        if !rules.valid_saved() {
             return Err(sc_world::world_rules::INVALID_NAME.into());
         }
+        rules.check_continent(self.simulation.terrain().continent())?;
         if !self.storage.save.exists() {
             self.simulation.time_mut().calendar.apply_seasons(&rules);
         } else if self.rules() != rules {

@@ -117,10 +117,20 @@ impl Rules {
     }
 
     pub fn valid(&self) -> bool {
+        self.valid_terrain() && self.valid_properties()
+    }
+
+    pub fn valid_saved(&self) -> bool {
+        // Straight-shore flat saves predate the creative-only creation setting.
+        self.valid_properties() && (self.valid_terrain()
+            || (self.continent.valid() && self.continent.terrain_level == sc_core::noise::SEA
+                && self.continent.shore == 0.))
+    }
+
+    fn valid_properties(&self) -> bool {
         (self.name.is_empty() || valid_name(&self.name))
             && self.balance.validate().is_ok()
             && self.valid_seasons()
-            && self.valid_terrain()
             && crate::server_management::valid_max_players(self.max_players)
     }
     pub fn legacy(survival: bool) -> Self {

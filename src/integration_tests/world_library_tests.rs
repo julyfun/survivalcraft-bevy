@@ -99,6 +99,45 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
 }
 
 #[test]
+fn legacy_flat_settings_match_authority_and_reject_non_default_level() {
+    use sc_sim::authority::{Config, Core};
+    use sc_world::world_rules::Rules;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        natural_spawning: false,
+        seed: 42,
+        flat: true,
+        survival: true,
+        save: dir.path().join("world.server.json"),
+        source: None,
+    };
+    let mut core = Core::open(cfg.clone(), catalog()).unwrap();
+    sc_server::dedicated::RuleOverrides::default()
+        .apply(&mut core, None, true)
+        .unwrap();
+    let settings = core.simulation.terrain().continent();
+    assert!(settings.flat());
+    assert_eq!(settings.shore, 0.);
+    assert_eq!(core.rules().continent, settings);
+    core.simulation
+        .set_world_rules(Some(Rules::default()))
+        .unwrap();
+    assert_eq!(core.rules().continent, settings);
+    let mut invalid = Rules::default();
+    invalid.continent.terrain_level += 1;
+    assert_eq!(
+        core.simulation
+            .set_world_rules(Some(invalid.clone()))
+            .unwrap_err(),
+        "Saved terrain mode mismatch"
+    );
+    assert_eq!(
+        Core::new_world(cfg, catalog(), invalid).err().unwrap(),
+        "Saved terrain mode mismatch"
+    );
+}
+
+#[test]
 fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
     use bevy::math::IVec2;
     use sc_core::noise::Geography;
@@ -118,7 +157,7 @@ fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
         .unwrap();
     let path = core.storage.save.clone();
     assert_eq!(core.simulation.terrain().continent(), rules.continent);
-    assert!(core.simulation.free_spawn()[1] > 80.);
+    assert!(core.simulation.free_spawn().unwrap()[1] > 80.);
     drop(core);
     drop(lease);
 

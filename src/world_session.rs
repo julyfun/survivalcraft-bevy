@@ -141,6 +141,14 @@ pub fn apply_welcome_mods(
     locale: Option<&mut sc_i18n::i18n::I18n>,
     welcome: &Welcome,
 ) -> Result<(), String> {
+    let mounted = welcome.mods.iter().filter_map(|m| m.landform_hash);
+    if !mounted.eq(welcome
+        .terrain
+        .as_deref()
+        .map(sc_world::terrain::landform_hash))
+    {
+        return Err("Mounted terrain does not match the server's landform".into());
+    }
     let previous = catalog.creatures.clone();
     if !welcome.creatures.is_empty() || !catalog.creatures.extra().is_empty() {
         catalog.creatures = catalog.creatures.base().extend(&welcome.creatures)?;

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "nodes": [
+    {"noise2": {"seed_offset": 17, "freq": 0.0012, "octaves": 4, "step": 2.0, "persist": 0.38}},
+    {"linear": {"src": 0, "scale": 2, "bias": -1}},
+    {"abs": 1},
+    {"smoothstep": {"src": 2, "edge0": 0.14, "edge1": 0.30}},
+    {"linear": {"src": 3, "scale": 4, "bias": 0}},
+    {"linear": {"src": 3, "scale": -1, "bias": 1}},
+    {"mul": [4, 5]},
+    {"noise2": {"seed_offset": 83, "freq": 0.003, "octaves": 3, "step": 2.0, "persist": 0.5}},
+    {"linear": {"src": 7, "scale": 6, "bias": 0}},
+    {"floor": 8},
+    {"linear": {"src": 9, "scale": 3, "bias": 24}},
+    {"smoothstep": {"src": 2, "edge0": 0.015, "edge1": 0.09}},
+    {"linear": {"src": 11, "scale": 11, "bias": -4}},
+    {"mul": [3, 10]},
+    {"add": [12, 13]},
+    {"input": "shore"},
+    {"smoothstep": {"src": 15, "edge0": 10, "edge1": 85}},
+    {"linear": {"src": 15, "scale": 0.22, "bias": 2}},
+    {"clamp": {"src": 17, "min": -40, "max": 6}},
+    {"mix": {"a": 18, "b": 14, "t": 16}},
+    {"input": "sea"},
+    {"add": [20, 19]}
+  ],
+  "height": 21,
+  "ridge": 6
+}

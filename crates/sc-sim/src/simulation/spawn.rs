@@ -28,7 +28,7 @@ impl AuthorityWorld {
         self.world.resource_mut::<WorldSpawn>().naked_players = naked;
     }
 
-    pub fn free_spawn(&mut self) -> [f32; 3] {
+    pub fn free_spawn(&mut self) -> Result<[f32; 3], String> {
         let spawn = self.spawn_point();
         let origin = Vec3::from_array(spawn);
         for (dx, dz) in [
@@ -61,19 +61,33 @@ impl AuthorityWorld {
             }
             let foot = (origin.y - EYE).floor() as i32;
             let terrain = self.terrain_mut();
-            terrain.ensure(key(Vec3::new(x, 0., z).floor().as_ivec3()));
-            for y in ((foot - 4).max(1)..=(foot + 4).min(252)).rev() {
-                let cell = IVec3::new(x.floor() as i32, y, z.floor() as i32);
-                let id = terrain.get(cell);
+            let column = Vec3::new(x, 0., z).floor().as_ivec3();
+            terrain.ensure(key(column));
+            let range = if terrain.landform().is_some() {
+                let Some(y) = terrain.safe_spawn_column(column.x, column.z) else { continue };
+                if (y - foot).abs() > 4 {
+                    continue;
+                }
+                y..=y
+            } else {
+                (foot - 4).max(1)..=(foot + 4).min(252)
+            };
+            for y in range.rev() {
+                let id = terrain.get(column.with_y(y));
                 if !matches!(id, 0 | 18 | 92) && terrain.collidable[id as usize] {
                     let eye = Vec3::new(x, y as f32 + 1. + EYE + 0.01, z);
                     if !blocked(eye, terrain) {
-                        return eye.to_array();
+                        return Ok(eye.to_array());
                     }
                 }
             }
         }
-        spawn
+        if self.terrain().landform().is_none() {
+            return Ok(spawn);
+        }
+        let replacement = self.terrain_mut().try_spawn()?.to_array();
+        self.set_spawn_point(replacement);
+        Ok(replacement)
     }
 
     pub fn respawn_position(&mut self, id: PlayerId) -> [f32; 3] {

@@ -380,6 +380,79 @@ fn climber_ascends_tree_walks_canopy_and_descends_with_pitch() {
 }
 
 #[test]
+fn landform_snow_cover_and_flooded_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("mods/canyon");
+    copy_dir_all(Path::new("examples/canyon_mod/package"), &package);
+    std::fs::write(
+        package.join("terrain.json"),
+        br#"{
+        "version":1, "nodes":[{"input":"sea"},{"linear":{"src":0,"scale":0,"bias":180}},
+        {"linear":{"src":0,"scale":0,"bias":0}}], "height":1, "ridge":2
+    }"#,
+    )
+    .unwrap();
+    let save = dir.path().join("Worlds/Plateau/world.server.json");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    let config = Config {
+        seed: 42,
+        flat: false,
+        natural_spawning: false,
+        survival: true,
+        save,
+        source: None,
+    };
+    let mut rules = sc_world::world_rules::Rules::default();
+    rules.continent.temperature = -16.;
+    let mut core =
+        Core::new_world(config, Catalog::load(Path::new("assets")).unwrap(), rules).unwrap();
+    let initial = core.simulation.spawn_point();
+    let p = Vec3::from_array(initial).floor().as_ivec3();
+    let terrain = core.simulation.terrain_mut();
+    let y = terrain.safe_spawn_column(p.x, p.z).unwrap();
+    assert!((175..=185).contains(&y));
+    assert_eq!(terrain.get(p.with_y(y + 1)), 61);
+    for hazard in [127, 86, 12, 18, 92, 226, 229, 232, 233] {
+        terrain.edit(p.with_y(y), hazard);
+        assert_eq!(terrain.safe_spawn_column(p.x, p.z), None);
+    }
+    for x in p.x - 6..=p.x + 6 {
+        for z in p.z - 6..=p.z + 6 {
+            terrain.edit(IVec3::new(x, 200, z), 18);
+        }
+    }
+    let (id, _) = core.join("Traveller".into(), None).unwrap();
+    let replacement = core.simulation.spawn_point();
+    assert_ne!(replacement, initial);
+    assert_eq!(core.player(id).unwrap().view.position, replacement);
+    let pos = Vec3::from_array(replacement).floor().as_ivec3();
+    assert!(
+        core.simulation
+            .terrain()
+            .safe_spawn_column(pos.x, pos.z)
+            .is_some()
+    );
+}
+
+#[test]
+fn landform_all_ocean_refuses_world_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("mods/canyon");
+    copy_dir_all(Path::new("examples/canyon_mod/package"), &package);
+    std::fs::write(package.join("terrain.json"), br#"{
+        "version":1, "nodes":[{"input":"sea"},{"linear":{"src":0,"scale":0,"bias":10}}], "height":1
+    }"#).unwrap();
+    let save = dir.path().join("Worlds/Ocean/world.server.json");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    let config = Config {
+        seed: 42, flat: false, natural_spawning: true, survival: true, save: save.clone(), source: None,
+    };
+    let error = Core::open(config, Catalog::load(Path::new("assets")).unwrap()).err().unwrap();
+    assert!(error.contains("No safe land spawn"), "{error}");
+    assert!(!save.exists());
+}
+
+#[test]
 fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     crate::plugins::register();
     let init_json = r#"{"min_api":1,"encoding":"bin-v1","brains":[]}"#;
@@ -402,6 +475,10 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     .unwrap();
     let host_dir = tempfile::tempdir().unwrap();
     let guest_dir = tempfile::tempdir().unwrap();
+    copy_dir_all(
+        Path::new("examples/canyon_mod/package"),
+        &host_dir.path().join("mods/canyon"),
+    );
     let fox_dir = host_dir.path().join("mods/fox");
     let write = |rel: &str, bytes: &[u8]| {
         let p = fox_dir.join(rel);
@@ -427,15 +504,28 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     let cfg = Config {
         natural_spawning: false,
         seed: 9,
-        flat: true,
+        flat: false,
         survival: true,
         save: save_path,
         source: None,
     };
 
     // Create, verify active mod loaded, and persist.
-    let core = Core::open(cfg.clone(), base_catalog.clone()).unwrap();
-    assert_eq!(core.active_mods.len(), 1);
+    let mut core = Core::open(cfg.clone(), base_catalog.clone()).unwrap();
+    assert_eq!(core.active_mods.len(), 2);
+    let spawn = Vec3::from_array(core.simulation.free_spawn().unwrap());
+    let ground = (spawn - Vec3::Y * sc_world::locomotion::EYE).floor().as_ivec3() - IVec3::Y;
+    let terrain = core.simulation.terrain();
+    assert_eq!(terrain.safe_spawn_column(ground.x, ground.z), Some(ground.y));
+    assert!(terrain.collidable[terrain.get(ground) as usize]);
+    assert!(!sc_world::block_properties::is_leaf(terrain.value(ground)));
+    for dy in 0..=2 {
+        let id = terrain.get(ground + dy * IVec3::Y);
+        assert!(sc_world::fluids::max_level(id).is_none());
+        assert!(dy == 0 || id == 0 || !terrain.collidable[id as usize]);
+    }
+    let hash = terrain.landform_hash();
+    assert_ne!(hash, [0; 32]);
     assert!(
         core.simulation
             .catalog()
@@ -443,7 +533,13 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
             .bodies
             .contains_key("fox:Fox")
     );
-    let content_hash = core.active_mods[0].content_hash.clone();
+    let content_hash = core
+        .active_mods
+        .iter()
+        .find(|m| m.manifest.id == "fox")
+        .unwrap()
+        .content_hash
+        .clone();
     core.save().unwrap();
     drop(core);
 
@@ -481,7 +577,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     );
 
     // Confirm download: fetches bundle, verifies content_hash, omits server.wasm.
-    let (client, welcome) = Client::remote_with_options(
+    let (client, mut welcome) = Client::remote_with_options(
         addr,
         ("Guest".into(), false, String::new()),
         &guest_cred,
@@ -498,8 +594,16 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     assert!(cached_root.is_dir());
     assert!(!cached_root.join("server.wasm").exists());
     assert!(cached_root.join("assets/Textures/Creatures/Fox.png").is_file());
-    assert_eq!(welcome.mods.len(), 1);
-    assert_eq!(welcome.mods[0].id, "fox");
+    assert!(client.seed_terrain_available);
+    assert_eq!(welcome.mods.len(), 2);
+    assert!(welcome.mods.iter().any(|m| m.id == "fox"));
+    let program = welcome.terrain.take().unwrap();
+    assert_eq!(sc_world::terrain::landform_hash(&program), hash);
+    assert!(
+        crate::world_session::apply_welcome_mods(&mut base_catalog.clone(), None, None, &welcome,)
+            .is_err()
+    );
+    welcome.terrain = Some(program);
 
     let mod_assets = sc_client::asset_pack::ModAssetRoots::default();
     let mut app = App::new();
@@ -514,6 +618,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
         .insert_resource(sc_i18n::i18n::I18n::new(Some("zh-CN"), None).unwrap());
 
     crate::world_session::enter(app.world_mut(), client, welcome).unwrap();
+    assert_eq!(app.world().resource::<Terrain>().landform_hash(), hash);
     assert!(
         app.world()
             .resource::<Catalog>()
@@ -537,6 +642,7 @@ fn mod_package_save_lock_and_confirmed_remote_transfer_roundtrip() {
     );
 
     crate::world_session::clear(app.world_mut());
+    assert!(app.world().resource::<Terrain>().landform().is_none());
     assert!(
         !app.world()
             .resource::<Catalog>()

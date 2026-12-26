@@ -56,11 +56,10 @@ struct MapView {
     seed_cache: SeedCache,
     last_view: Option<(Vec2, f32, bool, bool, u8)>,
     tile_revisions: (u64, u64),
-    world: Option<[u8; 16]>,
+    world: Option<super::CacheKey>,
     drag: Option<Vec2>,
     pinch: Option<f32>,
     avatar_skin: String,
-    geography: Option<(u32, sc_core::noise::Continent, bool, sc_core::noise::Geography)>,
 }
 
 impl MapView {
@@ -83,14 +82,14 @@ struct MapFrame;
 struct RemoteAvatar { id: u64, skin: String }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Startup, setup).add_systems(Update, (update, update_ui, remote_avatars, input, draw).chain());
+    app.add_systems(Startup, setup).add_systems(Update, (super::observe, update, update_ui, remote_avatars, input, draw).chain());
 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let mut image = Image::new_fill(Extent3d { width: W, height: H, depth_or_array_layers: 1 }, TextureDimension::D2, &[30, 30, 30, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::nearest();
     let handle = images.add(image);
-    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, chunks_covered_all: false, seed_cache: SeedCache::default(), last_view: None, tile_revisions: (0, 0), world: None, drag: None, pinch: None, avatar_skin: String::new(), geography: None });
+    commands.insert_resource(MapView { center: Vec2::ZERO, zoom: 2., image: handle.clone(), overlay_dirty: true, chunks_covered_all: false, seed_cache: SeedCache::default(), last_view: None, tile_revisions: (0, 0), world: None, drag: None, pinch: None, avatar_skin: String::new() });
     let mut root = sc_ui_hud::ui::inventory_panel_root();
     root.padding.left = Val::Px(64.);
     root.padding.right = Val::Px(64.);
@@ -148,15 +147,16 @@ fn remote_avatars(mut commands: Commands, game: Res<Session>, client: Res<Client
     }
 }
 
-fn update(mut game: ResMut<Session>, client: Res<Client>, mut view: ResMut<MapView>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
+fn update(mut game: ResMut<Session>, cache: Res<SurfaceCache>, client: Res<Client>, mut view: ResMut<MapView>, panels: Query<&sc_ui_hud::ui::panel_motion::Motion, With<Panel>>) {
     if game.map_open && (!game.playing || !sc_ui_hud::survival_hud::available(&game)) { game.map_open = false; }
-    if (!game.started || view.world != Some(client.world_id)) && view.world.is_some() {
+    let changed = view.world != cache.world;
+    if changed {
         view.invalidate();
-        view.world = None;
+        view.world = cache.world;
     }
     let pos = client.avatar.map(|a| Vec2::new(a.eye.x, a.eye.z)).unwrap_or_default();
-    if game.map_open && (!panels.single().is_ok_and(|panel| panel.open) || view.world != Some(client.world_id)) {
-        view.center = pos; view.world = Some(client.world_id); view.overlay_dirty = true;
+    if game.map_open && (!panels.single().is_ok_and(|panel| panel.open) || changed) {
+        view.center = pos; view.overlay_dirty = true;
     }
 }
 
@@ -217,11 +217,6 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let Some(atlas) = atlas else { return; };
     if atlas.is_changed() { view.invalidate(); }
     if !game.map_open { return; }
-    let continent = terrain.continent();
-    if view.geography.as_ref().is_none_or(|(seed, settings, flat, _)| *seed != terrain.seed || *settings != continent || *flat != terrain.flat) {
-        view.invalidate();
-        view.geography = Some((terrain.seed, continent, terrain.flat, sc_core::noise::Geography::new(terrain.seed, continent)));
-    }
     let sky_light = sc_world::lighting::sky(terrain.environment.sky, terrain.environment.moon);
     let view_shift = view.last_view
         .filter(|&(_, zoom, seed, flat, sky)| zoom == view.zoom && seed == client.seed_terrain_available && flat == terrain.flat && sky == sky_light)
@@ -247,7 +242,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let Some(mut image) = images.get_mut(&view.image) else { return; };
     let Some(data) = image.data.as_mut() else { return; };
     let view = &mut *view;
-    let Some((_, _, _, geo)) = view.geography.as_ref() else { return; };
+    let geo = terrain.geography();
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
     let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, sky_light, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, server: client.server_tiles(), visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
     let shift = shift.filter(|_| !overlay_dirty);
