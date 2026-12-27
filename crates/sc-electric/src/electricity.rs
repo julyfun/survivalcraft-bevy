@@ -127,8 +127,26 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
     }
-    if value & 1023 == PISTON {
+    let id = value & 1023;
+    if matches!(id, PISTON | 216) {
         return Some(0);
+    }
+    if let Some(kind) = device(id) {
+        if mounted_face(value) != mount {
+            return None;
+        }
+        let d = connector_direction(mount, (value >> 14 & 3) as u8, face)?;
+        return match kind {
+            Kind::Sensor(_) | Kind::Clock => Some(1),
+            Kind::Random => match d {
+                0 | 4 => Some(1),
+                2 => Some(0),
+                _ => None,
+            },
+            Kind::Bank => Some(u8::from(d == 0)),
+            Kind::Table => Some(u8::from(d == 4)),
+            _ => Some(0),
+        };
     }
     if crate::trapdoor::is_trapdoor((value & 1023) as u16) {
         let rotation = ((value >> 14) & 3) as u8;
@@ -225,23 +243,39 @@ pub fn intensity(value: u32) -> u8 {
 pub fn wire(value: u32) -> bool {
     value & 1023 == 133 || crate::wire_through::supported(value)
 }
-pub fn supported(value: u32) -> bool {
-    crate::wire_through::supported(value)
-        || matches!(value & 1023, 133 | 138 | 139 | 141 | 142 | PISTON)
-        || crate::trapdoor::is_trapdoor((value & 1023) as u16)
+pub fn rotatable(value: u32) -> bool {
+    matches!(value & 1023, 157 | 183 | 186..=188)
         || crate::logic_gates::supported(value)
         || crate::delay_gates::supported(value)
         || crate::stateful_electric::supported(value)
         || crate::signal_converter::supported(value)
 }
+fn device(id: u32) -> Option<Kind> {
+    Some(match id {
+        144 | 151 | 179 | 199 => Kind::Sensor(id as u16),
+        152 | 182 | 185 | 253 | 254 => Kind::Display,
+        157 => Kind::Random,
+        183 => Kind::Sound,
+        186 => Kind::Bank,
+        187 => Kind::Clock,
+        188 => Kind::Table,
+        147 => Kind::Detonator,
+        56..=58 | 86 | 166 | 194 => Kind::Trapdoor,
+        _ => return None,
+    })
+}
+pub fn supported(value: u32) -> bool {
+    crate::wire_through::supported(value)
+        || matches!(value & 1023, 133 | 138 | 139 | 141 | 142 | PISTON | 216)
+        || crate::trapdoor::is_trapdoor((value & 1023) as u16)
+        || device(value & 1023).is_some()
+        || rotatable(value)
+}
 pub fn is_mounted_electric(value: u32) -> bool {
     matches!(
         value & 1023,
         86 | 139 | 141 | 142 | 144 | 147 | 151 | 152 | 179 | 182 | 185 | 199 | 253 | 254
-    ) || crate::logic_gates::supported(value)
-        || crate::delay_gates::supported(value)
-        || crate::stateful_electric::supported(value)
-        || crate::signal_converter::supported(value)
+    ) || rotatable(value)
 }
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
@@ -250,14 +284,9 @@ pub fn mounted_face(value: u32) -> u8 {
         86 => (((data >> 1) + 4) % 6) as u8,
         141 | 144 => ((data >> 1) & 7) as u8,
         185 | 199 => (data & 3) as u8,
+        56..=58 | 166 | 194 => ((data + if data & 8 == 0 { 3 } else { 1 }) & 3) as u8,
         id if crate::trapdoor::is_trapdoor(id as u16) => crate::trapdoor::mounting_face(value),
-        _ if crate::logic_gates::supported(value)
-            || crate::delay_gates::supported(value)
-            || crate::stateful_electric::supported(value)
-            || crate::signal_converter::supported(value) =>
-        {
-            crate::logic_gates::mounted_face(value)
-        }
+        _ if rotatable(value) => crate::logic_gates::mounted_face(value),
         _ => (data & 7) as u8,
     }
 }
@@ -299,10 +328,7 @@ fn paths(world: &impl ReadWorld, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
 }
 /// Read-only connection query shared by simulation and terrain presentation.
 /// At most twenty local paths; never scans the circuit or advances it.
-pub fn connection_paths(
-    from: CellFace,
-    sample: impl Fn(Point) -> u32,
-) -> Vec<([i8; 6], u8, u8)> {
+pub fn connection_paths(from: CellFace, sample: impl Fn(Point) -> u32) -> Vec<([i8; 6], u8, u8)> {
     let Ok(table) = tables() else {
         return Vec::new();
     };
@@ -346,6 +372,21 @@ pub enum Kind {
     Delay(u16),
     Stateful(u16),
     Converter(u16),
+    Sensor(u16),
+    Display,
+    Clock,
+    Random,
+    Sound,
+    Bank,
+    Table,
+    Detonator,
+    Dispenser,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Trigger {
+    Detonate(Point),
+    Dispense(Point),
+    Sound(Point, [u8; 4]),
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -373,11 +414,30 @@ enum Internal {
     Delay(crate::delay_gates::Timing),
     Memory(crate::stateful_electric::Memory),
     Converter(crate::signal_converter::Converter),
-    Piston { last_length: Option<u8> },
-    Trapdoor { high: bool, armed: bool },
+    Piston {
+        last_length: Option<u8>,
+    },
+    Trapdoor {
+        high: bool,
+        armed: bool,
+    },
+    Clock(u32),
+    Random {
+        rng: sc_core::noise::Random,
+        high: bool,
+    },
+    Bank {
+        mode: u8,
+    },
 }
 impl Node {
     pub fn output(&self, face: u8) -> f32 {
+        if let Some(Internal::Clock(ticks)) = self.internal.as_deref() {
+            let Some(d) = connector_direction(self.cells[0].face, self.rotation(), face) else {
+                return 0.;
+            };
+            return ((ticks >> [0, 12, 8, 4, 16][usize::from(d)]) & 15) as f32 / 15.;
+        }
         if let Some(Internal::Memory(memory)) = self.internal.as_deref() {
             let cf = self.cells[0];
             return memory.output(connector_direction(cf.face, self.rotation(), face));
@@ -410,6 +470,11 @@ pub struct State {
     pub nodes: BTreeMap<u64, Node>,
     pub persistent: crate::electric_memory::Store,
     pub by_face: BTreeMap<CellFace, u64>,
+    pub triggers: Vec<Trigger>,
+    pub sensors: BTreeMap<CellFace, u16>,
+    pub programs: BTreeMap<Point, Vec<u8>>,
+    pub programs_dirty: bool,
+    pub clock_ticks: u32,
     next_id: u64,
     notifications: Notifications,
     queue: BTreeMap<i32, Vec<u64>>,
@@ -457,6 +522,7 @@ impl State {
         if let Some(node) = self.nodes.remove(&id) {
             for cf in node.cells {
                 self.by_face.remove(&cf);
+                self.sensors.remove(&cf);
             }
             for other in node.connections {
                 if let Some(neighbor) = self.nodes.get_mut(&other.other) {
@@ -478,6 +544,19 @@ impl State {
             _ => 0.,
         };
         let internal = match kind {
+            Kind::Sensor(sensor) => {
+                self.sensors.insert(cells[0], sensor);
+                None
+            }
+            Kind::Clock => {
+                self.sensors.insert(cells[0], 187);
+                Some(Internal::Clock(0))
+            }
+            Kind::Random => Some(Internal::Random {
+                rng: sc_core::noise::Random::new(self.step as u32 ^ id as u32),
+                high: false,
+            }),
+            Kind::Bank => Some(Internal::Bank { mode: 0 }),
             Kind::Piston => Some(Internal::Piston { last_length: None }),
             Kind::Trapdoor => Some(Internal::Trapdoor {
                 high: false,
@@ -504,7 +583,11 @@ impl State {
             pressed_voltage: f32::from(voltage_level(value)) / 15.,
             pressed: false,
             intensity: intensity(value),
-            last_change: self.step,
+            last_change: if kind == Kind::Sound {
+                self.step - 8
+            } else {
+                self.step
+            },
             rotation: (value >> 14 & 3) as u8,
             internal: internal.map(Box::new),
         };
@@ -647,9 +730,17 @@ impl State {
         }
         for point in normals {
             let value = world.read(point);
-            if value & 1023 == PISTON {
+            if matches!(value & 1023, PISTON | 216) {
                 let cells = (0..6).map(|face| CellFace::new(point, face)).collect();
-                self.add(world, Kind::Piston, cells);
+                self.add(
+                    world,
+                    if value & 1023 == PISTON {
+                        Kind::Piston
+                    } else {
+                        Kind::Dispenser
+                    },
+                    cells,
+                );
                 continue;
             }
             let face = mounted_face(value);
@@ -666,7 +757,10 @@ impl State {
                 id if crate::delay_gates::supported(id) => Kind::Delay(id as u16),
                 id if crate::stateful_electric::supported(id) => Kind::Stateful(id as u16),
                 id if crate::signal_converter::supported(id) => Kind::Converter(id as u16),
-                _ => continue,
+                id => match device(id) {
+                    Some(kind) => kind,
+                    None => continue,
+                },
             };
             self.add(world, kind, vec![CellFace::new(point, face)]);
         }
@@ -675,6 +769,31 @@ impl State {
     pub fn queue_cell(&mut self, cf: CellFace) {
         if let Some(&id) = self.by_face.get(&cf) {
             self.schedule(id, self.step + 1);
+        }
+    }
+    pub fn drive(&mut self, cf: CellFace, level: u8, duration: i32) {
+        let Some(&id) = self.by_face.get(&cf) else {
+            return;
+        };
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        if !matches!(node.kind, Kind::Sensor(_)) {
+            return;
+        }
+        let voltage = f32::from(level.min(15)) / 15.;
+        let changed = node.voltage != voltage;
+        node.voltage = voltage;
+        node.last_change = if duration > 0 {
+            self.step + duration
+        } else {
+            i32::MAX
+        };
+        if duration > 0 {
+            self.schedule(id, self.step + duration);
+        }
+        if changed {
+            self.schedule_outputs(id, self.step + 1);
         }
     }
     /// A successful press queues one original 10-step pulse; holding does not extend it.
@@ -709,7 +828,17 @@ impl State {
             .collect();
         let directed: Vec<_> = inputs
             .iter()
-            .filter(|_| matches!(node.kind, Kind::Stateful(_) | Kind::Converter(_)))
+            .filter(|_| {
+                matches!(
+                    node.kind,
+                    Kind::Stateful(_)
+                        | Kind::Converter(_)
+                        | Kind::Bank
+                        | Kind::Table
+                        | Kind::Random
+                        | Kind::Sound
+                )
+            })
             .filter_map(|&(face, v)| {
                 connector_direction(node.cells[0].face, node.rotation(), face).map(|d| (d, v))
             })
@@ -729,7 +858,119 @@ impl State {
         let mut persistent_write = None;
         let mut converter_changed = false;
         let mut write = None;
+        let cell = node.cells[0].cell;
+        let level = |v: f32| (v * 15.).round_ties_even() as u8;
+        let input = |dir| {
+            directed
+                .iter()
+                .filter(|(d, _)| *d == dir)
+                .map(|&(_, v)| level(v))
+                .max()
+        };
         match node.kind {
+            Kind::Sensor(_) => {
+                if self.step >= node.last_change {
+                    node.voltage = 0.;
+                }
+            }
+            Kind::Clock => {
+                let Some(Internal::Clock(ticks)) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                converter_changed = *ticks != self.clock_ticks;
+                *ticks = self.clock_ticks;
+                node.voltage = (*ticks & 15) as f32 / 15.;
+            }
+            Kind::Random => {
+                let Some(Internal::Random { rng, high }) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                let clock = input(2);
+                let on = clock.is_some_and(|n| n >= 8);
+                if clock.is_none() || (on && !*high) {
+                    node.voltage = rng.range(0, 15) as f32 / 15.;
+                }
+                if clock.is_none() {
+                    again = Some(self.step + rng.range(25, 75));
+                }
+                *high = on;
+            }
+            Kind::Table => {
+                let address = [0, 3, 2, 1].into_iter().enumerate().fold(0, |a, (i, d)| {
+                    a | (usize::from(input(d).unwrap_or(0) >= 8) << i)
+                });
+                node.voltage = self
+                    .programs
+                    .get(&cell)
+                    .and_then(|data| data.get(address))
+                    .copied()
+                    .unwrap_or(0) as f32
+                    / 15.;
+            }
+            Kind::Bank => {
+                let Some(Internal::Bank { mode }) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                let address = usize::from(input(3).unwrap_or(0) | input(1).unwrap_or(0) << 4);
+                let clock = input(2);
+                let next = match clock {
+                    Some(0) => 0,
+                    Some(1..=7) => 1,
+                    _ => 2,
+                };
+                if next == 1 && *mode != 1 {
+                    let data = self.programs.entry(cell).or_default();
+                    data.resize(256, 0);
+                    data[address] = input(4).unwrap_or(0);
+                    self.programs_dirty = true;
+                } else if next == 2 && (*mode != 2 || clock.is_none()) {
+                    node.voltage = self
+                        .programs
+                        .get(&cell)
+                        .and_then(|data| data.get(address))
+                        .copied()
+                        .unwrap_or(0) as f32
+                        / 15.;
+                }
+                *mode = next;
+            }
+            Kind::Display => {
+                let value = world.read(cell);
+                let level = inputs.into_iter().map(level).max().unwrap_or(0);
+                let next = (value & !(15 << 20)) | (u32::from(level) << 20);
+                if value != next {
+                    write = Some(Write { cell, value: next });
+                }
+            }
+            Kind::Sound | Kind::Detonator | Kind::Dispenser => {
+                let high = if node.kind == Kind::Sound {
+                    input(2).or_else(|| input(4)).unwrap_or(0) > 0
+                } else {
+                    inputs.iter().any(|&v| v >= 0.5)
+                };
+                if high
+                    && !node.pressed
+                    && (node.kind != Kind::Sound || self.step - node.last_change >= 8)
+                {
+                    self.triggers.push(match node.kind {
+                        Kind::Sound => {
+                            node.last_change = self.step;
+                            Trigger::Sound(
+                                cell,
+                                [
+                                    input(1).unwrap_or(0),
+                                    input(3).unwrap_or(2),
+                                    input(0).unwrap_or(15),
+                                    input(2).or_else(|| input(4)).unwrap_or(0),
+                                ],
+                            )
+                        }
+                        Kind::Detonator => Trigger::Detonate(cell),
+                        _ => Trigger::Dispense(cell),
+                    });
+                }
+                node.pressed = high;
+            }
             Kind::Wire => {
                 let bits = inputs
                     .into_iter()
@@ -797,9 +1038,15 @@ impl State {
                     if elapsed >= 10 {
                         *armed = false;
                         let cell = node.cells[0].cell;
+                        let value = world.read(cell);
+                        let toggle = if value & 1023 == 86 {
+                            1 << 14
+                        } else {
+                            crate::trapdoor::OPEN
+                        };
                         write = Some(Write {
                             cell,
-                            value: world.read(cell) ^ crate::trapdoor::OPEN,
+                            value: value ^ toggle,
                         });
                     } else {
                         again = Some(self.step + 10 - elapsed);

@@ -36,6 +36,7 @@ mod terrain_feedback_tests;
 pub mod web_mesh;
 pub mod horizon;
 pub mod layers;
+mod led;
 mod relight;
 pub mod water_pack;
 pub(crate) use relight::FADE_SECONDS;
@@ -1251,6 +1252,9 @@ impl<'a> BlockMesher<'a> {
                 } else {
                     [offset + tri[0], offset + tri[1], offset + tri[2]]
                 });
+            }
+            if matches!(id, 152 | 182 | 185 | 253 | 254) {
+                led::emit(out, origin, value);
             }
             if fluid_surface.is_none()
                 && (!matches!(id, 131 | 244) || (data & 7 == 0) || (data & 8 != 0 && data & 7 != 7))

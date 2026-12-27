@@ -361,3 +361,105 @@ fn original_electric_switch_wire_lamp_cut_color_and_chunk_notification_networks(
     }
     std::fs::write(sc_core::test_fixtures::workspace_path("validation/electricity-source-report.json"),serde_json::to_vec_pretty(&json!({"network_traces":3,"network_frames":frames,"quiet_frames":quiet,"differences":0,"runtime_connected":false})).unwrap()).unwrap();
 }
+
+#[test]
+fn counter_drives_all_hex_display_levels_and_resets_at_rollover() {
+    let mut t = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut s = State::default();
+    let input = [1, 2, 0];
+    let display = [0, 3, 0];
+    t.change([0, 2, 0], 184);
+    t.change(display, set_data(185, 5 << 3));
+    for i in 1..=16 {
+        for v in [141, set_data(141, 1)] {
+            t.change(input, v);
+            notify(&mut s, &mut t);
+            s.update(&mut t, 0.06);
+        }
+        assert_eq!(t.value(display) >> 20 & 15, i & 15);
+        assert_eq!(t.value(display) >> 17 & 7, 5);
+    }
+}
+
+#[test]
+fn bank_writes_on_low_clock_and_reads_through_an_independent_high_pulse() {
+    let mut t = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut s = State::default();
+    let p = [0, 1, 0];
+    t.change(p, set_data(186, 16));
+    t.change([1, 1, 0], set_voltage(138, 5));
+    t.change([-1, 1, 0], set_voltage(138, 3));
+    t.change([0, 0, 0], set_data(153, 2));
+    t.change([0, -1, 0], set_data(141, 11));
+    t.change([0, 1, -1], set_data(182, 4));
+    for (clock, expected) in [(0, 0), (5, 0), (0, 0), (12, 15)] {
+        t.change([0, 1, 1], set_voltage(138, clock));
+        notify(&mut s, &mut t);
+        s.update(&mut t, 0.06);
+        assert_eq!(t.value([0, 1, -1]) >> 20 & 15, expected);
+    }
+    assert_eq!(s.programs[&p][0x35], 15);
+}
+
+#[test]
+fn truth_table_decodes_four_inputs_and_outputs_through_the_support() {
+    let mut t = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut s = State::default();
+    let p = [0, 1, 0];
+    t.change(p, set_data(188, 16));
+    s.programs.insert(p, (0..16).rev().collect());
+    t.change([0, 0, 0], set_data(153, 2));
+    t.change([0, -1, 0], set_data(182, 5));
+    for address in 0..16 {
+        for (bit, pin) in [[0, 1, -1], [1, 1, 0], [0, 1, 1], [-1, 1, 0]]
+            .into_iter()
+            .enumerate()
+        {
+            t.change(
+                pin,
+                set_voltage(138, if address & (1 << bit) == 0 { 7 } else { 8 }),
+            );
+        }
+        notify(&mut s, &mut t);
+        s.update(&mut t, 0.06);
+        assert_eq!(t.value([0, -1, 0]) >> 20 & 15, 15 - address);
+    }
+}
+
+#[test]
+fn clock_splits_time_clockwise_and_sound_defaults_apply_on_rising_edges() {
+    let mut t = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut s = State {
+        clock_ticks: 0x54321,
+        ..Default::default()
+    };
+    t.change([0, 0, 0], 187);
+    t.change([8, 0, 0], set_data(183, 16));
+    t.change([8, 0, 1], set_voltage(138, 3));
+    notify(&mut s, &mut t);
+    s.update(&mut t, 0.1);
+    let clock = &s.nodes[&s.by_face[&CellFace::new([0, 0, 0], 0)]];
+    for (face, level) in [(4, 1), (1, 2), (5, 3), (3, 4), (2, 5)] {
+        assert_eq!(clock.output(face), level as f32 / 15.);
+    }
+    assert!(matches!(
+        &s.triggers[..],
+        [Trigger::Sound(_, [0, 2, 15, 3])]
+    ));
+    t.change([7, 0, 0], set_voltage(138, 5));
+    notify(&mut s, &mut t);
+    s.update(&mut t, 0.1);
+    assert_eq!(s.triggers.len(), 1);
+}

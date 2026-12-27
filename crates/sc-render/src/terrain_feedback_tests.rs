@@ -1019,7 +1019,7 @@ fn all_placeable_creative_items_align_with_icon_geometry() {
         if !catalog.blocks.get(&id).is_some_and(|b| b.placeable) {
             continue;
         }
-        // Thermometer(120) renders via thermometer_view; Seeds(173) plants Rye; Furniture(227) is dynamic.
+        // Thermometer(120) renders via thermometer_view; Seeds(173) become plants; Furniture(227) is dynamic.
         if matches!(id, 120 | 173 | 227) {
             continue;
         }
@@ -1028,9 +1028,7 @@ fn all_placeable_creative_items_align_with_icon_geometry() {
             .find_map(|face| {
                 let value = sc_electric::logic_gates::placement(entry.value, face, [0., 0., -1.])
                     .or_else(|| {
-                        (sc_electric::delay_gates::supported(entry.value)
-                            || sc_electric::stateful_electric::supported(entry.value)
-                            || sc_electric::signal_converter::supported(entry.value))
+                        sc_electric::electricity::rotatable(entry.value)
                         .then(|| {
                             sc_electric::logic_gates::mounted_placement(
                                 entry.value,
