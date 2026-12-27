@@ -15,45 +15,50 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
 #avatar-motion {container-type:inline-size;user-select:none}
 #avatar-motion .stage {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:14px 0}
 #avatar-motion figure {margin:0;min-width:0;overflow:hidden;border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--foreground) 3%,var(--background)),color-mix(in srgb,var(--foreground) 8%,var(--background)))}
-#avatar-motion canvas {width:100%;display:block;aspect-ratio:0.82;cursor:grab;touch-action:none}
+#avatar-motion canvas {width:100%;display:block;aspect-ratio:0.82;cursor:grab;touch-action:none;color:var(--background)}
 #avatar-motion canvas:active {cursor:grabbing}
 #avatar-motion figcaption {display:flex;gap:6px;align-items:baseline;justify-content:space-between;flex-wrap:wrap;padding:12px 13px 0}
 #avatar-motion .letter {font:600 13px monospace;color:var(--foreground);opacity:.65;margin-right:8px}
 #avatar-motion .scrub {display:flex;align-items:center;gap:12px;margin:12px 0}
 #avatar-motion .scrub input {flex:1;min-width:0}
-#avatar-motion .choices {padding-right:72px}
+#avatar-motion .choices {padding-right:90px}
+#avatar-motion .scrub output {min-width:7em;text-align:right}
 @container (max-width:580px) {
   #avatar-motion .stage {grid-template-columns:1fr}
   #avatar-motion figure {display:grid;grid-template-columns:30% 70%;align-items:center}
   #avatar-motion figcaption {display:grid;padding:10px}
   #avatar-motion canvas {aspect-ratio:1.26}
-  #avatar-motion .choices {padding-right:0}
 }
 </style>
 <div class="viz-row choices" aria-label="动作"></div>
-<div class="stage" aria-live="polite"></div>
+<div class="stage"></div>
 <div class="viz-row">
   <button class="btn btn-primary" data-play>暂停</button>
+  <button class="btn" data-step="-1">上一帧</button>
+  <button class="btn" data-step="1">下一帧</button>
   <span><select class="form-select" aria-label="播放速度">
     <option value=".25">0.25×</option><option value=".5">0.5×</option>
     <option value="1" selected>1×</option><option value="1.5">1.5×</option>
   </select></span>
+  <button class="btn" data-bones aria-pressed="false">骨架</button>
   <button class="btn" data-view="0">正面</button>
   <button class="btn" data-view="55">斜侧</button>
   <button class="btn" data-view="90">侧面</button>
   <button class="btn" data-view="180">背面</button>
   <span class="text-small text-muted">拖动旋转 · 滚轮缩放</span>
 </div>
-<label class="scrub text-small">同步定位<input class="form-range" type="range" min="0" max="1000" value="0"><output class="tabular-nums">0%</output></label>
+<label class="scrub text-small">相位同步<input class="form-range" type="range" min="0" max="1000" value="0"><output aria-live="off" class="tabular-nums"></output></label>
 <script>
 (() => {
   const root = document.getElementById('avatar-motion'),
     find = (s) => root.querySelector(s)
   const { mesh, size, pixels } = /*AVATAR*/{}
   const tex = Uint8Array.from(atob(pixels), (c) => c.charCodeAt(0))
+  const GAITS = 10, COMBO = 11, fps = 60
+  const walk = 68 / fps, run = 44 / fps, sprint = 34 / fps, combo = 210 / fps
   const groups = [
-    ['行走', '自然漫步', '负重缓行', '潜行探步', 1.12, 1.38, 1.55],
-    ['奔跑', '轻跑', '全速冲刺', '侧向疾跑', 0.77, 0.57, 0.68],
+    ['行走', '自然漫步', '负重缓行', '潜行探步', walk, 1.38, 1.55],
+    ['奔跑', '轻跑', '全速冲刺', '侧向疾跑', run, sprint, 0.68],
     ['跳跃', '原地纵跳', '跨步远跳', '屈膝高跳', 1.26, 1.32, 1.45],
     ['挖掘', '直落破岩', '斜劈矿脉', '低位刨土', 1.23, 1.06, 1.4],
     ['刀攻击', '横斩', '踏步直刺', '过顶重劈', 0.92, 0.87, 1.28],
@@ -62,6 +67,8 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ['闪避', '撤步', '侧闪', '压低躲避', 0.93, 0.86, 1.06],
     ['徒手', '前手直拳', '后手摆拳', '上勾拳', 0.7, 0.94, 0.85],
     ['待机', '呼吸换重', '转头警戒', '擦汗休整', 3.6, 3.3, 3.8],
+    ['步态对照', '行走', '奔跑', '冲刺', walk, run, sprint],
+    ['五段普攻', '主视角', '−90°', '+90°', combo, combo, combo],
   ]
   const { sin, cos, sqrt, hypot, min, max, PI } = Math,
     rad = PI / 180
@@ -99,8 +106,50 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ]
   }
 
+  // Frame, torso yaw/pitch/roll, wrist relative to shoulder centre, blade yaw/pitch.
+  const guard = [14, 7, 0, 0.32, -0.39, 0.18, 53, -37]
+  const cuts = [
+    [0, ...guard],
+    [14, 43, -6, -9, 0.49, 0.31, 0.02, 109, 66],
+    [20, -3, 12, 2, 0.13, 0.02, 0.51, 22, 17],
+    [25, -38, 24, 11, -0.29, -0.28, 0.46, -56, -27],
+    [37, -50, 18, 16, -0.38, -0.32, 0.28, -92, -41],
+    [43, -9, 10, 3, 0.07, -0.08, 0.54, -10, -6],
+    [49, 29, 4, -8, 0.54, 0.23, 0.27, 73, 32],
+    [63, 51, 9, -14, 0.48, -0.04, -0.04, 99, 7],
+    [69, 8, 14, -3, 0.22, -0.05, 0.47, 22, 1],
+    [76, -53, 19, 9, -0.35, -0.07, 0.39, -83, -5],
+    [89, 34, 7, -4, 0.29, -0.22, 0.16, -4, 8],
+    [98, -27, 30, 4, 0.07, -0.06, 0.63, 0, 1],
+    [107, -22, 23, 3, 0.12, -0.09, 0.52, 1, 4],
+    [126, 28, -8, -7, 0.36, 0.36, 0.12, 15, 116],
+    [140, 39, -13, -9, 0.34, 0.43, -0.13, 21, 145],
+    [155, -29, 38, 13, 0.01, -0.29, 0.53, -12, -32],
+    [165, -34, 39, 14, -0.11, -0.37, 0.37, -24, -43],
+    [189, 4, 14, 6, 0.23, -0.33, 0.33, 22, -23],
+    [combo * fps, ...guard],
+  ]
+  // Cubic Hermite interpolation. Stop at a reversal without pausing at passing poses.
+  function sampleCut(f) {
+    const i = cuts.findIndex(([frame]) => frame >= f)
+    if (i <= 0) return guard
+    const a = cuts[i - 1], b = cuts[i], span = b[0] - a[0], u = (f - a[0]) / span
+    return guard.map((_, j) => {
+      const k = j + 1
+      function slope(index) {
+        const prev = cuts[index - 1], p = cuts[index], next = cuts[index + 1]
+        if (!prev || !next) return 0
+        const l = (p[k] - prev[k]) / (p[0] - prev[0]), r = (next[k] - p[k]) / (next[0] - p[0])
+        return l * r > 0 ? 2 * l * r / (l + r) : 0
+      }
+      return a[k] + (b[k] - a[k]) * smooth(u) +
+        span * u * (1 - u) * ((1 - u) * slope(i - 1) - u * slope(i))
+    })
+  }
+
   // Local +Z is forward. Each action drives the same hips, chest and end effectors.
   function pose(g, v, t) {
+    if (g === GAITS) return v === 0 ? pose(0, 0, t) : pose(1, v - 1, t)
     const choose = (a, b, c) => [a, b, c][v],
       s = sin(2 * PI * t),
       c = cos(2 * PI * t)
@@ -128,52 +177,84 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       tip,
       rock
     const travel = [0, 0, 0]
-    if (g < 2) {
+    if (g === COMBO) {
+      const f = t * fps * combo
+      const [yaw, pitch, roll, x, y, z, heading, altitude] = sampleCut(f)
+      turn = yaw
+      lean = pitch
+      tilt = roll
+      nod = lean * 0.24
+      const stride = (start, end) => ramp(f, start, end)
+      const front = stride(9, 21) - stride(173, 193)
+      const back = stride(29, 44) - stride(188, 205)
+      const lunge = stride(88, 98) - stride(108, 124)
+      const finish = stride(136, 150) - stride(162, 175)
+      const lift = (step) => 0.09 * sin(PI * step)
+      feet = [
+        [-0.15, 0.08 + lift(front) + lift(lunge) + lift(finish), 0.08 + 0.18 * front + 0.19 * lunge + 0.23 * finish],
+        [0.15, 0.08 + lift(back), -0.14 + 0.13 * back],
+      ]
+      const drive = lunge + finish
+      hip = [0.0014 * turn, 0.649 - 0.002 * lean - 0.046 * drive,
+        0.093 * front + 0.057 * back + 0.135 * drive - 0.0014 * turn]
+      hands = [[-0.33, -0.34 - tilt * 0.004, 0.05 + 0.008 * turn], [x, y, z]]
+      item = { kind: 'sword', len: 0.77, dir: aim(heading, altitude) }
+    } else if (g < 2) {
       const run = g === 1,
         side = run && v === 2,
         crouch = !run && v === 2
-      const span = run ? choose(0.46, 0.565, 0.355) : choose(0.46, 0.36, 0.32)
-      const stance = run ? choose(0.38, 0.31, 0.39) : choose(0.61, 0.65, 0.69)
-      const bob = run ? choose(0.067, 0.089, 0.059) : choose(0.035, 0.029, 0.02)
+      const span = run ? choose(0.51, 0.588, 0.355) : choose(0.54, 0.36, 0.32)
+      const stance = run ? choose(0.34, 0.28, 0.39) : choose(0.60, 0.65, 0.69)
+      const bob = run ? choose(0.074, 0.067, 0.059) : choose(0.035, 0.029, 0.02)
       const phase = (t - 0.5 * stance) * 4 * PI
       hip = [
         -(run ? 0.019 : 0.036) * sin(2 * PI * t + 0.4),
-        (run ? 0.607 : choose(0.655, 0.653, 0.506)) + bob * (1 + (run ? -1 : 1) * cos(phase)) * 0.5,
+        (run ? 0.594 : choose(0.646, 0.653, 0.506)) + bob * (1 + (run ? -1 : 1) * cos(phase)) * 0.5,
         0,
       ]
-      lean = run ? choose(13, 28, 12) : choose(5, 18, 31)
-      turn = -(run ? 16 : 9) * c + (side ? 25 : 0)
+      lean = (run ? choose(21, 36, 12) : choose(3, 18, 31)) + (run ? 2 : 1) * sin(phase)
+      turn = -(run ? 15 : 7) * c + (side ? 25 : 0)
       tilt = (run ? 4 : 3) * s - (side ? 13 : 0)
+      nod = lean * 0.32
       look = side ? 57 : 0
       travel[side ? 0 : 2] = (span * t) / stance
       for (let i = 0; i < 2; i++) {
         const k = 2 * i - 1,
           p = (t + i * 0.5) % 1,
           u = clamp((p - stance) / (1 - stance))
-        const rise = sin(PI * u),
-          lift = run ? choose(0.26, 0.42, 0.19) : choose(0.108, 0.081, 0.074)
-        const step =
-          span * (p < stance ? 0.5 - p / stance : smooth(u) - 0.5) - rise * (run ? 0.126 : 0.034) * cos(PI * u)
-        toes[i] = side ? 0 : -(run ? 64 : 33) * rise + 8 * cos(PI * 2 * p) * max(0, 1 - 4 * min(p, 1 - p))
+        const rise = sin(PI * u), lift = run ? choose(0.218, 0.262, 0.19) : choose(0.097, 0.081, 0.074)
+        // The foot moves backwards at ground speed on both sides of contact.
+        const step = span * (0.5 + (smooth(u) - p) / stance) +
+          (run && !side ? choose(0.06, 0.14, 0) * rise * sin(2 * PI * u) - 0.034 : 0)
+        const heel = (run ? 4 : 14) * (1 - ramp(p, 0, 0.09) + ramp(u, 0.69, 1))
+        const push = (run ? 30 : 23) * ramp(p, stance * 0.72, stance) * (1 - smooth(u))
+        toes[i] = side ? 0 : heel - push - (run ? 51 : 24) * rise * (1 + 0.37 * cos(PI * u))
+        const toe = toes[i] * rad
+        const sole = 0.081 * cos(toe) + 0.071 * Math.abs(sin(toe))
+        let height = sole + lift * rise ** 2 * (1 + 0.62 * cos(PI * u))
+        // Keep the swing knee slightly bent without pulling the pelvis down in flight.
+        if (run && !side) {
+          const gap = hip[1] - sqrt(0.632 ** 2 - step ** 2) - height
+          height += (gap + hypot(gap, 0.034 * rise)) / 2
+        }
         feet[i] = [
           k * (side ? 0.17 : 0.094) + (side ? step : 0),
-          0.08 + lift * rise * (1 + 0.38 * cos(PI * u)),
+          height,
           side ? k * 0.113 : step,
         ]
-        if (!run) feet[i][1] += 0.009 * max(0, 1 - 5 * min(p, 1 - p))
-        const swing = k * cos((t + 0.02) * 2 * PI)
+        const swing = k * cos((t + (run ? 0.042 : -0.037)) * 2 * PI)
         if (run)
           hands[i] = [
-            k * (0.266 - 0.107 * swing),
-            -0.211 + 0.204 * swing + 0.077 * swing * swing,
-            0.091 + 0.251 * swing,
+            k * (0.25 - 0.087 * swing),
+            -0.306 + choose(0.144, 0.224, 0.16) * swing + 0.104 * swing * swing,
+            0.049 + choose(0.317, 0.418, 0.28) * swing,
           ]
         else if (v === 1) hands[i] = [k * 0.142, -0.128 + 0.012 * swing, 0.161]
         else
           hands[i] = [
             k * (0.26 + 0.035 * s),
-            -0.473 + (0.065 + 0.06 * swing) * swing + (crouch ? 0.15 : 0),
-            choose(0.08, 0.01, 0.02) + choose(0.224, 0.121, 0.18) * swing,
+            -0.506 + (0.021 + 0.048 * swing) * swing + (crouch ? 0.15 : 0),
+            choose(0.046, 0.01, 0.02) + choose(0.185, 0.121, 0.18) * swing,
           ]
       }
     } else if (g === 2) {
@@ -340,7 +421,9 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       const dx = x - hip[0] - (2 * i - 1) * 0.09
       hip[1] = min(hip[1], y + sqrt(max(0, 0.633 ** 2 - dx * dx - (z - hip[2]) ** 2)))
     }
-    const chest = (v) => orient(turn, lean, tilt, v)
+    const chest = (v) => g < 2 || g === COMBO
+      ? pitch(lean * rad, roll(tilt * rad, yaw(turn * rad, v)))
+      : orient(turn, lean, tilt, v)
     const shoulder = add(hip, chest([0, 0.528, -0.005]))
     const arms = [],
       legs = []
@@ -355,10 +438,10 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     }
     for (let i = 0; i < 2; i++) {
       const k = 2 * i - 1
-      const pole = [3, 4, 6].includes(g) ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
+      const pole = [3, 4, 6, COMBO].includes(g) ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
       if ((g === 5 && v !== 2) || (g === 8 && v === 1)) pole[0] *= 1 + braced * 2
       arms.push(chain(shoulders[i], add(shoulder, hands[i]), pole, 0.276, 0.251))
-      legs.push(chain(add(hip, [k * 0.09, 0, 0]), feet[i], [k * 0.227, 0, 1], 0.354, 0.28))
+      legs.push(chain(add(hip, [k * 0.09, 0, 0]), feet[i], [k * (g < 2 ? 0.095 : 0.227), 0, 1], 0.354, 0.28))
     }
     const grip = arms[1][2]
     if (item) tip = add(grip, mul(item.dir, item.len))
@@ -405,16 +488,16 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     const { hip, chest, arms, legs, toes, travel, item, grip, rock, tip, nod, look } = pose(g, v, t)
     const scale =
       min(
-        W / [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69][g],
-        H / (g === 2 ? 2.62 : g === 3 || g === 4 ? 2.68 : 2.15),
+        W / [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69, 1.72, 3.04][g],
+        H / (g === 2 ? 2.62 : g === 3 || g === 4 || g === COMBO ? 2.68 : 2.15),
       ) * zoom
     const forward = aim(angle, elevation),
       right = yaw(angle * rad, [-1, 0, 0]),
       vertical = cross(right, forward)
     const focus = [
-      0,
-      g === 2 ? 1.09 : g === 3 || g === 4 ? 1.07 : 0.836,
-      g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
+      g === COMBO ? 0.08 : 0,
+      g === 2 ? 1.09 : g === 3 || g === 4 || g === COMBO ? 1.07 : 0.836,
+      g === COMBO ? 0.58 : g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
     ]
     const project = (p) => {
       const q = sub(p, focus)
@@ -559,10 +642,10 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         bar(at(0.61), tip, 0.038, 0.025, [205, 225, 233], edge)
         bar(add(at(0.087), mul(edge, 0.027)), add(at(0.615), mul(edge, 0.027)), 0.016, 0.035, [225, 238, 247], edge)
       }
-      if (t > 0.33 && t < 0.72) {
+      if (g === COMBO || (t > 0.33 && t < 0.72)) {
         let last = tip
         for (let i = 1; i <= 9; i++) {
-          const prev = pose(g, v, t - i * 0.009).tip
+          const prev = pose(g, v, max(0, t - i * 0.009 / groups[g][4 + v])).tip
           line(last, prev, 0.45 * (1 - i / 10), 0.024 * scale)
           last = prev
         }
@@ -587,13 +670,33 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ctx.globalAlpha = 1
     panel.layer.putImageData(buffer, 0, 0)
     ctx.drawImage(panel.layer.canvas, 0, 0)
+    if (bones.getAttribute('aria-pressed') === 'true') {
+      const joints = [body(neck), hip, ...arms.flat(), ...legs.flat()]
+      const links = [[joints[0], hip], [arms[0][0], arms[1][0]], [legs[0][0], legs[1][0]]]
+      for (const [a, b, c] of [...arms, ...legs]) links.push([a, b], [b, c])
+      if (tip) links.push([grip, tip])
+      ctx.save()
+      ctx.lineCap = 'round'
+      for (const [color, width] of [[ink, 0.028], [getComputedStyle(canvas).color, 0.014]]) {
+        for (const [a, b] of links) line(a, b, 1, width * scale, color)
+        ctx.fillStyle = color
+        for (const joint of joints) {
+          const [x, y] = project(joint)
+          ctx.beginPath()
+          ctx.arc(x, y, (width + 0.005) * scale, 0, 2 * PI)
+          ctx.fill()
+        }
+      }
+      ctx.restore()
+    }
   }
 
   const play = find('[data-play]'),
+    bones = find('[data-bones]'),
     rate = find('select'),
     scrub = find('input')
-  let group = 1,
-    angle = 55,
+  let group = GAITS,
+    angle = 90,
     elevation = 11,
     zoom = 1,
     playing = !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -640,9 +743,9 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       phases.fill(playing ? 0 : 0.49)
       select()
     }
-    find('.choices').append(button)
     return button
   })
+  find('.choices').append(...buttons.slice(GAITS), ...buttons.slice(0, GAITS))
   const views = [...root.querySelectorAll('[data-view]')]
   for (const b of views)
     b.onclick = () => {
@@ -661,9 +764,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         'ABC'[i] +
         '</span>' +
         name +
-        '</span><span class="text-muted text-small tabular-nums">' +
-        groups[group][4 + i].toFixed(2) +
-        ' s</span>'
+        '</span><span class="text-muted text-small tabular-nums"></span>'
       canvas.setAttribute('aria-label', name)
     })
     render()
@@ -683,17 +784,43 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   function render() {
     play.textContent = playing ? '暂停' : '播放'
     scrub.value = Math.round(phases[0] * 1000)
-    find('output').textContent = 'A ' + Math.round(phases[0] * 100) + '%'
+    const f = Math.round(phases[0] * groups[group][4] * fps)
+    const label = ['斜斩', '反挑', '横扫', '突刺', '重劈', '收势'][[26, 50, 77, 108, 165, Infinity].findIndex(end => f < end)]
+    find('output').textContent = group === COMBO ? label + ' · ' + f + ' 帧' : fps + ' 帧/秒'
     for (const b of views) b.setAttribute('aria-pressed', angle === +b.dataset.view)
     const ink = getComputedStyle(root).color
     panels.forEach((p, i) => {
-      if (p.buffer) draw(p, group, i, phases[i], angle, elevation, zoom, ink)
+      const duration = groups[group][4 + i]
+      const time = playing || group === COMBO ? duration.toFixed(2) + ' s'
+        : Math.round(phases[i] * duration * fps) + ' / ' + Math.round(duration * fps) + ' 帧'
+      if (p.caption.lastChild.textContent !== time) p.caption.lastChild.textContent = time
+      const view = angle + (group === COMBO ? [0, -90, 90][i] : 0)
+      if (p.buffer) draw(p, group, i, phases[i], view, elevation, zoom, ink)
     })
   }
   play.onclick = () => {
     playing = !playing
     render()
   }
+  bones.onclick = () => {
+    bones.setAttribute('aria-pressed', bones.getAttribute('aria-pressed') !== 'true')
+    render()
+  }
+  function advance(seconds) {
+    phases.forEach((phase, i) => {
+      const next = phase + seconds / groups[group][4 + i]
+      const loops = Math.floor(next + 1e-10)
+      phases[i] = max(0, next - loops)
+      if (loops && (group <= 2 || group === GAITS))
+        panels[i].floor = add(panels[i].floor, mul(pose(group, i, 1).travel, loops))
+    })
+    render()
+  }
+  for (const button of root.querySelectorAll('[data-step]'))
+    button.onclick = () => {
+      playing = false
+      advance(+button.dataset.step / fps)
+    }
   scrub.oninput = () => {
     playing = false
     phases.fill(scrub.valueAsNumber / 1000)
@@ -703,14 +830,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   function frame(now) {
     if (playing && now - last >= 1000 / 60 - 1) {
       const seconds = min(0.08, (now - last) / 1000) * Number(rate.value)
-      for (let i = 0; i < 3; i++) {
-        phases[i] += seconds / groups[group][4 + i]
-        if (phases[i] >= 1) {
-          phases[i] -= 1
-          if (group <= 2) panels[i].floor = add(panels[i].floor, pose(group, i, 1).travel)
-        }
-      }
-      render()
+      advance(seconds)
       last = now
     } else if (!playing) last = now
     requestAnimationFrame(frame)
