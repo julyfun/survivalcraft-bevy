@@ -15,15 +15,26 @@ pub struct WorldAtlas {
     pub source: Handle<Image>,
     pub source_pixels: Vec<u8>,
     pub has_leaf_sprigs: bool,
+    pub pending_reload: bool,
+    pub reload_queued: bool,
     pub(crate) averages: std::sync::Arc<[Vec3]>,
 }
 impl WorldAtlas {
     pub fn averages(&self) -> &[Vec3] {
         &self.averages
     }
+    pub fn request_reload(&mut self, assets: &AssetServer) {
+        if self.pending_reload {
+            self.reload_queued = true;
+            return;
+        }
+        self.pending_reload = true;
+        assets.reload("imported/Textures/Blocks.png");
+    }
 }
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Assets<Image>>) {
     let source = assets.load("imported/Textures/Blocks.png");
+    let pending_reload = !images.contains(&source);
     // Let material preparation wait for the filtered texture. Publishing a
     // placeholder here would let bind groups keep its old texture view.
     let image = images.reserve_handle();
@@ -32,6 +43,8 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
         source,
         source_pixels: Vec::new(),
         has_leaf_sprigs: false,
+        pending_reload,
+        reload_queued: false,
         averages: default(),
     });
 }
@@ -179,52 +192,99 @@ pub struct DependentMaterials<'w> {
     splash: Option<ResMut<'w, Assets<crate::weather_splash_view::SplashMaterial>>>,
 }
 
+fn advance_reload(atlas: &mut ResMut<WorldAtlas>, assets: Option<&AssetServer>) -> bool {
+    let raw = atlas.bypass_change_detection();
+    if raw.reload_queued
+        && let Some(assets) = assets
+    {
+        raw.reload_queued = false;
+        raw.pending_reload = true;
+        assets.reload("imported/Textures/Blocks.png");
+        return true;
+    }
+    raw.reload_queued = false;
+    raw.pending_reload = false;
+    false
+}
+
 pub fn loaded(
     mut events: MessageReader<AssetEvent<Image>>,
+    mut failed: MessageReader<bevy::asset::AssetLoadFailedEvent<Image>>,
     mut atlas: ResMut<WorldAtlas>,
     mut images: ResMut<Assets<Image>>,
+    assets: Option<Res<AssetServer>>,
     mut materials: DependentMaterials,
 ) {
-    let mut refresh = atlas.source_pixels.is_empty() || atlas.is_changed();
+    let missing_initial = atlas.source_pixels.is_empty();
+    // Only poll when idle; while a load or reload is pending, wait for its event
+    // so a stale asset already in Assets<Image> cannot be republished on the next frame.
+    let mut refresh = missing_initial && !atlas.pending_reload;
     let mut modified = std::collections::BTreeSet::new();
+    let source_id = atlas.source.id();
+    let mut source_failed = false;
+    for event in failed.read() {
+        if event.id == source_id {
+            source_failed = true;
+        }
+    }
     for event in events.read() {
+        // Bevy emits LoadedWithDependencies in PreUpdate and Added/Modified in PostUpdate.
+        // Only act on Modified (or Added before the initial atlas exists) so one reload builds once.
         let id = match event {
             AssetEvent::Modified { id } => {
                 modified.insert(*id);
                 *id
             }
-            AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => *id,
+            AssetEvent::Added { id } if missing_initial => *id,
             _ => continue,
         };
-        if id == atlas.source.id() {
+        if id == source_id {
             refresh = true;
         }
     }
+    if source_failed && !refresh && atlas.pending_reload {
+        advance_reload(&mut atlas, assets.as_deref());
+    }
     let replaced_atlas = if refresh && let Some(image) = images.get(&atlas.source) {
-        let had_previous = !atlas.source_pixels.is_empty();
-        let source_pixels = image.data.clone();
-        let mut filtered = image.clone();
-        match prepare(&mut filtered) {
-            Ok(averages) => {
-                let width = filtered.texture_descriptor.size.width as usize;
-                if let Err(error) = images.insert(atlas.image.id(), filtered) {
-                    warn!("Cannot replace filtered terrain atlas: {error}");
-                    false
-                } else {
-                    if let Some(data) = source_pixels {
-                        atlas.source_pixels = data;
+        if atlas.pending_reload && atlas.reload_queued {
+            advance_reload(&mut atlas, assets.as_deref());
+            false
+        } else {
+            let had_previous = !atlas.source_pixels.is_empty();
+            let source_pixels = image.data.clone();
+            let mut filtered = image.clone();
+            match prepare(&mut filtered) {
+                Ok(averages) => {
+                    let width = filtered.texture_descriptor.size.width as usize;
+                    if let Err(error) = images.insert(atlas.image.id(), filtered) {
+                        warn!("Cannot replace filtered terrain atlas: {error}");
+                        if atlas.pending_reload {
+                            advance_reload(&mut atlas, assets.as_deref());
+                        }
+                        false
+                    } else {
+                        if let Some(data) = source_pixels {
+                            atlas.source_pixels = data;
+                        }
+                        atlas.averages = averages.into();
+                        atlas.has_leaf_sprigs = has_leaf_sprigs(&atlas.source_pixels, width);
+                        atlas.pending_reload = false;
+                        had_previous
                     }
-                    atlas.averages = averages.into();
-                    atlas.has_leaf_sprigs = has_leaf_sprigs(&atlas.source_pixels, width);
-                    had_previous
                 }
-            }
-            Err(error) => {
-                warn!("{error}");
-                false
+                Err(error) => {
+                    warn!("{error}");
+                    if atlas.pending_reload {
+                        advance_reload(&mut atlas, assets.as_deref());
+                    }
+                    false
+                }
             }
         }
     } else {
+        if refresh && !missing_initial && atlas.pending_reload {
+            advance_reload(&mut atlas, assets.as_deref());
+        }
         false
     };
     if replaced_atlas {
@@ -336,12 +396,15 @@ fn only_source_events_replace_the_palette() {
     let image = images.reserve_handle();
     let mut app = App::new();
     app.add_message::<AssetEvent<Image>>()
+        .add_message::<bevy::asset::AssetLoadFailedEvent<Image>>()
         .insert_resource(images)
         .insert_resource(WorldAtlas {
             image: image.clone(),
             source: source.clone(),
             source_pixels: vec![],
             has_leaf_sprigs: false,
+            pending_reload: false,
+            reload_queued: false,
             averages: default(),
         })
         .add_systems(Update, loaded);
@@ -355,6 +418,14 @@ fn only_source_events_replace_the_palette() {
         let current = &app.world().resource::<WorldAtlas>().averages;
         assert_eq!(std::sync::Arc::ptr_eq(&first, current), handle == &image);
     }
+    let after_modified = app.world().resource::<WorldAtlas>().averages.clone();
+    app.world_mut()
+        .write_message(AssetEvent::LoadedWithDependencies { id: source.id() });
+    app.update();
+    assert!(std::sync::Arc::ptr_eq(
+        &after_modified,
+        &app.world().resource::<WorldAtlas>().averages
+    ));
 }
 
 #[test]
@@ -401,18 +472,33 @@ fn leaf_sprig_detection_requires_cutout_slots_and_tracks_atlas_replacement() {
     let image = images.reserve_handle();
     let mut app = App::new();
     app.add_message::<AssetEvent<Image>>()
+        .add_message::<bevy::asset::AssetLoadFailedEvent<Image>>()
         .insert_resource(images)
         .insert_resource(WorldAtlas {
             image,
             source: source.clone(),
             source_pixels: vec![],
             has_leaf_sprigs: false,
+            pending_reload: false,
+            reload_queued: false,
             averages: default(),
         })
         .add_systems(Update, loaded);
     app.update();
     assert!(app.world().resource::<WorldAtlas>().has_leaf_sprigs);
 
+    app.world_mut().resource_mut::<WorldAtlas>().bypass_change_detection().pending_reload = true;
+    app.world_mut().write_message(bevy::asset::AssetLoadFailedEvent {
+        id: source.id(),
+        path: "imported/Textures/Blocks.png".into(),
+        error: bevy::asset::AssetLoadError::AssetReaderError(
+            bevy::asset::io::AssetReaderError::NotFound("test".into()),
+        ),
+    });
+    app.update();
+    assert!(!app.world().resource::<WorldAtlas>().pending_reload);
+
+    app.world_mut().resource_mut::<WorldAtlas>().bypass_change_detection().pending_reload = true;
     let _ = app
         .world_mut()
         .resource_mut::<Assets<Image>>()
@@ -421,6 +507,7 @@ fn leaf_sprig_detection_requires_cutout_slots_and_tracks_atlas_replacement() {
         .write_message(AssetEvent::Modified { id: source.id() });
     app.update();
     assert!(!app.world().resource::<WorldAtlas>().has_leaf_sprigs);
+    assert!(!app.world().resource::<WorldAtlas>().pending_reload);
 
     let _ = app
         .world_mut()
@@ -430,4 +517,80 @@ fn leaf_sprig_detection_requires_cutout_slots_and_tracks_atlas_replacement() {
         .write_message(AssetEvent::Modified { id: source.id() });
     app.update();
     assert!(app.world().resource::<WorldAtlas>().has_leaf_sprigs);
+}
+
+#[test]
+fn pending_reload_keeps_initial_wait_and_skips_stale_queued_completion() {
+    let images = Assets::<Image>::default();
+    let source = images.reserve_handle();
+    let image = images.reserve_handle();
+    let mut app = App::new();
+    app.add_message::<AssetEvent<Image>>()
+        .add_message::<bevy::asset::AssetLoadFailedEvent<Image>>()
+        .insert_resource(images)
+        .insert_resource(WorldAtlas {
+            image,
+            source: source.clone(),
+            source_pixels: vec![],
+            has_leaf_sprigs: false,
+            pending_reload: true,
+            reload_queued: false,
+            averages: default(),
+        })
+        .add_systems(Update, loaded);
+    // Missing source image during initial load must not drop pending_reload.
+    app.update();
+    assert!(app.world().resource::<WorldAtlas>().pending_reload);
+
+    // Queued reload skips stale A instead of publishing it, and keeps waiting on the next frame.
+    let img = Image::new_fill(
+        bevy::render::render_resource::Extent3d {
+            width: 32,
+            height: 32,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[10, 20, 30, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
+    let _ = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(source.id(), img);
+    {
+        let mut atlas = app.world_mut().resource_mut::<WorldAtlas>();
+        atlas.bypass_change_detection().reload_queued = true;
+    }
+    app.world_mut()
+        .write_message(AssetEvent::Added { id: source.id() });
+    app.update();
+    assert!(app.world().resource::<WorldAtlas>().source_pixels.is_empty());
+    assert!(!app.world().resource::<WorldAtlas>().reload_queued);
+
+    // Simulate the following frame while B is still in flight: stale A must not be polled/published.
+    {
+        let mut atlas = app.world_mut().resource_mut::<WorldAtlas>();
+        atlas.bypass_change_detection().pending_reload = true;
+    }
+    app.update();
+    assert!(app.world().resource::<WorldAtlas>().source_pixels.is_empty());
+    assert!(app.world().resource::<WorldAtlas>().pending_reload);
+
+    // Two failure events in the same frame coalesce to a single advance_reload (cannot drop queued B).
+    {
+        let mut atlas = app.world_mut().resource_mut::<WorldAtlas>();
+        atlas.bypass_change_detection().reload_queued = true;
+    }
+    for _ in 0..2 {
+        app.world_mut().write_message(bevy::asset::AssetLoadFailedEvent {
+            id: source.id(),
+            path: "imported/Textures/Blocks.png".into(),
+            error: bevy::asset::AssetLoadError::AssetReaderError(
+                bevy::asset::io::AssetReaderError::NotFound("test".into()),
+            ),
+        });
+    }
+    app.update();
+    assert!(!app.world().resource::<WorldAtlas>().reload_queued);
 }

@@ -105,7 +105,7 @@ impl SurfaceLayers {
         graphics: &GraphicsOptions,
         pack_water: bool,
         leaf_sprigs: bool,
-    ) -> bool {
+    ) -> Option<[bool; 1024]> {
         let lush_foliage = graphics.is_selected(
             sc_client::options::FOLIAGE,
             sc_client::options::FOLIAGE_LUSH.id,
@@ -124,7 +124,7 @@ impl SurfaceLayers {
                 .map(|(id, _)| id)
                 .eq(self.enabled.iter().copied())
         {
-            return false;
+            return None;
         }
         let mut routes = SurfaceRoutes {
             lush_foliage,
@@ -159,10 +159,26 @@ impl SurfaceLayers {
                 }
             }
         }
+        let prev = &self.routes;
+        let lush_changed = prev.lush_foliage != routes.lush_foliage;
+        let sprigs_changed = prev.leaf_sprigs != routes.leaf_sprigs;
+        let tint_changed = prev.natural_tint != routes.natural_tint;
+        let affected = std::array::from_fn(|i| {
+            let id = i as u16;
+            prev.cube[i] != routes.cube[i]
+                || prev.fluid[i] != routes.fluid[i]
+                || (sprigs_changed && crate::leaves::supported(u32::from(id)))
+                || (lush_changed
+                    && (id == 8
+                        || matches!(id, 131 | 232 | 233 | 244)
+                        || sc_world::raycast::cross(id)
+                        || crate::leaves::supported(u32::from(id))))
+                || (tint_changed && super::uses_natural_tint(id))
+        });
         self.routes = Arc::new(routes);
         self.enabled = enabled;
         self.pack_water = pack_water;
-        true
+        affected.iter().any(|&changed| changed).then_some(affected)
     }
 }
 

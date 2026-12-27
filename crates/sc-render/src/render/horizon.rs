@@ -1365,7 +1365,7 @@ pub fn update(
     horizon.update_inputs(
         &mut commands,
         world.season(),
-        atlas.is_changed(),
+        !atlas.pending_reload && atlas.is_changed(),
         layers.routes.natural_tint,
         settings,
     );

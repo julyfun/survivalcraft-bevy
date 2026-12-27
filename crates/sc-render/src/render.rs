@@ -1623,6 +1623,10 @@ impl<'a> BlockMesher<'a> {
 
 const ROOT_AO: f32 = 0.68;
 
+pub(super) fn uses_natural_tint(id: u16) -> bool {
+    matches!(id, 8 | 12 | 13 | 14 | 19 | 87 | 174 | 197 | 225 | 256 | 261 | 263)
+}
+
 /// Natural vegetation biome palette aligned with realistic forest colors (leaves `sc_world` untouched).
 pub(crate) fn natural_tint_srgb(id: u16, t: u8, h: u8, y: i32, top: bool) -> [u8; 3] {
     let colors = match (id, top) {
@@ -1913,7 +1917,7 @@ impl MeshJob {
 }
 
 #[derive(Default)]
-struct MeshJobs(HashMap<IVec2, MeshJob>);
+struct MeshJobs(HashMap<IVec2, (Vec<i32>, MeshJob)>);
 
 #[derive(Clone, Copy)]
 struct MeshRange {
@@ -2108,7 +2112,7 @@ fn radial_terrain_keeps_chunks_touching_the_view_distance() {
 impl MeshJobs {
     fn collect(&mut self, world: &mut Terrain, region: MeshRange) -> Vec<(IVec2, MeshBatch)> {
         let mut ready = Vec::new();
-        self.0.retain(|&k, task| {
+        self.0.retain(|&k, (_, task)| {
             if !region.contains(k) || world.chunks.get(&k).is_none_or(|c| c.light.is_none()) {
                 world.meshing.remove(&k);
                 return false;
@@ -2169,8 +2173,8 @@ impl MeshJobs {
             };
             world.dirty.remove(&k);
             world.meshing.insert(k);
-            world.partial.remove(&k);
-            self.0.insert(k, MeshJob::Worker(job));
+            let sections: Vec<_> = world.partial.remove(&k).into_iter().flatten().collect();
+            self.0.insert(k, (sections, MeshJob::Worker(job)));
             false
         });
         if needed.is_empty() {
@@ -2183,11 +2187,15 @@ impl MeshJobs {
             let snapshot = snapshot.clone();
             let routes = routes.clone();
             let sections: Vec<_> = world.partial.remove(&k).into_iter().flatten().collect();
+            let job_sections = sections.clone();
             self.0.insert(
                 k,
-                MeshJob::Local(
-                    AsyncComputeTaskPool::get()
-                        .spawn(async move { MeshBatch::build(&snapshot, k, &sections, &routes) }),
+                (
+                    job_sections,
+                    MeshJob::Local(
+                        AsyncComputeTaskPool::get()
+                            .spawn(async move { MeshBatch::build(&snapshot, k, &sections, &routes) }),
+                    ),
                 ),
             );
         }
@@ -2296,10 +2304,16 @@ pub fn stream(
         chunks: world.chunks.len(),
     };
     let scene = &mut *scene;
+    let atlas_reloading = atlas.as_deref().is_some_and(|a| a.pending_reload);
     let leaf_sprigs = atlas.as_deref().is_some_and(|a| a.has_leaf_sprigs);
-    let routes_changed = layers.update(&options.graphics, scene.pack_water_active, leaf_sprigs);
-    let rebuild = set_dark_area_brightness(options.dark_area_brightness()) || routes_changed;
-    if rebuild {
+    let route_diff = if atlas_reloading {
+        None
+    } else {
+        layers.update(&options.graphics, scene.pack_water_active, leaf_sprigs)
+    };
+    let brightness_changed = set_dark_area_brightness(options.dark_area_brightness());
+    let rebuild = brightness_changed || route_diff.is_some();
+    if brightness_changed {
         scene.jobs.0.clear();
         world.meshing.clear();
         world.partial.clear();
@@ -2307,6 +2321,44 @@ pub fn stream(
         for (&k, chunk) in chunks.iter() {
             if region.contains(k) && chunk.light.is_some() {
                 dirty.insert(k);
+            }
+        }
+    } else if let Some(mask) = route_diff {
+        let Terrain {
+            chunks,
+            dirty,
+            partial,
+            meshing,
+            ..
+        } = &mut *world;
+        for (k, (sections, _)) in scene.jobs.0.drain() {
+            meshing.remove(&k);
+            if !region.contains(k) || chunks.get(&k).is_none_or(|c| c.light.is_none()) {
+                continue;
+            }
+            if sections.is_empty() || !scene.meshes.contains_key(&k) {
+                partial.remove(&k);
+                dirty.insert(k);
+            } else if dirty.insert(k) || partial.contains_key(&k) {
+                partial.entry(k).or_default().extend(sections);
+            }
+        }
+        for (&k, chunk) in chunks.iter() {
+            if !region.contains(k) || chunk.light.is_none() {
+                continue;
+            }
+            if !scene.meshes.contains_key(&k) {
+                partial.remove(&k);
+                dirty.insert(k);
+                continue;
+            }
+            if dirty.contains(&k) && !partial.contains_key(&k) {
+                continue;
+            }
+            let mut matching = chunk.matching_sections(|id| mask[usize::from(id)]).peekable();
+            if matching.peek().is_some() {
+                dirty.insert(k);
+                partial.entry(k).or_default().extend(matching);
             }
         }
     }

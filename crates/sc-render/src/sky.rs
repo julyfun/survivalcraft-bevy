@@ -203,8 +203,29 @@ type SkyLayerQuery = (
     &'static mut Mesh3d,
     Has<MeshMaterial3d<SkyOverrideMaterial>>,
 );
-type SunLightQuery = (&'static mut DirectionalLight, &'static mut Transform);
+type SunLightQuery = (
+    &'static mut DirectionalLight,
+    &'static mut Transform,
+    &'static mut bevy::light::Cascades,
+    &'static mut bevy::camera::primitives::CascadesFrusta,
+);
 type SunLightFilter = (With<sc_client::Sun>, Without<SkyLayer>);
+
+fn set_sun_shadows(
+    light: &mut Mut<DirectionalLight>,
+    cascades: &mut Mut<bevy::light::Cascades>,
+    frusta: &mut Mut<bevy::camera::primitives::CascadesFrusta>,
+    enabled: bool,
+) {
+    if light.shadow_maps_enabled == enabled {
+        return;
+    }
+    light.shadow_maps_enabled = enabled;
+    if !enabled {
+        cascades.cascades.clear();
+        frusta.frusta.clear();
+    }
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -225,8 +246,8 @@ pub fn update(
     mut override_assets: ResMut<Assets<SkyOverrideMaterial>>,
 ) {
     if !game.started && qa.0.is_none() {
-        for (mut light, _) in &mut suns {
-            light.shadow_maps_enabled = false;
+        for (mut light, _, mut cascades, mut frusta) in &mut suns {
+            set_sun_shadows(&mut light, &mut cascades, &mut frusta, false);
         }
         if display.frame.take().is_some() {
             for (_, _, _, mut visibility, _, _) in &mut layers {
@@ -236,8 +257,8 @@ pub fn update(
         return;
     }
     if !air.height_enabled && qa.0.is_none() {
-        for (mut light, _) in &mut suns {
-            light.shadow_maps_enabled = false;
+        for (mut light, _, mut cascades, mut frusta) in &mut suns {
+            set_sun_shadows(&mut light, &mut cascades, &mut frusta, false);
         }
         for (_, _, _, mut visibility, _, _) in &mut layers {
             visibility.set_if_neq(Visibility::Hidden);
@@ -300,10 +321,14 @@ pub fn update(
         let shadows_enabled = shadow_rules.is_some_and(|r| r.active(&options.graphics))
             && sun_dir.y > 0.03
             && rain < 0.92;
-        for (mut light, mut transform) in &mut suns {
-            light.illuminance = illuminance;
-            light.shadow_maps_enabled = shadows_enabled;
-            transform.rotation = rotation;
+        for (mut light, mut transform, mut cascades, mut frusta) in &mut suns {
+            if light.illuminance != illuminance {
+                light.illuminance = illuminance;
+            }
+            set_sun_shadows(&mut light, &mut cascades, &mut frusta, shadows_enabled);
+            if transform.rotation != rotation {
+                transform.rotation = rotation;
+            }
         }
     }
     for (entity, layer, mut transform, _, mut layer_mesh, has_override) in &mut layers {

@@ -45,12 +45,24 @@ fn sync_resource_packs(
     options: Res<client_options::Options>,
     packs: Res<asset_pack::ResourcePacks>,
     assets: Res<AssetServer>,
+    mut atlas: Option<ResMut<world_texture::WorldAtlas>>,
 ) {
     if !options.is_changed() && !packs.is_changed() {
         return;
     }
     if let Some(paths) = packs.sync(&options) {
+        let mut defer_atlas = false;
+        if paths.iter().any(|p| p == "imported/Textures/Blocks.png")
+            && let Some(atlas) = atlas.as_mut()
+        {
+            // Keep WorldAtlas change detection tied to the loaded image, and serialize reloads.
+            atlas.bypass_change_detection().request_reload(&assets);
+            defer_atlas = true;
+        }
         for path in paths {
+            if defer_atlas && path == "imported/Textures/Blocks.png" {
+                continue;
+            }
             assets.reload(path);
         }
     }
@@ -210,6 +222,7 @@ pub(super) fn install(
             item_icons::invalidate.run_if(|precache: Res<item_icons::Precache>| !precache.0),
         )
             .chain()
+            .before(world_texture::loaded)
             .before(inventory_ui::menu_icons)
             .before(item_icons::request),
     )
@@ -647,13 +660,14 @@ pub(super) fn install(
                     .after(health_view::update)
                     .run_if(world_active),
                 render::stream
+                    .after(world_texture::loaded)
                     .after(weather_splash_view::update)
                     .run_if(world_active),
                 (
                     sun,
                     liquid_fog_ui::update,
                     world_fog_view::sync,
-                    render::horizon::update.after(world_texture::loaded),
+                    render::horizon::update,
                     air_fog_view::update,
                     air_fog_view::fade_chunks,
                     sky::update,

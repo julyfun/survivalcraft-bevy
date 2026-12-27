@@ -644,9 +644,9 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     graphics.register(LEAVES, LEAVES, dynamic);
     graphics.cycle(LEAVES);
     assert_eq!(graphics.slots().count(), 2);
-    assert!(layers.update(&graphics, false, false));
+    assert!(layers.update(&graphics, false, false).is_some());
     let before = layers.routes.clone();
-    assert!(!layers.update(&graphics, false, false));
+    assert!(layers.update(&graphics, false, false).is_none());
     assert!(Arc::ptr_eq(&before, &layers.routes));
     let mut world = empty();
     for (x, id) in [(2, 12), (4, 14), (6, 18)] {
@@ -660,7 +660,7 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     }
     for (option, water, leaves) in [(WATER, 0, 2), (LEAVES, 0, 0), (WATER, 1, 0), (LEAVES, 1, 2)] {
         graphics.cycle(option);
-        assert!(layers.update(&graphics, false, false));
+        assert!(layers.update(&graphics, false, false).is_some());
         assert_eq!(layers.routes.fluid[18], water);
         assert_eq!(layers.routes.cube[12], leaves);
     }
@@ -677,15 +677,15 @@ fn routes_keep_stable_ids_across_choices_and_worker_transfer() {
     for id in ids {
         assert_eq!(LayerId::from_code(id.code()), id);
     }
-    assert!(layers.update(&graphics, true, false));
+    assert!(layers.update(&graphics, true, false).is_some());
     assert_eq!(layers.routes.fluid[18], layers::PACK_WATER_ROUTE);
     let pack_routes = SurfaceRoutes::from_sparse(&layers.routes.sparse());
     assert_eq!(pack_routes.fluid[18], layers::PACK_WATER_ROUTE);
     let water_chunk = ChunkMesh::build(&world, IVec2::ZERO, 5, &[], &pack_routes);
     assert_eq!(water_chunk.mesh(LayerId::PackWater).unwrap().count_vertices(), 24);
     assert!(water_chunk.mesh(LayerId::Plugin(1)).is_none());
-    assert!(!layers.update(&graphics, true, false));
-    assert!(layers.update(&graphics, false, false));
+    assert!(layers.update(&graphics, true, false).is_none());
+    assert!(layers.update(&graphics, false, false).is_some());
     assert_eq!(layers.routes.fluid[18], 1);
 }
 
@@ -706,11 +706,11 @@ fn water_choices_share_one_slot_and_route_exclusively() {
     }
     assert!(graphics.slots().eq([(WATER, WATER)]));
     assert_eq!(graphics.selected(WATER).id, "vanilla");
-    assert!(!layers.update(&graphics, false, false));
+    assert!(layers.update(&graphics, false, false).is_none());
     for (value, route) in [(DAWN.id, 1), (stylized.id, 2), ("vanilla", 0)] {
         graphics.cycle(WATER);
         assert_eq!(graphics.selected(WATER).id, value);
-        assert!(layers.update(&graphics, false, false));
+        assert!(layers.update(&graphics, false, false).is_some());
         assert_eq!(layers.routes.fluid[18], route);
     }
     assert_eq!(
@@ -1211,4 +1211,117 @@ fn placed_models_and_fallen_leaves_do_not_cull_ground_underneath() {
     assert!(!occludes(15, 0, 8)); // glass-grass does not cull
     assert!(occludes(12, 0, 12)); // leaves-leaves culls interior
     assert!(!occludes(12, 0, 8));
+}
+
+#[test]
+fn uses_natural_tint_matches_all_direct_and_indirect_callers() {
+    for id in 0..1024u16 {
+        let mut differs = false;
+        for data in [0u32, 8 << 14] {
+            let mapped = tint_id(u32::from(id) | data, false);
+            for top in [false, true] {
+                for t in [0u8, 4, 8, 15] {
+                    for h in [0u8, 6, 12, 15] {
+                        if natural_tint_srgb(mapped, t, h, 64, top)
+                            != sc_world::terrain::tint_srgb(mapped, t, h, 64, top)
+                        {
+                            differs = true;
+                        }
+                    }
+                }
+            }
+        }
+        let indirect_grass_shape = id == 87;
+        assert_eq!(
+            super::uses_natural_tint(id),
+            differs || indirect_grass_shape,
+            "natural tint predicate mismatch for block id {id}"
+        );
+    }
+}
+
+#[test]
+fn route_changes_mark_only_affected_sections_and_defer_while_atlas_reloads() {
+    let key = IVec2::ZERO;
+    let full_key = IVec2::new(1, 0);
+    let mut terrain = empty();
+    terrain.edit(IVec3::new(4, 20, 4), 3); // granite in section 1
+    terrain.edit(IVec3::new(4, 70, 4), 12); // oak leaves in section 4
+    terrain.chunks.get_mut(&key).unwrap().light =
+        Some(sc_world::sections::LightSections::uniform(15));
+    terrain.ensure(full_key);
+    terrain.edit(IVec3::new(20, 70, 4), 12);
+    terrain.chunks.get_mut(&full_key).unwrap().light =
+        Some(sc_world::sections::LightSections::uniform(15));
+    let mut app = stream_app(terrain);
+    app.world_mut()
+        .resource_mut::<SurfaceLayers>()
+        .register_natural_tint(WATER, DAWN.id);
+    app.world_mut().resource_mut::<Options>().graphics = water_options();
+    app.world_mut().insert_resource(crate::world_texture::WorldAtlas {
+        image: default(),
+        source: default(),
+        source_pixels: vec![],
+        has_leaf_sprigs: true,
+        pending_reload: false,
+        reload_queued: false,
+        averages: default(),
+    });
+    // Drain initial full build so both chunks exist in scene.meshes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        app.update();
+        let t = app.world().resource::<Terrain>();
+        if !t.mesh_pending(key) && !t.mesh_pending(full_key) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "initial terrain build timed out");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    // While the atlas is reloading, route updates must wait instead of queueing a double rebuild.
+    app.world_mut()
+        .resource_mut::<crate::world_texture::WorldAtlas>()
+        .bypass_change_detection()
+        .pending_reload = true;
+    app.world_mut().resource_mut::<Options>().graphics.cycle(WATER);
+    app.update();
+    assert!(!app.world().resource::<Terrain>().mesh_pending(key));
+    assert!(app.world().resource::<SurfaceLayers>().natural_tint());
+
+    // Pre-mark full_key as a full rebuild; route diff must not downgrade it to partial.
+    {
+        let mut t = app.world_mut().resource_mut::<Terrain>();
+        t.dirty.insert(full_key);
+        t.partial.remove(&full_key);
+    }
+
+    // Once reload finishes, only section 4 (leaves) is queued for `key`; full_key stays full-dirty.
+    app.world_mut()
+        .resource_mut::<crate::world_texture::WorldAtlas>()
+        .bypass_change_detection()
+        .pending_reload = false;
+    app.world_mut()
+        .resource_mut::<crate::world_texture::WorldAtlas>()
+        .bypass_change_detection()
+        .has_leaf_sprigs = false;
+    app.update();
+    assert!(!app.world().resource::<SurfaceLayers>().natural_tint());
+    assert_eq!(app.world().resource::<Landscape>().jobs.0[&key].0, vec![4]);
+    assert!(app.world().resource::<Landscape>().jobs.0[&full_key].0.is_empty());
+
+    // Canceling an in-flight partial job while another section is dirty must union both scopes,
+    // and canceling a full in-flight job must never downgrade it.
+    app.world_mut()
+        .resource_mut::<Terrain>()
+        .partial
+        .entry(key)
+        .or_default()
+        .insert(1);
+    app.world_mut().resource_mut::<Options>().graphics.cycle(WATER);
+    app.update();
+    assert!(app.world().resource::<Landscape>().jobs.0[&full_key].0.is_empty());
+    let mut sections = app.world().resource::<Landscape>().jobs.0[&key].0.clone();
+    sections.sort_unstable();
+    assert_eq!(sections, vec![1, 4]);
 }
