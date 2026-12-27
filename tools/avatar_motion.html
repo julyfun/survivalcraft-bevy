@@ -54,7 +54,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     find = (s) => root.querySelector(s)
   const { mesh, size, pixels } = /*AVATAR*/{}
   const tex = Uint8Array.from(atob(pixels), (c) => c.charCodeAt(0))
-  const GAITS = 10, COMBO = 11, fps = 60
+  const GAITS = 10, COMBO = 11, ARMED = 12, SERIES = 13, fps = 60
   const walk = 68 / fps, run = 44 / fps, sprint = 34 / fps, combo = 210 / fps
   const groups = [
     ['行走', '自然漫步', '负重缓行', '潜行探步', walk, 1.38, 1.55],
@@ -69,6 +69,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ['待机', '呼吸换重', '转头警戒', '擦汗休整', 3.6, 3.3, 3.8],
     ['步态对照', '行走', '奔跑', '冲刺', walk, run, sprint],
     ['五段普攻', '主视角', '−90°', '+90°', combo, combo, combo],
+    ['持剑移动', '提剑慢行', '拖剑奔跑', '举盾横移', walk, run, 0.83],
   ]
   const { sin, cos, sqrt, hypot, min, max, PI } = Math,
     rad = PI / 180
@@ -129,10 +130,46 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     [189, 4, 14, 6, 0.23, -0.33, 0.33, 22, -23],
     [combo * fps, ...guard],
   ]
+  // Share passing poses, varying their timing and follow-through for each sequence.
+  const high = [38, -8, -8, 0.39, 0.33, 0.06, 54, 94]
+  const down = [-32, 29, 9, -0.14, -0.34, 0.42, -31, -35]
+  const windup = [41, 12, -8, 0.46, -0.14, -0.12, 104, 9]
+  const sweep = [-42, 15, 8, -0.27, -0.09, 0.41, -77, -6]
+  const low = [-32, 22, 7, -0.23, -0.32, 0.34, -62, -34]
+  const rise = [26, -2, -7, 0.52, 0.26, 0.33, 68, 53]
+  const coil = [34, 9, -6, 0.32, -0.2, 0.08, 5, 11]
+  const thrust = [-29, 26, 5, 0.09, -0.09, 0.65, 0, 3]
+  const jab = [-21, 17, 5, 0.08, -0.12, 0.52, -16, 3]
+  const block = [28, 16, -3, 0.38, -0.26, 0.07, 45, 28]
+  const bash = [51, 26, -8, 0.44, -0.23, -0.21, 89, -20]
+  function sequence(name, len, shield, end, ...poses) {
+    const keys = [...poses, [end, poses[0][1]]].map(([frame, pose]) => [frame, ...pose])
+    return { name, len, shield, keys }
+  }
+  const sequences = [
+    [
+      { name: '踏步五连', keys: cuts },
+      sequence('盾护回斩', 0.64, true, 144, [0, guard], [22, block], [34, windup],
+        [46, sweep], [58, low], [71, rise], [87, high], [100, down], [128, block]),
+      sequence('匕首六连', 0.38, false, 132, [0, coil], [11, jab], [18, windup], [26, sweep],
+        [34, low], [42, rise], [50, coil], [58, jab], [67, windup], [76, low], [86, coil], [99, thrust], [108, jab]),
+    ],
+    [
+      sequence('轻剑五式', 0.73, false, 180, [0, guard], [12, low], [24, rise], [36, high], [47, down],
+        [62, windup], [73, sweep], [86, coil], [95, thrust], [119, high], [136, down], [147, low]),
+      sequence('短剑三击', 0.5, true, 90, [0, block], [7, windup], [15, sweep], [24, rise],
+        [33, low], [41, coil], [51, thrust], [60, jab]),
+      sequence('盾击上挑', 0.58, true, 168, [0, block], [17, coil], [30, bash], [42, block],
+        [53, bash], [73, low], [87, rise], [109, high], [123, down], [134, low]),
+    ],
+  ]
+  sequences.forEach((row, i) => groups.push([
+    ['短剑对照', '连招对照'][i], ...row.map(s => s.name), ...row.map(s => s.keys.at(-1)[0] / fps),
+  ]))
   // Cubic Hermite interpolation. Stop at a reversal without pausing at passing poses.
-  function sampleCut(f) {
+  function sampleCut(cuts, f) {
     const i = cuts.findIndex(([frame]) => frame >= f)
-    if (i <= 0) return guard
+    if (i <= 0) return cuts[0].slice(1)
     const a = cuts[i - 1], b = cuts[i], span = b[0] - a[0], u = (f - a[0]) / span
     return guard.map((_, j) => {
       const k = j + 1
@@ -150,6 +187,9 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   // Local +Z is forward. Each action drives the same hips, chest and end effectors.
   function pose(g, v, t) {
     if (g === GAITS) return v === 0 ? pose(0, 0, t) : pose(1, v - 1, t)
+    if (g === SERIES && v === 0) return pose(COMBO, 0, t)
+    const armed = g === ARMED
+    if (armed) g = v === 0 ? 0 : 1
     const choose = (a, b, c) => [a, b, c][v],
       s = sin(2 * PI * t),
       c = cos(2 * PI * t)
@@ -179,7 +219,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     const travel = [0, 0, 0]
     if (g === COMBO) {
       const f = t * fps * combo
-      const [yaw, pitch, roll, x, y, z, heading, altitude] = sampleCut(f)
+      const [yaw, pitch, roll, x, y, z, heading, altitude] = sampleCut(cuts, f)
       turn = yaw
       lean = pitch
       tilt = roll
@@ -199,6 +239,31 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         0.093 * front + 0.057 * back + 0.135 * drive - 0.0014 * turn]
       hands = [[-0.33, -0.34 - tilt * 0.004, 0.05 + 0.008 * turn], [x, y, z]]
       item = { kind: 'sword', len: 0.77, dir: aim(heading, altitude) }
+    } else if (g >= SERIES) {
+      const { keys, len, shield } = sequences[g - SERIES][v]
+      const f = t * keys.at(-1)[0]
+      const [h, p, r, x, y, z, az, el] = sampleCut(keys, f)
+      turn = h
+      lean = p
+      tilt = r
+      nod = p * 0.22
+      const shove = g === SERIES + 1 && v === 2 ? pulse(f, 18, 30, 31, 41) + pulse(f, 43, 53, 55, 68) : 0
+      const lead = pulse(t, 0.04, 0.22, 0.74, 0.92)
+      const follow = pulse(t, 0.25, 0.39, 0.82, 0.99)
+      const reach = clamp((z - 0.43) * 4.5)
+      const step = 0.19 * lead + 0.135 * reach
+      feet = [
+        [-0.16, 0.08 + 0.077 * sin(PI * lead) + 0.055 * sin(PI * reach), 0.09 + step],
+        [0.15, 0.08 + 0.085 * sin(PI * follow), -0.15 + 0.12 * follow],
+      ]
+      hip = [0.0016 * h, 0.652 - 0.002 * p - 0.041 * reach - 0.045 * shove,
+        0.57 * step + 0.046 * follow - 0.0013 * h + 0.13 * shove]
+      hands = [
+        shield ? [-0.37 + 0.24 * shove, -0.166 + 0.14 * shove, 0.13 + 0.006 * h + 0.23 * shove]
+          : [-0.32, -0.29 - r * 0.006, 0.054 + 0.006 * h],
+        [x, y, z],
+      ]
+      item = { kind: 'sword', len, dir: aim(az, el), shield }
     } else if (g < 2) {
       const run = g === 1,
         side = run && v === 2,
@@ -256,6 +321,13 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
             -0.506 + (0.021 + 0.048 * swing) * swing + (crouch ? 0.15 : 0),
             choose(0.046, 0.01, 0.02) + choose(0.185, 0.121, 0.18) * swing,
           ]
+      }
+      if (armed) {
+        const shield = side
+        hands[1] = side ? [0.35, -0.22, 0.29] : [0.34, -0.4 + 0.045 * c, 0.09 + 0.135 * c]
+        if (shield) hands[0] = [-0.24, -0.14 + 0.04 * s, 0.44]
+        item = { kind: 'sword', len: 0.64, shield,
+          dir: side ? aim(16, 33 + 6 * s) : aim(run ? 144 + 12 * c : 42 + 14 * c, -39 + 8 * s) }
       }
     } else if (g === 2) {
       const prep = wave(0, 0.18, 0.19, 0.29),
@@ -421,7 +493,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       const dx = x - hip[0] - (2 * i - 1) * 0.09
       hip[1] = min(hip[1], y + sqrt(max(0, 0.633 ** 2 - dx * dx - (z - hip[2]) ** 2)))
     }
-    const chest = (v) => g < 2 || g === COMBO
+    const chest = (v) => g < 2 || g >= COMBO
       ? pitch(lean * rad, roll(tilt * rad, yaw(turn * rad, v)))
       : orient(turn, lean, tilt, v)
     const shoulder = add(hip, chest([0, 0.528, -0.005]))
@@ -438,7 +510,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     }
     for (let i = 0; i < 2; i++) {
       const k = 2 * i - 1
-      const pole = [3, 4, 6, COMBO].includes(g) ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
+      const pole = [3, 4, 6].includes(g) || g >= COMBO ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
       if ((g === 5 && v !== 2) || (g === 8 && v === 1)) pole[0] *= 1 + braced * 2
       arms.push(chain(shoulders[i], add(shoulder, hands[i]), pole, 0.276, 0.251))
       legs.push(chain(add(hip, [k * 0.09, 0, 0]), feet[i], [k * (g < 2 ? 0.095 : 0.227), 0, 1], 0.354, 0.28))
@@ -486,18 +558,20 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       H = canvas.height,
       pixels = new Uint32Array(buffer.data.buffer)
     const { hip, chest, arms, legs, toes, travel, item, grip, rock, tip, nod, look } = pose(g, v, t)
+    const sequence = g === COMBO || g >= SERIES
+    const tool = sequence || g === 3 || g === 4
     const scale =
       min(
-        W / [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69, 1.72, 3.04][g],
-        H / (g === 2 ? 2.62 : g === 3 || g === 4 || g === COMBO ? 2.68 : 2.15),
+        W / (sequence ? 3.04 : [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69, 1.72, 3.04, 2.45][g]),
+        H / (g === 2 ? 2.62 : tool ? 2.68 : 2.15),
       ) * zoom
     const forward = aim(angle, elevation),
       right = yaw(angle * rad, [-1, 0, 0]),
       vertical = cross(right, forward)
     const focus = [
-      g === COMBO ? 0.08 : 0,
-      g === 2 ? 1.09 : g === 3 || g === 4 || g === COMBO ? 1.07 : 0.836,
-      g === COMBO ? 0.58 : g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
+      sequence ? 0.08 : 0,
+      g === 2 ? 1.09 : tool ? 1.07 : 0.836,
+      sequence ? 0.58 : g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
     ]
     const project = (p) => {
       const q = sub(p, focus)
@@ -638,11 +712,24 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         const edge = unit(cross(dir, Math.abs(dir[1]) > 0.95 ? Z : Y))
         bar(at(-0.172), at(0.07), 0.041, 0.04, [113, 63, 38])
         bar(add(at(0.066), mul(edge, 0.099)), sub(at(0.066), mul(edge, 0.099)), 0.032, 0.042, [203, 141, 62])
-        bar(at(0.08), at(0.611), 0.066, 0.033, steel, edge)
-        bar(at(0.61), tip, 0.038, 0.025, [205, 225, 233], edge)
-        bar(add(at(0.087), mul(edge, 0.027)), add(at(0.615), mul(edge, 0.027)), 0.016, 0.035, [225, 238, 247], edge)
+        const end = item.len * 0.84
+        bar(at(0.08), at(end), 0.066, 0.033, steel, edge)
+        bar(at(end), tip, 0.038, 0.025, [205, 225, 233], edge)
+        bar(add(at(0.087), mul(edge, 0.027)), add(at(end), mul(edge, 0.027)), 0.016, 0.035, [225, 238, 247], edge)
+        if (item.shield) {
+          const n = unit(mix(Z, unit(sub(arms[0][2], arms[0][1])), 0.55))
+          const u = unit(cross(Y, n)), up = cross(n, u)
+          const center = add(arms[0][2], mul(n, 0.105))
+          for (let j = -2; j <= 2; j++) {
+            const p = add(center, mul(u, j * 0.096)), half = mul(up, 0.295 - 0.029 * j ** 2)
+            bar(sub(p, half), add(p, half), 0.098, 0.057, iron, u)
+            const q = add(p, mul(n, 0.02))
+            bar(sub(q, mul(half, 0.87)), add(q, mul(half, 0.87)), 0.089, 0.037, [156, 84, 45], u)
+          }
+          bar(center, add(center, mul(n, 0.08)), 0.122, 0.122, [225, 155, 70], u)
+        }
       }
-      if (g === COMBO || (t > 0.33 && t < 0.72)) {
+      if (sequence || (tool && t > 0.33 && t < 0.72)) {
         let last = tip
         for (let i = 1; i <= 9; i++) {
           const prev = pose(g, v, max(0, t - i * 0.009 / groups[g][4 + v])).tip
@@ -811,7 +898,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       const next = phase + seconds / groups[group][4 + i]
       const loops = Math.floor(next + 1e-10)
       phases[i] = max(0, next - loops)
-      if (loops && (group <= 2 || group === GAITS))
+      if (loops && (group <= 2 || group === GAITS || group === ARMED))
         panels[i].floor = add(panels[i].floor, mul(pose(group, i, 1).travel, loops))
     })
     render()
