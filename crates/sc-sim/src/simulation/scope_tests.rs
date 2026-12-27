@@ -280,6 +280,7 @@ fn detach_attachment_slot_world_drop_creative_and_break_salvage() {
 }
 
 fn loaded_scoped_musket(scope_remaining: u8, bullet_kind: u32) -> u32 {
+    register_test_scope();
     let scope = item_damage::set(
         u32::from(SCOPE_ID),
         u32::from(MAX_SHOTS - scope_remaining),
@@ -291,7 +292,6 @@ fn loaded_scoped_musket(scope_remaining: u8, bullet_kind: u32) -> u32 {
 }
 
 fn scoped_app(value: u32, creative: bool) -> (App, Entity) {
-    register_test_scope();
     let (mut app, mut actor) = fixture();
     actor.view.level = 20.;
     actor.view.inventory.slots.fill(Default::default());
@@ -309,7 +309,6 @@ fn scoped_app(value: u32, creative: bool) -> (App, Entity) {
         age: 10.,
         dt: DT,
         tick: 1,
-        ..Default::default()
     });
     app.world_mut().insert_resource(weapons::Randoms {
         weapons: [

@@ -1,14 +1,13 @@
 //! Procedural 3D Sniper Scope geometry, GPU-projected icons, and CS2-style reticle overlay.
 use crate::{MUSKET_ID, SCOPE_ID};
 use bevy::{
-    asset::RenderAssetUsages,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    window::PrimaryWindow,
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
+    ui_render::prelude::UiMaterialPlugin,
 };
 use sc_client::{Session, client::Client};
 use sc_render::draw_models::{self, Geometry, Mode, PluginModelSpec, PluginModels, Vertex};
-use std::f32::consts::PI;
 
 const BLOCKS_TEX: &str = "Textures/Blocks.png";
 // Center of tile 113 (OneLed) pure-white (255, 255, 255, 255) patch shared by vanilla and patrix packs.
@@ -373,94 +372,44 @@ fn build_plugin_models() -> Option<PluginModels> {
     Some(PluginModels::from_geometries(canonical, geometries, items, editors))
 }
 
-#[derive(Component)]
-struct ScopeOverlay;
-#[derive(Component)]
-struct SideBar {
-    side: u8,
-}
-#[derive(Component)]
-struct Aperture;
-#[derive(Component)]
-struct CrosshairLine {
-    vertical: bool,
-    sharp: bool,
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct ScopeOverlay {
+    #[uniform(0)]
+    blur: f32,
 }
 
-fn aperture_mask_image() -> Image {
-    const SIZE: usize = 512;
-    let mut data = vec![0u8; SIZE * SIZE * 4];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let nx = (x as f32 + 0.5) / (SIZE as f32 * 0.5) - 1.0;
-            let ny = (y as f32 + 0.5) / (SIZE as f32 * 0.5) - 1.0;
-            let r = (nx * nx + ny * ny).sqrt();
-            // Outer black surround + smooth CS2 inner optical rim vignette.
-            let alpha = if r >= 0.96 {
-                1.0
-            } else if r > 0.78 {
-                let t = ((r - 0.78) / 0.18).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            } else {
-                0.0
-            };
-            let idx = (y * SIZE + x) * 4;
-            data[idx + 3] = (alpha * 255.0).round() as u8;
-        }
+impl UiMaterial for ScopeOverlay {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/sniper_scope.wesl".into()
     }
-    Image::new(
-        Extent3d {
-            width: SIZE as u32,
-            height: SIZE as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    )
 }
 
-fn blur_strip_image(vertical: bool) -> Image {
-    const N: usize = 64;
-    let mut data = vec![0u8; N * 4];
-    for i in 0..N {
-        let u = (i as f32 + 0.5) / (N as f32 * 0.5) - 1.0;
-        let alpha = (-(u * u) * 5.2).exp() * (1.0 - (u.abs()).powi(4)).max(0.0);
-        let idx = i * 4;
-        data[idx + 3] = (alpha * 255.0).round() as u8;
-    }
-    let (width, height) = if vertical { (N as u32, 1) } else { (1, N as u32) };
-    Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    )
-}
-
-fn ensure_overlay(
+fn update_overlay(
     mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    existing: Query<(), With<ScopeOverlay>>,
+    game: Res<Session>,
+    client: Res<Client>,
+    mut materials: ResMut<Assets<ScopeOverlay>>,
+    mut overlay: Query<(&MaterialNode<ScopeOverlay>, &mut Visibility)>,
 ) {
-    if !existing.is_empty() {
-        return;
-    }
-    let mask = images.add(aperture_mask_image());
-    let blur_h = images.add(blur_strip_image(false));
-    let blur_v = images.add(blur_strip_image(true));
-    commands
-        .spawn((
+    let scope = client.active_scope(&game);
+    if let Ok((handle, mut visibility)) = overlay.single_mut() {
+        visibility.set_if_neq(if scope.is_some() {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+        if let Some(scope) = scope
+            && let Some(mut material) = materials.get_mut(&handle.0)
+            && material.blur != scope.blur
+        {
+            material.blur = scope.blur;
+        }
+    } else if let Some(scope) = scope {
+        commands.spawn((
             sc_client::bridge::WorldScoped,
-            ScopeOverlay,
-            Visibility::Hidden,
-            ZIndex(5),
+            MaterialNode(materials.add(ScopeOverlay { blur: scope.blur })),
+            // Below all HUD roots, including the touch view.
+            GlobalZIndex(-2),
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
@@ -468,184 +417,17 @@ fn ensure_overlay(
                 height: Val::Percent(100.),
                 ..default()
             },
-        ))
-        .with_children(|root| {
-            for side in 0..4 {
-                root.spawn((
-                    SideBar { side },
-                    BackgroundColor(Color::BLACK),
-                    Pickable::IGNORE,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..default()
-                    },
-                ));
-            }
-            root.spawn((
-                Aperture,
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-            ))
-            .with_children(|ap| {
-                // Full-diameter crosshair lines (sharp 1px + feathered Gaussian blur pair).
-                for vertical in [false, true] {
-                    ap.spawn((
-                        CrosshairLine {
-                            vertical,
-                            sharp: true,
-                        },
-                        BackgroundColor(Color::BLACK),
-                        Pickable::IGNORE,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            ..default()
-                        },
-                    ));
-                    ap.spawn((
-                        CrosshairLine {
-                            vertical,
-                            sharp: false,
-                        },
-                        ImageNode::new(if vertical {
-                            blur_v.clone()
-                        } else {
-                            blur_h.clone()
-                        }),
-                        Pickable::IGNORE,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            ..default()
-                        },
-                    ));
-                }
-                // Vignette & circular black surround drawn on top of crosshair tips.
-                ap.spawn((
-                    ImageNode::new(mask),
-                    Pickable::IGNORE,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        ..default()
-                    },
-                ));
-            });
-        });
-}
-
-type ApertureNode<'w, 's> =
-    Single<'w, 's, &'static mut Node, (With<Aperture>, Without<SideBar>, Without<CrosshairLine>)>;
-type BarQuery<'w, 's> =
-    Query<'w, 's, (&'static SideBar, &'static mut Node), (Without<Aperture>, Without<CrosshairLine>)>;
-type LineQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static CrosshairLine,
-        &'static mut Node,
-        &'static mut Visibility,
-        Option<&'static mut BackgroundColor>,
-        Option<&'static mut ImageNode>,
-    ),
-    (Without<Aperture>, Without<SideBar>, Without<ScopeOverlay>),
->;
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "syncs scoped overlay aperture and dynamic blurred crosshairs"
-)]
-fn update_overlay(
-    game: Res<Session>,
-    client: Res<Client>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    scale: Res<UiScale>,
-    mut overlay: Single<&mut Visibility, With<ScopeOverlay>>,
-    mut aperture: ApertureNode,
-    mut bars: BarQuery,
-    mut lines: LineQuery,
-) {
-    let Some(scope) = client.active_scope(&game) else {
-        overlay.set_if_neq(Visibility::Hidden);
-        return;
-    };
-    let s = scale.0.max(0.01);
-    let vw = window.width() / s;
-    let vh = window.height() / s;
-    if vw <= 0. || vh <= 0. {
-        overlay.set_if_neq(Visibility::Hidden);
-        return;
-    }
-    overlay.set_if_neq(Visibility::Visible);
-
-    let d = vw.min(vh);
-    let ox = (vw - d) * 0.5;
-    let oy = (vh - d) * 0.5;
-    aperture.left = Val::Px(ox);
-    aperture.top = Val::Px(oy);
-    aperture.width = Val::Px(d);
-    aperture.height = Val::Px(d);
-
-    for (bar, mut node) in &mut bars {
-        let (left, top, width, height) = match bar.side {
-            0 => (0., 0., vw, oy),
-            1 => (0., oy + d, vw, (vh - oy - d).max(0.)),
-            2 => (0., oy, ox, d),
-            _ => (ox + d, oy, (vw - ox - d).max(0.), d),
-        };
-        node.left = Val::Px(left);
-        node.top = Val::Px(top);
-        node.width = Val::Px(width);
-        node.height = Val::Px(height);
-    }
-
-    let blur = scope.blur.clamp(0., 1.);
-    let px = 1. / (window.scale_factor() * s).max(0.01);
-    let sharp_alpha = (1. - blur * 1.4).clamp(0., 1.);
-    let blur_alpha = (blur * 0.92).clamp(0., 0.92);
-    let blur_thickness = (3.0 + blur * (PI * 5.0)) * px;
-
-    for (line, mut node, mut vis, bg, img) in &mut lines {
-        let (thickness, alpha) = if line.sharp {
-            (px, sharp_alpha)
-        } else {
-            (blur_thickness, blur_alpha)
-        };
-        vis.set_if_neq(if alpha > 0.01 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-        if line.vertical {
-            node.left = Val::Px((d - thickness) * 0.5);
-            node.top = Val::Px(0.);
-            node.width = Val::Px(thickness);
-            node.height = Val::Px(d);
-        } else {
-            node.left = Val::Px(0.);
-            node.top = Val::Px((d - thickness) * 0.5);
-            node.width = Val::Px(d);
-            node.height = Val::Px(thickness);
-        }
-        if let Some(mut bg) = bg {
-            bg.0 = Color::srgba(0., 0., 0., alpha);
-        }
-        if let Some(mut img) = img {
-            img.color = Color::srgba(1., 1., 1., alpha);
-        }
+        ));
     }
 }
 
 pub fn client(app: &mut App) {
     draw_models::register_plugin_models(build_plugin_models);
-    app.add_systems(
-        Update,
-        (ensure_overlay, update_overlay)
-            .chain()
-            .run_if(sc_client::bridge::world_active)
-            .after(sc_client::client::receive),
-    );
+    app.add_plugins(UiMaterialPlugin::<ScopeOverlay>::default())
+        .add_systems(
+            Update,
+            update_overlay
+                .run_if(sc_client::bridge::world_active)
+                .after(sc_client::client::receive),
+        );
 }
