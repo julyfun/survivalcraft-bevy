@@ -1,0 +1,724 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>角色动作对照</title>
+<style>
+/* Standalone defaults */
+:root {color-scheme:light dark; --foreground:CanvasText; --background:Canvas; --border:color-mix(in srgb,CanvasText 18%,Canvas)}
+body {max-width:1150px;margin:4vh auto;padding:0 12px;font:16px/1.6 system-ui,sans-serif}
+.viz-row {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button,select {font:inherit;color:inherit;background:Canvas;border:1px solid var(--border);padding:6px 14px;border-radius:9px}
+button[aria-pressed=true] {background:CanvasText;color:Canvas}
+.text-small {font-size:14px}
+</style>
+<div id="avatar-motion">
+<style>
+#avatar-motion {container-type:inline-size;user-select:none}
+#avatar-motion .stage {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:14px 0}
+#avatar-motion figure {margin:0;min-width:0;overflow:hidden;border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--foreground) 3%,var(--background)),color-mix(in srgb,var(--foreground) 8%,var(--background)))}
+#avatar-motion canvas {width:100%;display:block;aspect-ratio:0.82;cursor:grab;touch-action:none}
+#avatar-motion canvas:active {cursor:grabbing}
+#avatar-motion figcaption {display:flex;gap:6px;align-items:baseline;justify-content:space-between;flex-wrap:wrap;padding:12px 13px 0}
+#avatar-motion .letter {font:600 13px monospace;color:var(--foreground);opacity:.65;margin-right:8px}
+#avatar-motion .scrub {display:flex;align-items:center;gap:12px;margin:12px 0}
+#avatar-motion .scrub input {flex:1;min-width:0}
+#avatar-motion .choices {padding-right:72px}
+@container (max-width:580px) {
+  #avatar-motion .stage {grid-template-columns:1fr}
+  #avatar-motion figure {display:grid;grid-template-columns:30% 70%;align-items:center}
+  #avatar-motion figcaption {display:grid;padding:10px}
+  #avatar-motion canvas {aspect-ratio:1.26}
+  #avatar-motion .choices {padding-right:0}
+}
+</style>
+<div class="viz-row choices" aria-label="动作"></div>
+<div class="stage" aria-live="polite"></div>
+<div class="viz-row">
+  <button class="btn btn-primary" data-play>暂停</button>
+  <span><select class="form-select" aria-label="播放速度">
+    <option value=".25">0.25×</option><option value=".5">0.5×</option>
+    <option value="1" selected>1×</option><option value="1.5">1.5×</option>
+  </select></span>
+  <button class="btn" data-view="0">正面</button>
+  <button class="btn" data-view="55">斜侧</button>
+  <button class="btn" data-view="90">侧面</button>
+  <button class="btn" data-view="180">背面</button>
+  <span class="text-small text-muted">拖动旋转 · 滚轮缩放</span>
+</div>
+<label class="scrub text-small">同步定位<input class="form-range" type="range" min="0" max="1000" value="0"><output class="tabular-nums">0%</output></label>
+<script>
+(() => {
+  const root = document.getElementById('avatar-motion'),
+    find = (s) => root.querySelector(s)
+  const { mesh, size, pixels } = /*AVATAR*/{}
+  const tex = Uint8Array.from(atob(pixels), (c) => c.charCodeAt(0))
+  const groups = [
+    ['行走', '自然漫步', '负重缓行', '潜行探步', 1.12, 1.38, 1.55],
+    ['奔跑', '轻跑', '全速冲刺', '侧向疾跑', 0.77, 0.57, 0.68],
+    ['跳跃', '原地纵跳', '跨步远跳', '屈膝高跳', 1.26, 1.32, 1.45],
+    ['挖掘', '直落破岩', '斜劈矿脉', '低位刨土', 1.23, 1.06, 1.4],
+    ['刀攻击', '横斩', '踏步直刺', '过顶重劈', 0.92, 0.87, 1.28],
+    ['投掷', '过肩远投', '侧身甩投', '低手抛投', 1.42, 1.12, 1.35],
+    ['受击', '胸口后仰', '侧肩偏转', '腹部弓身', 0.94, 0.81, 1.18],
+    ['闪避', '撤步', '侧闪', '压低躲避', 0.93, 0.86, 1.06],
+    ['徒手', '前手直拳', '后手摆拳', '上勾拳', 0.7, 0.94, 0.85],
+    ['待机', '呼吸换重', '转头警戒', '擦汗休整', 3.6, 3.3, 3.8],
+  ]
+  const { sin, cos, sqrt, hypot, min, max, PI } = Math,
+    rad = PI / 180
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+  const mul = (v, k) => [v[0] * k, v[1] * k, v[2] * k]
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  const cross = ([x, y, z], [a, b, c]) => [y * c - z * b, z * a - x * c, x * b - y * a]
+  const unit = (v) => mul(v, 1 / max(1e-8, hypot(...v)))
+  const mix = (a, b, t) => add(a, mul(sub(b, a), t))
+  const clamp = (t) => min(1, max(0, t)),
+    smooth = (t) => clamp(t) ** 2 * (3 - 2 * clamp(t))
+  const ramp = (t, a, b) => smooth((t - a) / (b - a))
+  const pulse = (t, a, b, c, d) => ramp(t, a, b) * (1 - ramp(t, c, d))
+  const Y = [0, 1, 0],
+    X = [1, 0, 0],
+    Z = [0, 0, 1]
+  const yaw = (a, [x, y, z]) => [x * cos(a) + z * sin(a), y, z * cos(a) - x * sin(a)]
+  const pitch = (a, [x, y, z]) => [x, y * cos(a) - z * sin(a), y * sin(a) + z * cos(a)]
+  const roll = (a, [x, y, z]) => [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a), z]
+  const orient = (h, p, r, v) => yaw(h * rad, roll(r * rad, pitch(p * rad, v)))
+  const aim = (h, e) => orient(h, -e, 0, Z)
+
+  // Bend two fixed-length links toward a pole, respecting the reach limit.
+  function chain(a, target, pole, l1, l2) {
+    const d = sub(target, a),
+      axis = unit(d),
+      length = min(hypot(...d), l1 + l2 - 0.00001)
+    const along = (length * length + l1 * l1 - l2 * l2) / (2 * length)
+    const bend = unit(sub(pole, mul(axis, dot(axis, pole))))
+    return [
+      a,
+      add(add(a, mul(axis, along)), mul(bend, sqrt(max(0, l1 * l1 - along * along)))),
+      add(a, mul(axis, length)),
+    ]
+  }
+
+  // Local +Z is forward. Each action drives the same hips, chest and end effectors.
+  function pose(g, v, t) {
+    const choose = (a, b, c) => [a, b, c][v],
+      s = sin(2 * PI * t),
+      c = cos(2 * PI * t)
+    const wave = (a, b, d, e) => pulse(t, a, b, d, e)
+    const ready = wave(0.01, 0.29, 0.33, 0.53),
+      drive = wave(0.32, 0.55, 0.6, 0.97)
+    const braced = wave(0.01, 0.23, 0.69, 0.995),
+      hit = wave(0.13, 0.24, 0.265, 0.82)
+    let hip = [0, 0.698 + 0.004 * s, 0],
+      turn = 0,
+      lean = 4,
+      tilt = 0,
+      look = 0,
+      nod = 0
+    let feet = [
+        [-0.105, 0.08, 0],
+        [0.105, 0.08, 0],
+      ],
+      toes = [0, 0]
+    let hands = [
+        [-0.26, -0.506, 0.105],
+        [0.26, -0.506, 0.105],
+      ],
+      item,
+      tip,
+      rock
+    const travel = [0, 0, 0]
+    if (g < 2) {
+      const run = g === 1,
+        side = run && v === 2,
+        crouch = !run && v === 2
+      const span = run ? choose(0.46, 0.565, 0.355) : choose(0.46, 0.36, 0.32)
+      const stance = run ? choose(0.38, 0.31, 0.39) : choose(0.61, 0.65, 0.69)
+      const bob = run ? choose(0.067, 0.089, 0.059) : choose(0.035, 0.029, 0.02)
+      const phase = (t - 0.5 * stance) * 4 * PI
+      hip = [
+        -(run ? 0.019 : 0.036) * sin(2 * PI * t + 0.4),
+        (run ? 0.607 : choose(0.655, 0.653, 0.506)) + bob * (1 + (run ? -1 : 1) * cos(phase)) * 0.5,
+        0,
+      ]
+      lean = run ? choose(13, 28, 12) : choose(5, 18, 31)
+      turn = -(run ? 16 : 9) * c + (side ? 25 : 0)
+      tilt = (run ? 4 : 3) * s - (side ? 13 : 0)
+      look = side ? 57 : 0
+      travel[side ? 0 : 2] = (span * t) / stance
+      for (let i = 0; i < 2; i++) {
+        const k = 2 * i - 1,
+          p = (t + i * 0.5) % 1,
+          u = clamp((p - stance) / (1 - stance))
+        const rise = sin(PI * u),
+          lift = run ? choose(0.26, 0.42, 0.19) : choose(0.108, 0.081, 0.074)
+        const step =
+          span * (p < stance ? 0.5 - p / stance : smooth(u) - 0.5) - rise * (run ? 0.126 : 0.034) * cos(PI * u)
+        toes[i] = side ? 0 : -(run ? 64 : 33) * rise + 8 * cos(PI * 2 * p) * max(0, 1 - 4 * min(p, 1 - p))
+        feet[i] = [
+          k * (side ? 0.17 : 0.094) + (side ? step : 0),
+          0.08 + lift * rise * (1 + 0.38 * cos(PI * u)),
+          side ? k * 0.113 : step,
+        ]
+        if (!run) feet[i][1] += 0.009 * max(0, 1 - 5 * min(p, 1 - p))
+        const swing = k * cos((t + 0.02) * 2 * PI)
+        if (run)
+          hands[i] = [
+            k * (0.266 - 0.107 * swing),
+            -0.211 + 0.204 * swing + 0.077 * swing * swing,
+            0.091 + 0.251 * swing,
+          ]
+        else if (v === 1) hands[i] = [k * 0.142, -0.128 + 0.012 * swing, 0.161]
+        else
+          hands[i] = [
+            k * (0.26 + 0.035 * s),
+            -0.473 + (0.065 + 0.06 * swing) * swing + (crouch ? 0.15 : 0),
+            choose(0.08, 0.01, 0.02) + choose(0.224, 0.121, 0.18) * swing,
+          ]
+      }
+    } else if (g === 2) {
+      const prep = wave(0, 0.18, 0.19, 0.29),
+        land = wave(0.705, 0.813, 0.82, 0.99)
+      const u = clamp((t - 0.28) / 0.44),
+        air = 4 * u * (1 - u),
+        tuck = wave(0.29, 0.483, 0.535, 0.722)
+      const fold = 0.184 * prep + 0.19 * land
+      hip[1] += choose(0.38, 0.32, 0.49) * air - fold
+      hip[2] = -0.115 * (prep + land)
+      lean += 36 * (prep + land) + choose(-6, 19, 25) * tuck
+      travel[2] = choose(0, 1.56, 0.24) * u
+      turn = v === 1 ? 17 * tuck : 0
+      for (let i = 0; i < 2; i++) {
+        const k = i * 2 - 1,
+          lead = v === 1 ? k : 1
+        feet[i][1] += hip[1] - 0.698 + fold + choose(0.05, 0.12, 0.24) * tuck
+        feet[i][2] += choose(-0.135, lead * 0.315, 0.065) * tuck
+        toes[i] = -35 * air
+        hands[i] = mix(hands[i], [k * 0.31, -0.33, -0.37], prep)
+        hands[i] = mix(
+          hands[i],
+          [k * 0.33, choose(0.38, 0.08, -0.21), choose(0.27, -k * 0.44, 0.42)],
+          wave(0.195, 0.368, 0.53, 0.79),
+        )
+        hands[i] = mix(hands[i], [k * 0.437, -0.27, 0.29], land)
+      }
+    } else if (g < 6 || g === 8) {
+      const push = wave(0.34, 0.525, 0.68, 0.986)
+      const reach = choose(0.11, 0.19, 0.095) * push
+      hip = [0.05 * ready - 0.045 * push, 0.647 - 0.047 * ready - 0.049 * push, reach - 0.067 * ready]
+      feet = [
+        [-0.145, 0.08, 0.12 + reach * 1.32],
+        [0.15, 0.08, -0.126],
+      ]
+      feet[0][1] += 0.078 * (wave(0.225, 0.32, 0.33, 0.49) + wave(0.72, 0.8, 0.83, 0.97))
+      turn = 12 + 37 * ready - 43 * drive
+      lean = 9 - 12 * ready + 19 * drive
+      tilt = -6 * ready + 7 * drive
+      hands[0] = [-0.29, -0.19, 0.36]
+      hands[1] = [0.285, -0.265, 0.304]
+      if (g === 3) {
+        const slam = wave(0.305, 0.535, 0.65, 0.985)
+        turn = choose(5, 42, 17) * ready - choose(6, 25, 14) * slam
+        lean = 14 - 19 * ready + choose(37, 26, 49) * slam
+        nod = 14 + 20 * slam
+        const dir = aim(
+          choose(0, 39, 12) * ready - choose(0, 25, 10) * slam,
+          46 + choose(81, 53, 15) * ready - choose(82, 69, 91) * slam,
+        )
+        const mid = [
+          0.035 + choose(0.04, 0.22, 0.12) * ready - 0.065 * slam,
+          -0.19 + choose(0.56, 0.42, 0.17) * ready - 0.19 * slam,
+          0.344 - 0.23 * ready - 0.106 * slam,
+        ]
+        hands = [add(mid, mul(dir, -0.085)), add(mid, mul(dir, 0.106))]
+        item = { dir, len: 0.535, kind: 'pick' }
+      } else if (g === 4) {
+        const strike = wave(0.32, 0.531, 0.565, 0.945)
+        turn = choose(17, 11, 6) + choose(51, 28, 16) * ready - choose(68, 48, 24) * strike
+        lean = 8 - 10 * ready + choose(9, 20, 32) * drive
+        hands[1] = mix(hands[1], choose([0.54, 0.04, -0.16], [0.32, -0.26, -0.24], [0.25, 0.45, -0.08]), ready)
+        hands[1] = mix(hands[1], choose([-0.28, -0.128, 0.39], [0.08, -0.015, 0.605], [0.082, -0.34, 0.42]), strike)
+        hands[0] = mix(hands[0], [-0.36, -0.22, -0.23], drive)
+        item = {
+          kind: 'sword',
+          len: 0.67,
+          dir: aim(
+            18 + choose(102, 18, 3) * ready - choose(79, 23, 21) * strike,
+            46 + choose(-24, -33, 91) * ready - choose(51, 44, 83) * strike,
+          ),
+        }
+      } else if (g === 5) {
+        const wind = wave(0.03, 0.34, 0.36, 0.526),
+          release = wave(0.37, 0.575, 0.61, 0.98)
+        turn = 13 + 56 * wind - 54 * release
+        tilt = choose(-8, 12, -10) * wind + choose(12, 6, -4) * drive
+        hands[0] = mix([-0.31, -0.33, 0.11], [-0.1, -0.012, 0.533], wind)
+        hands[1] = mix(hands[1], choose([0.315, 0.25, -0.318], [0.548, -0.035, -0.228], [0.29, -0.339, -0.367]), wind)
+        hands[1] = mix(
+          hands[1],
+          choose([0.136, 0.36, 0.42], [0.451, -0.02, 0.41], [0.21, -0.235, 0.489]),
+          wave(0.352, 0.49, 0.501, 0.6),
+        )
+        hands[1] = mix(
+          hands[1],
+          choose([-0.157, -0.32, 0.29], [-0.186, -0.122, 0.357], [0.183, 0.207, 0.446]),
+          wave(0.5, 0.639, 0.71, 0.987),
+        )
+        rock = t < 0.5
+      } else {
+        const punch = wave(0.3, 0.456, 0.493, 0.825),
+          k = v === 0 ? 0 : 1
+        turn = (v === 0 ? -1 : 1) * (19 + 18 * ready - 49 * punch)
+        lean = 12 + 10 * punch
+        hands = [
+          [-0.18, 0.042, 0.274],
+          [0.164, 0.014, 0.27],
+        ]
+        hands[k] = mix(hands[k], choose([-0.23, -0.055, 0.22], [0.45, 0.03, -0.125], [0.31, -0.4, 0.026]), ready)
+        hands[k] = mix(hands[k], choose([-0.071, 0.045, 0.629], [-0.08, 0.048, 0.4], [0.092, 0.29, 0.298]), punch)
+      }
+    } else if (g === 6) {
+      const recoil = wave(0.145, 0.31, 0.36, 0.955)
+      hip = [choose(0, -0.148, 0.03) * recoil, 0.685 - choose(0.091, 0.066, 0.19) * recoil, -0.128 * recoil]
+      feet[1][2] -= 0.339 * wave(0.17, 0.375, 0.68, 0.974)
+      feet[1][1] += 0.095 * (wave(0.166, 0.26, 0.27, 0.39) + wave(0.68, 0.8, 0.83, 0.97))
+      lean += choose(-29, -9, 55) * hit
+      turn = choose(-12, 53, 15) * hit
+      tilt = choose(-6, 29, -9) * hit
+      nod = choose(-34, 7, 49) * wave(0.18, 0.293, 0.315, 0.9)
+      look = choose(10, 62, -14) * hit
+      hands = hands.map((hand, i) =>
+        mix(
+          hand,
+          choose(
+            [(2 * i - 1) * 0.492, 0.027, 0.272],
+            [(2 * i - 1) * 0.39, -0.183, i ? 0.45 : -0.26],
+            [(2 * i - 1) * 0.075, -0.39, 0.155],
+          ),
+          recoil,
+        ),
+      )
+    } else if (g === 7) {
+      const slide = wave(0.165, 0.436, 0.54, 0.963),
+        dip = wave(0.045, 0.262, 0.424, 0.921)
+      hip = [
+        choose(0, 0.322, -0.134) * slide,
+        0.69 - choose(0.149, 0.187, 0.29) * dip,
+        choose(-0.33, 0, -0.108) * slide,
+      ]
+      lean = 9 + choose(-16, 12, 53) * dip
+      tilt = choose(0, -23, 22) * dip
+      turn = choose(28, 9, -28) * slide
+      for (let i = 0; i < 2; i++) {
+        const k = 2 * i - 1,
+          u = i ? 0.0 : 0.139
+        const step = wave(0.128 + u, 0.345 + u, 0.545 + u, 0.802 + u)
+        feet[i] = [
+          k * 0.137 + (v === 1 ? 0.42 * step : 0),
+          0.08 +
+            (v === 2 ? 0 : 0.106) *
+              (wave(0.128 + u, 0.21 + u, 0.23 + u, 0.345 + u) + wave(0.545 + u, 0.661 + u, 0.67 + u, 0.802 + u)),
+          v === 0 ? -0.46 * step : 0,
+        ]
+        hands[i] = mix(hands[i], [k * 0.302, 0.025, 0.289], braced)
+      }
+    } else {
+      const rest = wave(0.08, 0.345, 0.615, 0.965)
+      hip = [0.04 * s, 0.695 + 0.009 * s, 0.018 * c]
+      turn = choose(4 * s, 20 * s, -12 * rest)
+      lean += choose(2 * c, 2 * s, 14 * rest)
+      look = choose(6 * s, 53 * s, 12 * s)
+      nod = choose(3 * c, 5 * c, 15 * rest)
+      hands[1] = mix(
+        hands[1],
+        choose([0.247, -0.474, 0.16], [0.243, -0.13, 0.29], [0.122 - 0.16 * wave(0.35, 0.53, 0.56, 0.7), 0.326, 0.213]),
+        rest,
+      )
+    }
+    // Keep planted feet stationary by lowering the pelvis to the reachable arc.
+    for (const [i, [x, y, z]] of feet.entries()) {
+      const dx = x - hip[0] - (2 * i - 1) * 0.09
+      hip[1] = min(hip[1], y + sqrt(max(0, 0.633 ** 2 - dx * dx - (z - hip[2]) ** 2)))
+    }
+    const chest = (v) => orient(turn, lean, tilt, v)
+    const shoulder = add(hip, chest([0, 0.528, -0.005]))
+    const arms = [],
+      legs = []
+    const shoulders = [-1, 1].map((k) => add(shoulder, chest([k * 0.227, 0, 0])))
+    // Move the whole handle if either hand is beyond reach.
+    if (g === 3) {
+      for (const i of [0, 1, 0, 1]) {
+        const delta = sub(add(shoulder, hands[i]), shoulders[i])
+        const excess = max(0, hypot(...delta) - 0.522)
+        hands = hands.map((p) => sub(p, mul(unit(delta), excess)))
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const k = 2 * i - 1
+      const pole = [3, 4, 6].includes(g) ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
+      if ((g === 5 && v !== 2) || (g === 8 && v === 1)) pole[0] *= 1 + braced * 2
+      arms.push(chain(shoulders[i], add(shoulder, hands[i]), pole, 0.276, 0.251))
+      legs.push(chain(add(hip, [k * 0.09, 0, 0]), feet[i], [k * 0.227, 0, 1], 0.354, 0.28))
+    }
+    const grip = arms[1][2]
+    if (item) tip = add(grip, mul(item.dir, item.len))
+    if (g === 5) {
+      if (rock) rock = grip
+      else {
+        const at = pose(5, v, 0.49999).grip,
+          dt = (t - 0.5) * groups[g][4 + v]
+        rock = add(at, [-0.32 * dt, choose(1.8, 0.89, 3.37) * dt - 4.905 * dt * dt, choose(4.94, 5.93, 3.74) * dt])
+      }
+    }
+    return { hip, chest, arms, legs, toes, travel, grip, tip, item, rock, look, nod }
+  }
+
+  // The same skin sections bend around a shared elbow, knee and ankle.
+  function limb(chain, side, leg, toe) {
+    const [a, b, c] = chain,
+      up = unit(sub(a, b)),
+      low = unit(sub(b, c))
+    const axis = unit(cross(low, up)),
+      across = mul(axis, leg ? -1 : 1)
+    const lateral = unit(add(X, mul(across, 0.21)))
+    function frame(y) {
+      const z = unit(cross(lateral, y)),
+        x = cross(y, z)
+      return (p, h) => add(add(mul(x, p[0] - side * (leg ? 0.09 : 0.235)), mul(y, h)), mul(z, p[2] - 0.007))
+    }
+    const top = frame(up),
+      bottom = frame(low)
+    return (p) => {
+      const h = p[1] - (leg ? 0.36 : 0.966)
+      const bend = mix(add(b, top(p, h)), add(b, bottom(p, h)), smooth(0.5 - h / 0.12))
+      if (!leg || p[1] > 0.14) return bend
+      const boot = add(c, pitch(-toe * rad, [p[0] - side * 0.09, p[1] - 0.08, p[2] - 0.007]))
+      return mix(boot, bend, ramp(p[1], 0.08, 0.14))
+    }
+  }
+
+  function draw(panel, g, v, t, angle, elevation, zoom, ink) {
+    const { canvas, ctx, buffer, depth } = panel
+    const W = canvas.width,
+      H = canvas.height,
+      pixels = new Uint32Array(buffer.data.buffer)
+    const { hip, chest, arms, legs, toes, travel, item, grip, rock, tip, nod, look } = pose(g, v, t)
+    const scale =
+      min(
+        W / [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69][g],
+        H / (g === 2 ? 2.62 : g === 3 || g === 4 ? 2.68 : 2.15),
+      ) * zoom
+    const forward = aim(angle, elevation),
+      right = yaw(angle * rad, [-1, 0, 0]),
+      vertical = cross(right, forward)
+    const focus = [
+      0,
+      g === 2 ? 1.09 : g === 3 || g === 4 ? 1.07 : 0.836,
+      g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
+    ]
+    const project = (p) => {
+      const q = sub(p, focus)
+      return [W / 2 + scale * dot(q, right), H * 0.485 - scale * dot(q, vertical), dot(q, forward)]
+    }
+    ctx.clearRect(0, 0, W, H)
+    depth.fill(-Infinity)
+    pixels.fill(0)
+    const light = unit(add(add(mul(right, -0.54), Y), mul(forward, 0.5)))
+    function triangle(a, b, c, color) {
+      const x = b[0] - a[0],
+        y = b[1] - a[1],
+        u = c[0] - a[0],
+        w = c[1] - a[1],
+        det = x * w - u * y
+      if (Math.abs(det) < 0.005) return
+      const ix = max(0, Math.ceil(min(a[0], b[0], c[0]))),
+        ex = min(W - 1, max(a[0], b[0], c[0]))
+      const iy = max(0, Math.ceil(min(a[1], b[1], c[1]))),
+        ey = min(H - 1, max(a[1], b[1], c[1]))
+      const n = unit(cross(sub(b[5], a[5]), sub(c[5], a[5])))
+      const value = 0.724 + 0.397 * dot(n, light) * (det > 0 ? 1 : -1)
+      const shade = (r, g, b) =>
+        0xff000000 | (min(255, b * value) << 16) | (min(255, g * value) << 8) | min(255, r * value)
+      const fill = color && shade(...color)
+      for (let j = iy; j <= ey; j++)
+        for (let i = ix; i <= ex; i++) {
+          const l = ((i - a[0]) * w - (j - a[1]) * u) / det
+          const m = (x * (j - a[1]) - y * (i - a[0])) / det,
+            k = 1 - l - m
+          if (l < -0.00001 || m < -0.00001 || k < -0.00001) continue
+          const z = a[2] * k + b[2] * l + c[2] * m,
+            index = j * W + i
+          if (z < depth[index]) continue
+          let rgb = fill
+          if (!color) {
+            const tx = min(size - 1, max(0, Math.floor((a[3] * k + b[3] * l + c[3] * m) * size)))
+            const ty = min(size - 1, max(0, Math.floor((a[4] * k + b[4] * l + c[4] * m) * size)))
+            const q = (ty * size + tx) * 4
+            if (tex[q + 3] < 64) continue
+            rgb = shade(tex[q], tex[q + 1], tex[q + 2])
+          }
+          depth[index] = z
+          pixels[index] = rgb
+        }
+    }
+    function part(name, fn) {
+      const [vertices, ids] = mesh[name]
+      const ps = vertices.map((p) => {
+        const q = fn(p)
+        return [...project(q), p[3], p[4], q]
+      })
+      for (let i = 0; i < ids.length; i += 3) triangle(ps[ids[i]], ps[ids[i + 1]], ps[ids[i + 2]])
+    }
+    function bar(a, b, width, thick, color, normal = X) {
+      const d = unit(sub(b, a)),
+        e = unit(cross(d, Math.abs(dot(d, normal)) > 0.985 ? Z : normal))
+      const j = mul(cross(e, d), width / 2),
+        k = mul(e, thick / 2)
+      const points = Array.from({ length: 8 }, (_, i) => {
+        const p = add(add(i & 4 ? a : b, i & 1 ? j : mul(j, -1)), i & 2 ? k : mul(k, -1))
+        return [...project(p), 0, 0, p]
+      })
+      for (const [i, j, k, l] of [
+        [0, 1, 3, 2],
+        [4, 5, 7, 6],
+        [0, 2, 6, 4],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+      ]) {
+        triangle(points[i], points[j], points[k], color)
+        triangle(points[k], points[l], points[i], color)
+      }
+    }
+    function line(a, b, alpha, width, color = ink) {
+      ctx.strokeStyle = color
+      ctx.globalAlpha = alpha
+      ctx.lineWidth = width
+      ctx.beginPath()
+      ctx.moveTo(...project(a).slice(0, 2))
+      ctx.lineTo(...project(b).slice(0, 2))
+      ctx.stroke()
+    }
+    function shadow(p, r, strength) {
+      const [x, y] = project([p[0], 0, p[2]])
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(1, max(0.105, sin(elevation * rad)))
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r * scale)
+      grad.addColorStop(0, ink)
+      grad.addColorStop(1, 'transparent')
+      ctx.globalAlpha = strength
+      ctx.fillStyle = grad
+      ctx.fillRect(-r * scale, -r * scale, r * 2 * scale, r * 2 * scale)
+      ctx.restore()
+    }
+    for (let i = -6; i <= 6; i++) {
+      const x = i * 0.3 - ((travel[0] + panel.floor[0]) % 0.3),
+        z = i * 0.3 - ((travel[2] + panel.floor[2]) % 0.3)
+      line([x, 0, -2], [x, 0, 2], 0.089, 1.35)
+      line([-2, 0, z], [2, 0, z], 0.089, 1.35)
+    }
+    shadow(hip, 0.78, 0.195)
+    for (let i = 0; i < 2; i++) {
+      const ankle = legs[i][2]
+      shadow(ankle, 0.235, 0.53 * max(0, 1 - (ankle[1] - 0.08) * 3.1))
+      part('leg' + i, limb(legs[i], i * 2 - 1, true, toes[i]))
+      part('arm' + i, limb(arms[i], i * 2 - 1, false, 0))
+    }
+    const body = (p) => add(hip, chest(sub(p, [0, 0.714, 0.008])))
+    const neck = [0, 1.381, -0.0235]
+    part('body', body)
+    part('head', (p) => add(body(neck), orient(look, nod, 0, sub(p, neck))))
+    if (g === 0 && v === 1) {
+      const leather = [117, 69, 38],
+        flap = [168, 109, 60]
+      bar(body([0, 0.885, -0.19]), body([0, 1.29, -0.19]), 0.342, 0.195, leather)
+      bar(body([0, 1.16, -0.203]), body([0, 1.286, -0.203]), 0.369, 0.213, flap)
+      for (const k of [-1, 1]) {
+        bar(body([k * 0.12, 1.298, 0.074]), body([k * 0.125, 0.93, 0.116]), 0.048, 0.05, leather)
+        bar(body([k * 0.12, 1.29, -0.2]), body([k * 0.12, 1.298, 0.098]), 0.048, 0.04, flap)
+        bar(body([k * 0.096, 1.05, -0.304]), body([k * 0.096, 1.237, -0.304]), 0.044, 0.034, leather)
+      }
+    }
+    if (item) {
+      const { dir, kind } = item,
+        at = (d) => add(grip, mul(dir, d)),
+        steel = [154, 181, 194],
+        iron = [65, 82, 99]
+      if (kind === 'pick') {
+        const crossbar = unit(cross(X, dir)),
+          edge = (d) => add(tip, mul(crossbar, d))
+        bar(at(-0.324), at(0.56), 0.044, 0.044, [155, 97, 54])
+        bar(edge(-0.156), edge(0.155), 0.073, 0.076, iron)
+        for (const k of [-1, 1]) bar(edge(0.137 * k), sub(edge(0.226 * k), mul(dir, 0.054)), 0.048, 0.046, steel)
+      } else {
+        const edge = unit(cross(dir, Math.abs(dir[1]) > 0.95 ? Z : Y))
+        bar(at(-0.172), at(0.07), 0.041, 0.04, [113, 63, 38])
+        bar(add(at(0.066), mul(edge, 0.099)), sub(at(0.066), mul(edge, 0.099)), 0.032, 0.042, [203, 141, 62])
+        bar(at(0.08), at(0.611), 0.066, 0.033, steel, edge)
+        bar(at(0.61), tip, 0.038, 0.025, [205, 225, 233], edge)
+        bar(add(at(0.087), mul(edge, 0.027)), add(at(0.615), mul(edge, 0.027)), 0.016, 0.035, [225, 238, 247], edge)
+      }
+      if (t > 0.33 && t < 0.72) {
+        let last = tip
+        for (let i = 1; i <= 9; i++) {
+          const prev = pose(g, v, t - i * 0.009).tip
+          line(last, prev, 0.45 * (1 - i / 10), 0.024 * scale)
+          last = prev
+        }
+      }
+    }
+    if (rock) {
+      bar(sub(rock, [0.028, 0.044, 0.02]), add(rock, [0.028, 0.044, 0.02]), 0.092, 0.099, [125, 109, 93])
+      shadow(rock, 0.117, 0.24)
+    }
+    if (g === 3) {
+      const at = pose(g, v, 0.535).tip,
+        height = max(0.145, at[1])
+      bar([at[0], 0, at[2]], [at[0], height, at[2]], 0.342, 0.34, [124, 117, 111])
+      bar([at[0] - 0.04, height, at[2]], [at[0] - 0.04, height + 0.032, at[2]], 0.24, 0.27, [163, 150, 128])
+      const dt = (t - 0.507) * groups[g][4 + v]
+      if (dt > 0)
+        for (let i = 0; i < 9; i++) {
+          const p = add(at, [cos(i * 7) * dt, 0.012 + dt * (0.71 + 0.16 * i - 5 * dt), sin(i * 7) * dt])
+          if (p[1] > 0.02) bar(p, add(p, [0.022, 0.024, 0.006]), 0.034, 0.031, [162, 131, 93])
+        }
+    }
+    ctx.globalAlpha = 1
+    panel.layer.putImageData(buffer, 0, 0)
+    ctx.drawImage(panel.layer.canvas, 0, 0)
+  }
+
+  const play = find('[data-play]'),
+    rate = find('select'),
+    scrub = find('input')
+  let group = 1,
+    angle = 55,
+    elevation = 11,
+    zoom = 1,
+    playing = !matchMedia('(prefers-reduced-motion: reduce)').matches
+  const phases = [0.12, 0.12, 0.12]
+  const panels = Array.from({ length: 3 }, () => {
+    const fig = document.createElement('figure'),
+      canvas = document.createElement('canvas')
+    const caption = document.createElement('figcaption')
+    fig.append(caption, canvas)
+    find('.stage').append(fig)
+    let drag
+    canvas.onpointerdown = (e) => {
+      canvas.setPointerCapture(e.pointerId)
+      drag = [e.clientX, e.clientY, angle, elevation]
+    }
+    canvas.onpointermove = (e) => {
+      if (!drag) return
+      angle = drag[2] + (drag[0] - e.clientX) * 0.66
+      elevation = max(-18, min(67, drag[3] + (e.clientY - drag[1]) * 0.37))
+      render()
+    }
+    canvas.onlostpointercapture = () => {
+      drag = null
+    }
+    canvas.onwheel = (e) => {
+      e.preventDefault()
+      zoom = min(2.3, max(0.67, zoom * Math.exp(-e.deltaY * 0.001)))
+      render()
+    }
+    return {
+      canvas,
+      caption,
+      floor: [0, 0, 0],
+      ctx: canvas.getContext('2d'),
+      layer: document.createElement('canvas').getContext('2d'),
+    }
+  })
+  const buttons = groups.map(([name], i) => {
+    const button = document.createElement('button')
+    button.className = 'btn'
+    button.textContent = name
+    button.onclick = () => {
+      group = i
+      phases.fill(playing ? 0 : 0.49)
+      select()
+    }
+    find('.choices').append(button)
+    return button
+  })
+  const views = [...root.querySelectorAll('[data-view]')]
+  for (const b of views)
+    b.onclick = () => {
+      angle = +b.dataset.view
+      elevation = 11
+      zoom = 1
+      render()
+    }
+  function select() {
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', i === group))
+    panels.forEach(({ caption, canvas, floor }, i) => {
+      floor.fill(0)
+      const name = groups[group][i + 1]
+      caption.innerHTML =
+        '<span><span class="letter">' +
+        'ABC'[i] +
+        '</span>' +
+        name +
+        '</span><span class="text-muted text-small tabular-nums">' +
+        groups[group][4 + i].toFixed(2) +
+        ' s</span>'
+      canvas.setAttribute('aria-label', name)
+    })
+    render()
+  }
+  function resize() {
+    for (const panel of panels) {
+      const { canvas, ctx, layer } = panel
+      const w = (canvas.width = layer.canvas.width = Math.round(canvas.clientWidth * 1.75))
+      const h = (canvas.height = layer.canvas.height = Math.round(canvas.clientHeight * 1.75))
+      if (w && h) {
+        panel.buffer = ctx.createImageData(w, h)
+        panel.depth = new Float32Array(w * h)
+      }
+    }
+    render()
+  }
+  function render() {
+    play.textContent = playing ? '暂停' : '播放'
+    scrub.value = Math.round(phases[0] * 1000)
+    find('output').textContent = 'A ' + Math.round(phases[0] * 100) + '%'
+    for (const b of views) b.setAttribute('aria-pressed', angle === +b.dataset.view)
+    const ink = getComputedStyle(root).color
+    panels.forEach((p, i) => {
+      if (p.buffer) draw(p, group, i, phases[i], angle, elevation, zoom, ink)
+    })
+  }
+  play.onclick = () => {
+    playing = !playing
+    render()
+  }
+  scrub.oninput = () => {
+    playing = false
+    phases.fill(scrub.valueAsNumber / 1000)
+    render()
+  }
+  let last = performance.now()
+  function frame(now) {
+    if (playing && now - last >= 1000 / 60 - 1) {
+      const seconds = min(0.08, (now - last) / 1000) * Number(rate.value)
+      for (let i = 0; i < 3; i++) {
+        phases[i] += seconds / groups[group][4 + i]
+        if (phases[i] >= 1) {
+          phases[i] -= 1
+          if (group <= 2) panels[i].floor = add(panels[i].floor, pose(group, i, 1).travel)
+        }
+      }
+      render()
+      last = now
+    } else if (!playing) last = now
+    requestAnimationFrame(frame)
+  }
+  select()
+  new ResizeObserver(resize).observe(root)
+  resize()
+  requestAnimationFrame(frame)
+})()
+</script>
+</div>
