@@ -79,6 +79,20 @@ pub(super) fn sample(
 
 pub(super) fn trigger(world: &mut World, trigger: Trigger) -> Result<(), String> {
     match trigger {
+        Trigger::PressurePlate { cell, pressed } => {
+            let seed = world.resource::<Rules>().seed;
+            let clock = world.resource::<Frame>().game_time;
+            let (volume, pitch) = if pressed { (1., 0.3) } else { (0.6, -0.1) };
+            let sound = effects::material_state(world, seed).fixed(
+                "Audio/BlockPlaced".into(),
+                volume,
+                pitch,
+                IVec3::from_array(cell).as_vec3(),
+                2.5,
+                clock,
+            );
+            effects::publish_material(world, sound, true)?;
+        }
         Trigger::Detonate(cell) => {
             let value = world.resource::<Terrain>().value(IVec3::from_array(cell));
             if value & 1023 == 147 {

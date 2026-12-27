@@ -293,7 +293,7 @@ fn draw(
             let base = vertices.len() as u32;
             for vertex in &geometry.vertices {
                 let [x, y, z] = vertex.position;
-                let [u, v] = vertex.uv;
+                let [u, v] = geometry.sample_uv(vertex);
                 let [r, g, b, a] = vertex.color;
                 let [r, g, b, a] = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
                 vertices.push([x, y, z, u, v, r, g, b, a]);

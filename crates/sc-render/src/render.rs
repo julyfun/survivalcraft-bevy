@@ -414,6 +414,46 @@ fn placed_painted_planks_use_the_painted_tile_and_palette() {
 
 #[cfg(test)]
 #[test]
+fn switch_lever_flips_on_each_mount_and_uses_the_same_tile_as_the_held_switch() {
+    use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3};
+    let item = crate::draw_models::model(141)
+        .unwrap()
+        .geometry(crate::draw_models::Mode::First);
+    let mesh = item.mesh();
+    let Some(Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        panic!("missing held switch UVs");
+    };
+    let tip = &uv[24..28];
+    assert!(tip.iter().all(|v| (16. * v[1]) as u8 == 9));
+    let mut world = Terrain::new(42, true);
+    let cell = IVec3::new(8, 90, 8);
+    world.ensure(IVec2::ZERO);
+    for face in 0u32..6 {
+        let up = match face {
+            4 => Vec3::NEG_Z,
+            5 => Vec3::Z,
+            _ => Vec3::Y,
+        };
+        for on in [false, true] {
+            world.edit(cell, 141 | (face << 15) | (u32::from(on) << 14));
+            let mesh = block_mesh(&world, cell);
+            let Some(Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                panic!("missing switch positions");
+            };
+            let Some(Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+                panic!("missing switch UVs");
+            };
+            for ((p, uv), vertex) in pos[24..28].iter().zip(&uv[24..28]).zip(tip) {
+                assert_eq!(uv, vertex);
+                let offset = Vec3::from(*p) - cell.as_vec3() - Vec3::splat(0.5);
+                assert_eq!(offset.dot(up) > 0., on);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn placed_doors_reuse_atlas_uvs_and_match_both_halves_of_the_collision_shape() {
     let mut world = Terrain::new(42, true);
     world
@@ -611,7 +651,7 @@ pub fn standalone_shape(value: u32) -> Option<Mesh> {
             if paint.is_some() {
                 shape.painted_uv[i]
             } else {
-                [v[3], v[4]]
+                crate::draw_models::atlas_model_uv([v[3], v[4]])
             }
         })
         .collect();
@@ -1179,7 +1219,7 @@ impl<'a> BlockMesher<'a> {
                 out.uv.push(if paint.is_some() {
                     shape.painted_uv[i]
                 } else {
-                    [v[3], v[4]]
+                    crate::draw_models::atlas_model_uv([v[3], v[4]])
                 });
                 let appearance = sc_world::electric_shapes::appearance(value, i);
                 let baked_color = shape.colors.get(i);

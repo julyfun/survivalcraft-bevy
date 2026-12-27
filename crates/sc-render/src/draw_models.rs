@@ -270,6 +270,18 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 const BOAT_TEXTURE: &str = "Textures/Boat.png";
 
+// Some model faces, including the end of the switch lever, use a repeated
+// atlas tile. Resolve the repeat before sampling with the clamped block atlas.
+pub(crate) fn atlas_model_uv(uv: [f32; 2]) -> [f32; 2] {
+    uv.map(|p| {
+        if (0.0..=1.0).contains(&p) {
+            p
+        } else {
+            p.rem_euclid(1.)
+        }
+    })
+}
+
 fn decode_geometry_body(input: &mut impl Read, meta: &GeometryMeta) -> io::Result<Geometry> {
     let mut vertices = Vec::with_capacity(meta.vertex_count as usize);
     for _ in 0..meta.vertex_count {
@@ -727,9 +739,17 @@ impl Geometry {
         }
         mesh
     }
+    pub(crate) fn sample_uv(&self, vertex: &Vertex) -> [f32; 2] {
+        if self.texture == "Textures/Blocks.png" {
+            atlas_model_uv(vertex.uv)
+        } else {
+            vertex.uv
+        }
+    }
+
     pub fn mesh(&self) -> Mesh {
         let positions: Vec<_> = self.vertices.iter().map(|v| v.position).collect();
-        let uv: Vec<_> = self.vertices.iter().map(|v| v.uv).collect();
+        let uv: Vec<_> = self.vertices.iter().map(|v| self.sample_uv(v)).collect();
         let colors: Vec<_> = self
             .vertices
             .iter()

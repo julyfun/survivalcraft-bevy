@@ -386,6 +386,7 @@ pub enum Kind {
 pub enum Trigger {
     Detonate(Point),
     Dispense(Point),
+    PressurePlate { cell: Point, pressed: bool },
     Sound(Point, [u8; 4]),
 }
 #[derive(Clone, Debug)]
@@ -783,6 +784,12 @@ impl State {
         }
         let voltage = f32::from(level.min(15)) / 15.;
         let changed = node.voltage != voltage;
+        if node.kind == Kind::Sensor(144) && (node.voltage > 0.) != (voltage > 0.) {
+            self.triggers.push(Trigger::PressurePlate {
+                cell: cf.cell,
+                pressed: voltage > 0.,
+            });
+        }
         node.voltage = voltage;
         node.last_change = if duration > 0 {
             self.step + duration
@@ -870,6 +877,12 @@ impl State {
         match node.kind {
             Kind::Sensor(_) => {
                 if self.step >= node.last_change {
+                    if node.kind == Kind::Sensor(144) && old > 0. {
+                        self.triggers.push(Trigger::PressurePlate {
+                            cell,
+                            pressed: false,
+                        });
+                    }
                     node.voltage = 0.;
                 }
             }

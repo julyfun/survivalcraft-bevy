@@ -436,6 +436,32 @@ fn truth_table_decodes_four_inputs_and_outputs_through_the_support() {
 }
 
 #[test]
+fn pressure_plate_clicks_once_per_press_and_release_even_when_weight_changes() {
+    let mut t = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut state = State::default();
+    let cf = CellFace::new([0, 1, 0], 4);
+    t.change(cf.cell, set_data(144, 8));
+    notify(&mut state, &mut t);
+    state.update(&mut t, 0.03);
+    for level in [8, 12, 12, 9] {
+        state.drive(cf, level, 10);
+        state.update(&mut t, 0.04);
+    }
+    assert!(matches!(
+        state.triggers.as_slice(),
+        [Trigger::PressurePlate { pressed: true, .. }]
+    ));
+    state.update(&mut t, 0.1);
+    assert!(matches!(
+        state.triggers.as_slice(),
+        [Trigger::PressurePlate { pressed: true, .. }, Trigger::PressurePlate { pressed: false, .. }]
+    ));
+}
+
+#[test]
 fn clock_splits_time_clockwise_and_sound_defaults_apply_on_rising_edges() {
     let mut t = Terrain {
         ready: true,
