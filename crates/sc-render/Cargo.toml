@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 dev = ["bevy/dynamic_linking"]
 web-preview = []
@@ -13,7 +16,6 @@ android-profile = []
 sc-core = { path = "../sc-core" }
 sc-electric = { path = "../sc-electric" }
 sc-world = { path = "../sc-world" }
-sc-sim = { path = "../sc-sim" }
 sc-audio = { path = "../sc-audio" }
 sc-i18n = { path = "../sc-i18n" }
 sc-client = { path = "../sc-client" }
@@ -21,7 +23,6 @@ bevy = { workspace = true, features = ["default_app", "3d_bevy_render", "ui_bevy
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }
-roxmltree = { workspace = true }
 fluent-bundle = { workspace = true }
 naga = { workspace = true }
 

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 client = ["dep:hound", "dep:sc-audio", "dep:sc-client", "dep:sc-render", "dep:sc-ui-hud"]
 dev = ["bevy/dynamic_linking"]

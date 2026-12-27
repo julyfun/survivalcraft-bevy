@@ -70,6 +70,7 @@ default-run = "survivalcraft-bevy"
 [lib]
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
+doctest = false
 
 [package.metadata.android]
 assets = "target/android-assets"
@@ -94,11 +95,13 @@ orientation = "sensorLandscape"
 name = "survivalcraft-bevy"
 path = "src/main.rs"
 required-features = ["client"]
+test = false
 
 [[bin]]
 name = "survivalcraft-server"
 path = "src/server_main.rs"
 required-features = ["server"]
+test = false
 
 [features]
 default = ["client", "dawnlight", "complex", "worldmap", "modhost"]

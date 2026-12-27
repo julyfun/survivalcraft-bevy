@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 dev = ["bevy/dynamic_linking"]
 web-preview = []
@@ -20,9 +23,7 @@ bevy_input = { version = "=0.20.1", default-features = false, features = ["keybo
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }
-directories = { workspace = true }
 tempfile = { workspace = true }
-chrono = { workspace = true }
 fluent-bundle = { workspace = true }
 blake3 = { workspace = true }
 
