@@ -81,6 +81,7 @@ pub fn configure(app: &mut App) {
                 stage(finalize_deaths),
                 stage(timeflow::activity.pipe(record_activity)),
                 stage(run_substeps).run_if(active),
+                spoilage::scan.run_if(spoilage::scan_due).into_configs(),
                 stage(finish_lightning).run_if(active),
                 riding::project.into_configs(),
                 stage(discard_chunks),
@@ -119,6 +120,7 @@ pub fn configure(app: &mut App) {
         .add_systems(
             Substep,
             (
+                spoilage::poll_pumpkins.run_if(spoilage::poll_due).into_configs(),
                 stage(inventories::processing::update_furnaces),
                 stage(update_explosions),
                 stage(update_fire),

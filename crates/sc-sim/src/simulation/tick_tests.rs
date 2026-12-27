@@ -160,6 +160,106 @@ fn run_tick(authority: &mut AuthorityWorld) -> Result<(), String> {
 }
 
 #[test]
+fn spoilage_skips_creative_and_adventure_without_later_catch_up() {
+    use sc_world::world_rules::{Mode, Rules};
+    let mut world = active_fixture();
+    let player = world.player(1).unwrap().entity;
+    world
+        .world
+        .get_mut::<entities::Equipment>(player)
+        .unwrap()
+        .inventory
+        .add_slot(10, 161, 1);
+    for (i, mode) in [Mode::Creative, Mode::Adventure, Mode::Survival]
+        .into_iter()
+        .enumerate()
+    {
+        world.world.resource_mut::<WorldConfiguration>().rules = Some(Rules { mode, ..default() });
+        world.time_mut().elapsed = (i + 1) as f64 * 60.;
+        world.set_tick((60. * sc_world::protocol::HZ) as u64 - 1);
+        run_tick(&mut world).unwrap();
+        assert_eq!(world.player(1).unwrap().view.inventory.item(10), Some(161));
+    }
+}
+
+#[test]
+fn spoilage_resumes_only_unscanned_minutes_after_reload() {
+    use crate::authority::{Config, Core};
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config {
+        natural_spawning: false,
+        seed: 42,
+        flat: true,
+        survival: true,
+        save: directory.path().join("world.json"),
+        source: None,
+    };
+    let catalog = active_fixture().catalog().clone();
+    let mut core = Core::open(config.clone(), catalog.clone()).unwrap();
+    core.simulation.time_mut().elapsed = 21. * 60. + 5.;
+    core.simulation.time_mut().rot_step = 19;
+    core.save().unwrap();
+    let restored = Core::open(config, catalog).unwrap();
+    assert_eq!(restored.simulation.time().rot_step, 19);
+}
+
+#[test]
+fn spoilage_updates_stacks_drops_and_only_detached_pumpkins() {
+    use sc_world::{chest::Chest, inventory::Slot, item_damage};
+    let mut world = active_fixture();
+    let stack = Slot {
+        value: 161,
+        count: 4,
+    };
+    let stale = Slot {
+        value: item_damage::set(161, 1),
+        ..stack
+    };
+    let player = world.player(1).unwrap().entity;
+    let mut gear = world.world.get_mut::<entities::Equipment>(player).unwrap();
+    gear.inventory.slots[10] = stack;
+    gear.personal_crafting.slots[0] = stack;
+    let mut chest = Chest::default();
+    chest.slots[..2].fill(stack);
+    let pos = IVec3::new(4, 65, 1);
+    world.terrain_mut().edit(pos, 45);
+    world.set_chest(pos.to_array(), chest).unwrap();
+    world.terrain_mut().edit(pos + IVec3::X, 131);
+    world.terrain_mut().edit(pos - IVec3::X, 131 | (8 << 14));
+    world.add_pickable(161, 2, [4., 66., 3.], None, None, 59.);
+    world.time_mut().elapsed = 60. - f64::from(DT);
+    let interval = (60. * sc_world::protocol::HZ) as u64;
+    world.set_tick(interval - 1);
+    world
+        .world
+        .get_mut::<Controller>(player)
+        .unwrap()
+        .last_input = interval - 1;
+    run_tick(&mut world).unwrap();
+    let gear = world.world.get::<entities::Equipment>(player).unwrap();
+    assert_eq!(gear.inventory.slot(10), stale);
+    assert_eq!(gear.personal_crafting.slot(0), stale);
+    assert_eq!(
+        &world.chest(&pos.to_array()).unwrap().slots[..2],
+        &[stale; 2]
+    );
+    assert_eq!(world.pickables().next().unwrap().value, stale.value);
+    assert_eq!(world.terrain().value(pos + IVec3::X), 131);
+    assert_eq!(world.terrain().value(pos - IVec3::X), 131 | (24 << 14));
+    assert!(world.save_requested());
+    world.time_mut().elapsed = 21. * 60.;
+    world.set_tick(2 * interval - 1);
+    run_tick(&mut world).unwrap();
+    assert_eq!(
+        world.player(1).unwrap().view.inventory.slot(10),
+        Slot {
+            value: 241,
+            count: 4
+        }
+    );
+}
+
+#[test]
 fn a_paused_tick_omits_substeps_but_an_active_tick_runs_all_phases_in_order() {
     #[derive(Resource, Default)]
     struct Trace(Vec<(u64, SubstepPhase)>);

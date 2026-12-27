@@ -238,6 +238,8 @@ struct Stored {
     survival: bool,
     tick: u64,
     elapsed: f64,
+    #[serde(default)]
+    pending_rot_minutes: u64,
     revision: u64,
     spawn: [f32; 3],
     players: BTreeMap<PlayerId, Actor>,
@@ -648,17 +650,19 @@ impl Core {
             *core.simulation.combat_state_mut() = saved.combat;
             core.simulation.set_spawn_point(saved.spawn);
             core.simulation.set_tick(saved.tick);
-            core.simulation.time_mut().elapsed = saved.elapsed;
-            core.simulation.time_mut().calendar = saved.calendar;
-            if !core.simulation.time().calendar.valid() {
+            let mut time = core.simulation.time_mut();
+            time.elapsed = saved.elapsed;
+            time.rot_step = time.elapsed_minutes().saturating_sub(saved.pending_rot_minutes);
+            time.calendar = saved.calendar;
+            if !time.calendar.valid() {
                 return Err("Invalid saved calendar".into());
             }
-            core.simulation.time_mut().calendar.reload();
-            core.simulation.time_mut().weather = saved.weather;
-            if !core.simulation.time().weather.valid() {
+            time.calendar.reload();
+            time.weather = saved.weather;
+            if !time.weather.valid() {
                 return Err("Invalid saved weather".into());
             }
-            core.simulation.time_mut().weather.reload();
+            time.weather.reload();
             *core.simulation.storm_mut() = saved.lightning;
             if !core.simulation.storm().valid() {
                 return Err("Invalid saved lightning".into());
@@ -1890,6 +1894,7 @@ impl Core {
         })
     }
     fn stored(&self, regions: Index) -> Stored {
+        let time = self.simulation.time();
         Stored {
             version: SAVE_VERSION,
             moving_blocks: self.simulation.saved_moving(),
@@ -1910,14 +1915,15 @@ impl Core {
             online: self.online.clone(),
             world_id: self.world_id,
             combat: self.simulation.combat_state().clone(),
-            weather: self.simulation.time().weather.clone(),
+            weather: time.weather.clone(),
             lightning: self.simulation.storm().clone(),
-            calendar: self.simulation.time().calendar.clone(),
+            calendar: time.calendar.clone(),
             seed: self.simulation.seed(),
             flat: self.simulation.flat(),
             survival: self.simulation.survival(),
             tick: self.tick(),
-            elapsed: self.simulation.time().elapsed,
+            elapsed: time.elapsed,
+            pending_rot_minutes: time.elapsed_minutes().saturating_sub(time.rot_step),
             revision: self.revision(),
             spawn: self.simulation.spawn_point(),
             regions,

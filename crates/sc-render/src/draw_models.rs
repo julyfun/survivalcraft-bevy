@@ -584,13 +584,8 @@ pub fn model(value: u32) -> Option<&'static Model> {
 pub fn vanilla_model(value: u32) -> Option<&'static Model> {
     let d = data().ok()?;
     let value = value & !0x3c00;
-    let mut clean = if sc_world::item_damage::properties(value).durability >= 0 {
-        sc_world::item_damage::set(value, 0)
-    } else {
-        value
-    };
-    // Egg rendering uses only egg type and scale; laid/rot bits change food/spawn
-    // behavior but shares exactly the same mesh with its canonical catalog counterpart.
+    let mut clean = sc_world::item_damage::without_wear(value);
+    // Only type and scale affect the mesh, even for non-edible eggs.
     if clean & 1023 == 118 {
         clean &= !((2 | 65536) << 14);
     }

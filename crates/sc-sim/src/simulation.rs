@@ -41,6 +41,7 @@ pub mod rest;
 pub mod riding;
 pub mod spatial;
 mod spawn;
+mod spoilage;
 pub mod stores;
 pub mod storms;
 pub mod strikes;

@@ -306,15 +306,12 @@ impl I18n {
     }
     pub fn item_name(&self, value: u32, fallback: &str) -> String {
         let unlit = value & !0x3c00;
-        // Many nondurable blocks reuse the nominal damage bits for paint or variants.
         let canonical = if matches!(unlit & 1023, 191 | 200 | 212) {
             // Original weapon display names are independent of loading, draw,
             // hammer, wear and unused data. Keep one stable translation identity.
             unlit & 1023
-        } else if sc_world::item_damage::properties(unlit).durability >= 0 {
-            sc_world::item_damage::set(unlit, 0)
         } else {
-            unlit
+            sc_world::item_damage::without_wear(unlit)
         };
         self.try_format(&format!("item-v-{canonical}"), None)
             .unwrap_or_else(|| fallback.to_owned())

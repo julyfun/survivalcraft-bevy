@@ -1,11 +1,39 @@
-//! Scalar eating and nutrition rules. The caller owns inventory removal and
+//! Food spoilage, eating and nutrition rules. The caller owns inventory removal and
 //! dispatches sound, messages and sickness effects; no device or UI state enters.
-use crate::{
-    inventory::Slot,
-    metabolism,
-};
+use crate::{inventory::Slot, metabolism};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
+
+pub const PUMPKIN_ROT_PERIOD: u32 = 80;
+
+/// Minutes between spoilage steps. The packed damage field holds the current step.
+pub fn rot_period(value: u32) -> u32 {
+    match value & 1023 {
+        161 => 20,
+        77 | 88 | 176 => 30,
+        110 | 251 => 80,
+        131 if value >> 14 & 8 != 0 => PUMPKIN_ROT_PERIOD,
+        118 if properties(value).is_some_and(|egg| egg.nutrition > 0.) => 120,
+        239..=242 | 247 => 120,
+        78 | 89 | 162 => 150,
+        177 => 200,
+        _ => 0,
+    }
+}
+
+/// Count multiples of the period in the half-open range, including step zero.
+/// A scan can spoil an item, but the replacement starts aging on the next scan.
+pub fn advance_rot(value: u32, steps: &std::ops::Range<u64>) -> u32 {
+    let period = u64::from(rot_period(value));
+    if period == 0 || steps.is_empty() {
+        return value;
+    }
+    let hits = steps.end.div_ceil(period) - steps.start.div_ceil(period);
+    if hits == 0 {
+        return value;
+    }
+    crate::item_damage::damage_with_limit(value, hits.min(2) as u32, 1)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Properties {
@@ -160,7 +188,7 @@ pub fn process(
     };
     let mut result = if p.bucket {
         Slot {
-            value: 90 | (value & !16383),
+            value: 90 | (crate::item_damage::without_wear(value) & !16383),
             count: 1,
         }
     } else {
@@ -178,4 +206,50 @@ pub fn process(
         result = original;
     }
     (result, outcome)
+}
+
+#[test]
+fn rot_preserves_variants_and_stops_at_one_replacement_per_scan() {
+    let pumpkin = 131 | (11 << 14);
+    let egg = crate::eggs::laid_value(1);
+    for (fresh, spoiled, period) in [
+        (161, 241, 20),
+        (88, 240, 30),
+        (176, 247, 30),
+        (110, 245, 80),
+        (251, 252, 80),
+        (egg, 246, 120),
+        (78, 239, 150),
+        (177, 242, 200),
+        (pumpkin, 244 | (11 << 14), 80),
+    ] {
+        let stale = advance_rot(fresh, &(0..1));
+        assert_eq!(crate::item_damage::get(stale), 1);
+        assert_eq!(crate::item_damage::without_wear(stale), fresh);
+        assert_eq!(advance_rot(stale, &(1..period)), stale);
+        assert_eq!(advance_rot(stale, &(period..period + 1)), spoiled);
+        assert_eq!(advance_rot(fresh, &(0..1000)), spoiled);
+    }
+    for stable in [131, 244, 245, 246, 252, crate::eggs::laid_value(40)] {
+        assert_eq!(rot_period(stable), 0);
+    }
+    for rotten in [239, 240, 241, 242, 247] {
+        assert_eq!(advance_rot(rotten, &(1..241)), 168 | (2 << 14));
+    }
+}
+
+#[test]
+fn drinking_aged_milk_returns_a_clean_bucket() {
+    let mut hunger = 0.2;
+    let mut state = metabolism::State::new(hunger, 0, 1.);
+    let milk = crate::item_damage::set(110, 1);
+    let (slot, result) = process(&mut state, &mut hunger, milk, 1, 1, false);
+    assert!(result.accepted);
+    assert_eq!(
+        slot,
+        Slot {
+            value: 90,
+            count: 1
+        }
+    );
 }

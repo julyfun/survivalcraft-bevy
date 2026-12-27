@@ -26,7 +26,7 @@ pub struct Cell(pub usize);
 #[derive(Component)]
 pub struct CellImage(pub usize);
 #[derive(Component)]
-pub struct EditOverlay(usize);
+pub struct SlotOverlay(usize);
 #[derive(Component)]
 pub struct CellText(pub usize);
 #[derive(Component)]
@@ -515,14 +515,13 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
             },
         ));
         p.spawn((
-            EditOverlay(i),
+            SlotOverlay(i),
             Pickable::IGNORE,
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(3. * scale),
                 top: Val::Px(3. * scale),
-                width: Val::Px(12. * scale),
                 height: Val::Px(14. * scale),
                 ..default()
             },
@@ -530,12 +529,7 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         .queue(|mut entity: EntityWorldMut| {
             if let Some(assets) = entity.world().get_resource::<AssetServer>() {
                 let image = assets.load("imported/Atlases/AtlasTexture.png");
-                entity.insert(ImageNode {
-                    image,
-                    rect: Some(Rect::new(425., 227., 437., 241.)),
-                    color: Color::srgb_u8(160, 160, 160),
-                    ..default()
-                });
+                entity.insert(ImageNode::new(image));
             }
         });
         p.spawn((
@@ -1048,12 +1042,30 @@ fn item_icon(node: Mut<ImageNode>, value: u32, icons: &Icons, catalog: &sc_world
     set_icon(node, Some(&block), catalog.icon_tint(value));
 }
 
+fn slot_overlay(index: usize, slot: Slot) -> Option<(Rect, Color)> {
+    let gray = Color::srgb_u8(160, 160, 160);
+    if slot.count == 0 {
+        None
+    } else if !(64..96).contains(&index) && sc_world::food::rot_period(slot.value) > 0 {
+        let tint = if sc_world::item_damage::get(slot.value) == 0 {
+            gray
+        } else {
+            Color::srgb_u8(128, 64, 0)
+        };
+        Some((Rect::new(582., 219., 593., 233.), tint))
+    } else if crate::edit_ui::can_edit_item(index, slot) {
+        Some((Rect::new(425., 227., 437., 241.), gray))
+    } else {
+        None
+    }
+}
+
 pub fn display(
     view: View,
     panels: crate::ui::panel_motion::ActivePanel,
     mut cells: Query<(Entity, &Cell, &mut BorderColor, &mut Node), Without<HealthBar>>,
-    mut images: Query<(Entity, &CellImage, &mut ImageNode)>,
-    mut overlays: Query<(Entity, &EditOverlay, &mut Visibility)>,
+    mut images: Query<(Entity, &CellImage, &mut ImageNode), Without<SlotOverlay>>,
+    mut overlays: Query<(Entity, &SlotOverlay, &mut Visibility, &mut ImageNode)>,
     mut counts: Query<(Entity, &CellText, &mut Text)>,
     mut bars: Query<(Entity, &HealthBar, &mut Node, &mut crate::value_bar_ui::Bar), Without<Cell>>,
 ) {
@@ -1082,12 +1094,16 @@ pub fn display(
     for (_, cell, image) in images.iter_mut().filter(|row| panels.contains(row.0)) {
         slot_icon(image, slot(cell.0), &icons, &catalog);
     }
-    for (_, cell, mut visibility) in overlays.iter_mut().filter(|row| panels.contains(row.0)) {
-        visibility.set_if_neq(if crate::edit_ui::can_edit_item(cell.0, slot(cell.0)) {
-            Visibility::Inherited
+    for (_, cell, mut visibility, mut image) in overlays.iter_mut().filter(|row| panels.contains(row.0)) {
+        if let Some((rect, color)) = slot_overlay(cell.0, slot(cell.0)) {
+            visibility.set_if_neq(Visibility::Inherited);
+            if image.rect != Some(rect) || image.color != color {
+                image.rect = Some(rect);
+                image.color = color;
+            }
         } else {
-            Visibility::Hidden
-        });
+            visibility.set_if_neq(Visibility::Hidden);
+        }
     }
     for (_, cell, mut text) in counts.iter_mut().filter(|row| panels.contains(row.0)) {
         let n = slot(cell.0).count;

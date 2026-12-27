@@ -6,11 +6,16 @@ use sc_world::{protocol::ServerMessage, weather::Effect as WeatherEffect};
 #[derive(Resource)]
 pub struct WorldTime {
     pub elapsed: f64,
+    pub rot_step: u64,
     pub calendar: sc_world::calendar::State,
     pub weather: sc_world::weather::State,
     pub policy: sc_world::sleep::TimePolicy,
 }
 impl WorldTime {
+    pub fn elapsed_minutes(&self) -> u64 {
+        (self.elapsed / 60.) as u64
+    }
+
     pub fn weather_view(&self) -> sc_world::weather::View {
         self.weather.view(self.elapsed)
     }
@@ -19,6 +24,7 @@ impl Default for WorldTime {
     fn default() -> Self {
         Self {
             elapsed: 0.,
+            rot_step: 0,
             calendar: Default::default(),
             weather: sc_world::weather::State::new(0),
             policy: Default::default(),

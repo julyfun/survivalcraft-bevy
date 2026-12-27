@@ -55,6 +55,14 @@ pub fn get(value: u32) -> u32 {
     let p = properties(value);
     (value >> (14 + p.shift)) & p.mask
 }
+/// Only clear damage on items that use it. Other blocks store variants in those bits.
+pub fn without_wear(value: u32) -> u32 {
+    if properties(value).durability >= 0 || crate::food::rot_period(value) > 0 {
+        set(value, 0)
+    } else {
+        value
+    }
+}
 pub fn set(value: u32, damage: u32) -> u32 {
     let p = properties(value);
     let damage = if p.wrap {

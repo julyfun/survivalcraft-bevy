@@ -1,4 +1,30 @@
 use super::*;
+
+#[test]
+fn food_badge_follows_freshness_and_keeps_the_creative_grid_clear() {
+    let mut fish = Slot {
+        value: 161,
+        count: 2,
+    };
+    let badge = Rect::new(582., 219., 593., 233.);
+    assert_eq!(
+        slot_overlay(0, fish),
+        Some((badge, Color::srgb_u8(160, 160, 160)))
+    );
+    assert_eq!(slot_overlay(64, fish), None);
+    fish.value = sc_world::item_damage::set(fish.value, 1);
+    assert_eq!(
+        slot_overlay(10, fish),
+        Some((badge, Color::srgb_u8(128, 64, 0)))
+    );
+    assert_eq!(
+        sc_render::draw_models::model(fish.value).unwrap().value,
+        161
+    );
+    fish.count = 0;
+    assert_eq!(slot_overlay(10, fish), None);
+}
+
 #[test]
 fn crafting_preview_waits_for_its_own_ready_icon_without_atlas_or_stale_flash() {
     let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
