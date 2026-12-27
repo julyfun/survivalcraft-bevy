@@ -967,6 +967,11 @@ struct Fade {
     blend: f32,
 }
 
+struct InFlight {
+    abort: Arc<AtomicBool>,
+    task: Task<(Batch, Seeds)>,
+}
+
 #[derive(Default)]
 pub(super) struct Horizon {
     material: Handle<HorizonMaterial>,
@@ -977,7 +982,7 @@ pub(super) struct Horizon {
     requested: Vec<Ring>,
     center: IVec2,
     keys: Vec<TileKey>,
-    task: Option<Task<(Batch, Seeds)>>,
+    task: Option<InFlight>,
     replan: Arc<AtomicBool>,
     spare_cells: Vec<u32>,
     seeds: Seeds,
@@ -985,24 +990,46 @@ pub(super) struct Horizon {
     season: (i32, i32),
     natural_tint: bool,
     settings: HorizonOptions,
-    rebuild: bool,
 }
 
 impl Horizon {
+    fn drop_visible(&mut self, commands: &mut Commands) {
+        self.distance = 0.;
+        for (mut coverage, entity) in self.visible.drain(..) {
+            if coverage.cells.capacity() > self.spare_cells.capacity() {
+                self.spare_cells = std::mem::take(&mut coverage.cells);
+            }
+            if let Some(e) = entity {
+                commands.entity(e).despawn();
+            }
+        }
+        if let Some(fade) = self.fade.take() {
+            for e in fade.old {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+
     pub(super) fn clear(&mut self, commands: &mut Commands) {
         self.task = None;
         self.seeds = Seeds::default();
-        self.spare_cells = Vec::new();
         self.material = Handle::default();
-        self.distance = 0.;
-        for e in self
-            .visible
-            .drain(..)
-            .filter_map(|(_, e)| e)
-            .chain(self.fade.take().into_iter().flat_map(|f| f.old))
-        {
-            commands.entity(e).despawn();
-        }
+        self.drop_visible(commands);
+        self.spare_cells = Vec::new();
+    }
+
+    fn take_ready(&mut self) -> Option<Batch> {
+        let mut flight = self.task.take()?;
+        let Some((batch, seeds)) = check_ready(&mut flight.task) else {
+            self.task = Some(flight);
+            return None;
+        };
+        self.seeds = seeds;
+        Some(if flight.abort.load(Ordering::Relaxed) {
+            Vec::new()
+        } else {
+            batch
+        })
     }
 
     fn bind_world(&mut self, commands: &mut Commands, id: [u8; 16], world: &Terrain) {
@@ -1021,6 +1048,7 @@ impl Horizon {
 
     fn update_inputs(
         &mut self,
+        commands: &mut Commands,
         season: (i32, i32),
         atlas_changed: bool,
         natural_tint: bool,
@@ -1030,13 +1058,16 @@ impl Horizon {
             || self.settings.seed_fill != settings.seed_fill;
         if reset {
             self.seeds = Seeds::default();
+            self.task = None;
         }
         if reset || atlas_changed || self.season != season || self.natural_tint != natural_tint {
             self.season = season;
             self.natural_tint = natural_tint;
             self.settings = settings;
-            self.task = None;
-            self.rebuild = true;
+            if let Some(in_flight) = &self.task {
+                in_flight.abort.store(true, Ordering::Relaxed);
+            }
+            self.drop_visible(commands);
         }
     }
 
@@ -1148,7 +1179,7 @@ impl Horizon {
         let mut missing = plan.to_vec();
         let mut keep = Vec::new();
         for (coverage, _) in &self.visible {
-            if !self.rebuild && coverage.claim(&mut missing, tiles) {
+            if coverage.claim(&mut missing, tiles) {
                 keep.push(coverage.ring);
             }
         }
@@ -1166,11 +1197,10 @@ impl Horizon {
         atlas: &WorldAtlas,
         plan: Vec<Ring>,
     ) {
-        let mut batch = if let Some(task) = &mut self.task {
-            let Some((batch, seeds)) = check_ready(task) else {
+        let mut batch = if self.task.is_some() {
+            let Some(batch) = self.take_ready() else {
                 return;
             };
-            self.seeds = seeds;
             batch
         } else {
             Vec::new()
@@ -1185,8 +1215,7 @@ impl Horizon {
             valid
         });
         if !additive && missing.is_empty() {
-            let shifted = !self.rebuild
-                && keep.len() + batch.len() == self.visible.len()
+            let shifted = keep.len() + batch.len() == self.visible.len()
                 && batch.iter().all(|(next, mesh)| {
                     self.visible.iter().any(|(old, entity)| {
                         entity.is_some() == mesh.is_some() && old.shifted_to(next)
@@ -1201,7 +1230,6 @@ impl Horizon {
             self.replace(commands, &keep, blend);
         }
         if missing.is_empty() {
-            self.rebuild = false;
             for (coverage, mesh) in batch {
                 let center = coverage.ring.grid.center;
                 let entity = mesh.map(|mesh| {
@@ -1217,13 +1245,14 @@ impl Horizon {
                 });
                 self.visible.push((coverage, entity));
             }
-            self.task = None;
             return;
         }
         let previous = std::mem::take(&mut self.seeds);
         let cells = std::mem::take(&mut self.spare_cells);
         let replan = self.replan.clone();
         replan.store(false, Ordering::Relaxed);
+        let abort = Arc::new(AtomicBool::new(false));
+        let task_abort = abort.clone();
         let tiles = SOURCES.map(|source| {
             tiles[source as usize]
                 .iter()
@@ -1240,7 +1269,7 @@ impl Horizon {
             season: self.season,
             natural_tint: self.natural_tint,
         };
-        self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        let task = AsyncComputeTaskPool::get().spawn(async move {
             let surface = Surface {
                 palette,
                 tiles: tiles.each_ref(),
@@ -1252,6 +1281,9 @@ impl Horizon {
             let mut scratch = Scratch { cells, ..default() };
             for (i, ring) in missing.into_iter().enumerate() {
                 bevy::tasks::futures_lite::future::yield_now().await;
+                if task_abort.load(Ordering::Relaxed) {
+                    break;
+                }
                 // Always finish one ring, even when tiles arrive every frame.
                 if i > 0 && replan.load(Ordering::Relaxed) {
                     break;
@@ -1259,7 +1291,8 @@ impl Horizon {
                 batch.push(ring.mesh(&surface, &mut seeds, &mut scratch));
             }
             (batch, seeds)
-        }));
+        });
+        self.task = Some(InFlight { abort, task });
     }
 
     fn ready_distance(&self, eye: Vec2, requested: i32) -> f32 {
@@ -1329,17 +1362,18 @@ pub fn update(
         }
     }
     horizon.advance(&mut commands, time.delta_secs(), center.is_some());
+    horizon.update_inputs(
+        &mut commands,
+        world.season(),
+        atlas.is_changed(),
+        layers.routes.natural_tint,
+        settings,
+    );
     if let Some(center) = center {
         let sources = Sources {
             options: settings,
             live: limit > 0,
         };
-        horizon.update_inputs(
-            world.season(),
-            atlas.is_changed(),
-            layers.routes.natural_tint,
-            settings,
-        );
         horizon.light(&world, &mut materials, &atlas.image, time.elapsed_secs(), &reflection);
         let fragment = overrides.0.selected(&options.graphics);
         if materials.get(&horizon.material).is_some_and(|material| material.key.fragment != fragment)
@@ -1372,7 +1406,6 @@ pub fn update(
             }
             if changed
                 || horizon.task.is_some()
-                || horizon.rebuild
                 || horizon.visible.len() != plan.len()
                 || horizon.visible.iter().any(|(c, _)| !plan.contains(&c.ring))
             {
@@ -2180,8 +2213,8 @@ mod tests {
         let key = TileKey::at(IVec2::ZERO, 4);
         tiles.insert(key, tile(key, 1, 80));
         assert!(h.pending(&plan, live_only(&tiles)).1 == plan[..1]);
-        h.rebuild = true;
-        assert!(h.pending(&plan, live_only(&tiles)).1 == plan[..3]);
+        h.drop_visible(&mut World::new().commands());
+        assert!(h.pending(&plan, live_only(&tiles)).1 == plan[..1]);
     }
 
     #[test]
@@ -2222,7 +2255,7 @@ mod tests {
         let mut s = sources(true, false);
         s.options.apply_quality(Ultra);
         let plan = s.rings(Vec2::ZERO, 64);
-        h.update_inputs((0, 0), false, false, s.options);
+        h.update_inputs(&mut commands, (0, 0), false, false, s.options);
         for (id, seed, flat, temperature) in [
             (1, 1, false, 0.),
             (2, 1, false, 0.),
@@ -2243,11 +2276,11 @@ mod tests {
             h.seeds = h.seeds.aligned(&plan);
             h.seeds.get(1, IVec2::ZERO, || layer(42, 8));
             h.bind_world(&mut commands, [id; 16], &world);
-            h.update_inputs((id as i32, 0), true, false, s.options);
+            h.update_inputs(&mut commands, (id as i32, 0), true, false, s.options);
             assert_eq!(h.seeds.get(1, IVec2::ZERO, || panic!()).height, 42);
         }
         s.options.apply_quality(High);
-        h.update_inputs((2, 0), false, false, s.options);
+        h.update_inputs(&mut commands, (2, 0), false, false, s.options);
         assert!(h.seeds.0.is_empty());
         h.seeds = h.seeds.aligned(&plan);
         h.clear(&mut commands);
@@ -2256,34 +2289,89 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn input_changes_cancel_pending_meshes() {
-        let executor = bevy::tasks::ThreadExecutor::new();
+    fn input_changes_drop_visible_rings_and_preserve_in_flight_seeds() {
+        let executor = bevy::tasks::TaskPool::new();
+        let make_task = |task| InFlight {
+            abort: Arc::new(AtomicBool::new(false)),
+            task,
+        };
+        let mut world = World::new();
         let mut h = Horizon {
-            task: Some(executor.spawn(std::future::pending())),
+            distance: 512.,
             ..default()
         };
-        let mut settings = HorizonOptions::default();
-        h.update_inputs((0, 0), false, false, settings);
-        assert!(h.task.is_some() && !h.rebuild);
-        h.update_inputs((0, 0), true, false, settings);
-        assert!(h.task.is_none() && h.rebuild);
-        h.task = Some(executor.spawn(std::future::pending()));
-        h.update_inputs((1, 0), false, false, settings);
-        assert!(h.task.is_none());
-        h.rebuild = false;
-        h.task = Some(executor.spawn(std::future::pending()));
-        h.update_inputs((1, 0), false, true, settings);
-        assert!(h.task.is_none() && h.rebuild);
+        let settings = HorizonOptions::default();
+        let plan = sources(true, false).rings(Vec2::ZERO, 64);
+        let vis = world.spawn_empty().id();
+        let old = world.spawn_empty().id();
+        h.visible.push((
+            Coverage {
+                ring: plan[0],
+                revisions: default(),
+                cells: vec![1; 8],
+            },
+            Some(vis),
+        ));
+        h.fade = Some(Fade {
+            old: vec![old],
+            from: 256.,
+            blend: 0.5,
+        });
+        h.task = Some(make_task(executor.spawn(std::future::pending())));
+        assert!(h.take_ready().is_none() && h.task.is_some());
+
+        let mut inflight_seeds = Seeds::default().aligned(&plan);
+        inflight_seeds.get(plan[0].grid.step, plan[0].grid.center, || layer(77, 8));
+        h.task = Some(make_task(executor.spawn(std::future::ready((
+            vec![(
+                Coverage {
+                    ring: plan[0],
+                    revisions: default(),
+                    cells: default(),
+                },
+                None,
+            )],
+            inflight_seeds,
+        )))));
+        h.update_inputs(&mut world.commands(), (0, 0), false, false, settings);
+        assert!(h.task.as_ref().is_some_and(|t| !t.abort.load(Ordering::Relaxed)));
+        h.update_inputs(&mut world.commands(), (0, 0), true, false, settings);
+        world.flush();
+        assert!(world.get_entity(vis).is_err() && world.get_entity(old).is_err());
+        assert!(h.visible.is_empty() && h.fade.is_none() && h.distance == 0.);
+        assert!(h.task.as_ref().is_some_and(|t| t.abort.load(Ordering::Relaxed)));
+        assert!(h.pending(&plan, live_only(&Tiles::new())).1 == plan[..1]);
+
+        let batch = loop {
+            if let Some(batch) = h.take_ready() {
+                break batch;
+            }
+            std::thread::yield_now();
+        };
+        assert!(batch.is_empty() && h.task.is_none());
+        assert_eq!(
+            h.seeds.get(plan[0].grid.step, plan[0].grid.center, || panic!()).height,
+            77
+        );
+
+        let mut changed_settings = settings;
         for quality in [High, Low] {
-            settings.quality = quality;
-            h.rebuild = false;
-            h.task = Some(executor.spawn(std::future::pending()));
-            h.update_inputs((1, 0), false, true, settings);
-            assert!(h.task.is_none() && h.rebuild);
+            changed_settings.quality = quality;
+            h.task = Some(make_task(executor.spawn(std::future::pending())));
+            h.update_inputs(&mut world.commands(), (1, 0), false, true, changed_settings);
+            assert!(h.task.is_none() && h.seeds.0.is_empty());
         }
-        h.task = Some(executor.spawn(std::future::pending()));
-        h.clear(&mut World::new().commands());
-        assert!(h.task.is_none());
+        h.visible.push((
+            Coverage {
+                ring: plan[0],
+                revisions: default(),
+                cells: vec![1; 16],
+            },
+            None,
+        ));
+        h.task = Some(make_task(executor.spawn(std::future::pending())));
+        h.clear(&mut world.commands());
+        assert!(h.task.is_none() && h.spare_cells.is_empty());
     }
 
     #[test]
