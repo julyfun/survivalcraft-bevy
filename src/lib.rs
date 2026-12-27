@@ -441,41 +441,13 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(world_ready::Diagnostics(false))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
-        .insert_resource(CaptureWindow(false))
         .insert_resource(browser)
         .insert_resource(connection)
         .insert_resource(game)
-        .insert_resource(CourseInteraction {
-            pending: false,
-            fire: false,
-            body_fire: false,
-            campfire: false,
-        })
         .insert_resource(item_icons::Precache(precache_icons))
         .insert_resource(world)
         .insert_resource(catalog)
         .insert_resource(blast_sounds)
-        .insert_resource(block_debris_ui::Audit::new(false))
-        .insert_resource(miner_ui::Audit::new(false))
-        .insert_resource(material_audio_ui::Audit::new(false))
-        .insert_resource(footsteps_ui::Audit::new(false))
-        .insert_resource(ladder_ui::Audit::new(false))
-        .insert_resource(level_ui::Audit::new(false))
-        .insert_resource(behavior_ui::CaptureInput(false))
-        .insert_resource(behavior_ui::Audit::new(false))
-        .insert_resource(combat_ui::Audit::new(false))
-        .insert_resource(fear_ui::Audit::new(false))
-        .insert_resource(chase_ui::Audit::new(false))
-        .insert_resource(navigation_ui::Audit::new(false))
-        .insert_resource(quadruped_ui::Audit::new(false))
-        .insert_resource(death_ui::Audit::new(false))
-        .insert_resource(health_ui::Audit::new(false))
-        .insert_resource(metabolism_ui::Audit::new(false))
-        .insert_resource(clothing_view::Presentation::audited(false))
-        .insert_resource(vitals_ui::Audit::new(false))
-        .insert_resource(weather_blend_ui::Audit::new(false))
-        .insert_resource(screen_overlays_ui::Audit::new(false, false))
-        .insert_resource(water_view_ui::Audit::new(false, false, false))
         .insert_resource(InitialView(position, Some(player)))
         .add_plugins(
             DefaultPlugins
@@ -502,10 +474,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 .set(client_presentation::render_plugin())
                 .set(ImagePlugin::default_nearest()),
         )
-        .insert_resource(client_options)
-        .insert_resource(lightning_ui::Audit::new(false, false))
-        .insert_resource(sky_ui::Audit::new(false, false))
-        .insert_resource(stars_ui::Audit::new(false, false));
+        .insert_resource(client_options);
     client_presentation::install(
         &mut app,
         false,
