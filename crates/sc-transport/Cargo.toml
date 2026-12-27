@@ -1,0 +1,35 @@
+[package]
+name = "sc-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+dev = ["bevy/dynamic_linking"]
+web-preview = []
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-world = { path = "../sc-world" }
+bevy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+flate2 = { workspace = true }
+directories = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+
+[lints]
+workspace = true

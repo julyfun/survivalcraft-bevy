@@ -2246,7 +2246,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || host_address.is_some()
     {
         let (core, lease) = make_core()?;
-        client::Client::local_locked(core, host_address, lease)?
+        let (host, io, resume, local_mods) =
+            sc_server::server::start_local_with_lock(core, host_address, lease, &Default::default())?;
+        client::Client::connect_local(host, io, None, resume, local_mods)?
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };

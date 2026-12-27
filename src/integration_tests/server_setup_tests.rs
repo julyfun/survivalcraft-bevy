@@ -1,6 +1,7 @@
 use sc_client::client::Client;
 use sc_core::save::WorldLock;
-use sc_server::{server::ClientIo, server_setup::Service};
+use sc_server::server_setup::Service;
+use sc_transport::transport::ClientIo;
 use sc_world::{
     catalog::Catalog,
     protocol::{ClientMessage, ServerMessage, VERSION},
@@ -90,7 +91,7 @@ fn manage(server: &mut Service, action: Action) -> Result<ManagementReply, Strin
     let mut io = ClientIo::connect(server.address()).unwrap();
     let challenge = inspect(server, &mut io).challenge.unwrap();
     io.send(&ClientMessage::ManageServer {
-        ciphertext: sc_server::server_management::seal(challenge, action).unwrap(),
+        ciphertext: sc_world::server_management::seal(challenge, action).unwrap(),
     })
     .unwrap();
     let ServerMessage::ManagementResult(result) = until(server, &mut io, |m| {
@@ -510,7 +511,7 @@ fn setup_fixed_driver_stops_after_its_tick_budget_without_creating_a_world() {
 
 #[test]
 fn standalone_create_after_delete_creates_world_before_character_without_stale_credential() {
-    use sc_server::server_connection;
+    use sc_transport::server_connection;
     let dir = tempfile::tempdir().unwrap();
     let save = dir.path().join("dedicated.server.json");
     let credential =

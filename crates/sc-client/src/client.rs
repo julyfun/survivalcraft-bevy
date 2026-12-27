@@ -6,15 +6,17 @@ use crate::{
     player::sound,
 };
 mod remote;
-use sc_sim::authority::Core;
 use sc_world::{
     locomotion,
     moving_blocks::{self, Set},
     protocol::*,
     terrain::{Chunk, Terrain},
 };
-use sc_server::server::{ClientIo, LocalHost};
-pub use sc_server::wire::Traffic;
+use sc_transport::{
+    server_connection,
+    transport::{ClientIo, LocalHost, is_terrain_message},
+};
+pub use sc_transport::wire::Traffic;
 use bevy::{platform::time::Instant, prelude::*};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -314,58 +316,13 @@ impl Client {
             reset_view: false,
         }
     }
-    pub fn local_locked(
-        core: Core,
-        bind: Option<std::net::SocketAddr>,
-        lease: sc_server::server::WorldLock,
-    ) -> Result<(Self, Welcome), String> {
-        Self::local_locked_with_profile(core, bind, lease, None, None)
-    }
-    fn collect_local_mods(
-        core: &Core,
-        disabled_client_mods: &BTreeSet<String>,
-    ) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
-        let mut mounts: Vec<_> = core
-            .active_mods
-            .iter()
-            .map(sc_world::mods::LoadedMod::client_mount)
-            .collect();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(mods_dir) = sc_world::mods::mods_dir_for_save(&core.storage.save) {
-            for client_mod in
-                sc_world::mods::discover_enabled_client_only_mods(&mods_dir, disabled_client_mods)?
-            {
-                if !mounts.iter().any(|m| m.id == client_mod.id) {
-                    mounts.push(client_mod);
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = disabled_client_mods;
-        Ok(mounts)
-    }
-
-    pub fn local_locked_with_profile(
-        core: Core,
-        bind: Option<std::net::SocketAddr>,
-        lease: sc_server::server::WorldLock,
+    pub fn connect_local(
+        host: LocalHost,
+        io: ClientIo,
         profile: Option<(String, bool, String)>,
-        resume_override: Option<String>,
+        resume: Option<String>,
+        local_mods: Vec<sc_world::mods::ClientModMount>,
     ) -> Result<(Self, Welcome), String> {
-        let empty = BTreeSet::new();
-        Self::local_locked_with_options(core, bind, lease, profile, resume_override, &empty)
-    }
-
-    pub fn local_locked_with_options(
-        core: Core,
-        bind: Option<std::net::SocketAddr>,
-        lease: sc_server::server::WorldLock,
-        profile: Option<(String, bool, String)>,
-        resume_override: Option<String>,
-        disabled_client_mods: &BTreeSet<String>,
-    ) -> Result<(Self, Welcome), String> {
-        let local_mods = Self::collect_local_mods(&core, disabled_client_mods)?;
-        let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
         let profile = profile.unwrap_or_else(|| {
             (
                 sc_core::player_profile::default_name(false).into(),
@@ -378,7 +335,7 @@ impl Client {
             Some(host),
             profile,
             HandshakeOptions {
-                token: resume_override.or(resume),
+                token: resume,
                 ..Default::default()
             },
         )?;
@@ -454,25 +411,6 @@ impl Client {
     }
     pub fn retain_revisions(&mut self, mut keep: impl FnMut(&IVec2) -> bool) {
         self.revisions.retain(|k, _| keep(k));
-    }
-    pub fn local(
-        core: Core,
-        bind: Option<std::net::SocketAddr>,
-    ) -> Result<(Self, Welcome), String> {
-        let empty = BTreeSet::new();
-        let local_mods = Self::collect_local_mods(&core, &empty)?;
-        let (host, io, resume) = LocalHost::start(core, bind)?;
-        let (client, mut welcome) = Self::handshake(
-            io,
-            Some(host),
-            ("Player".into(), false, String::new()),
-            HandshakeOptions {
-                token: resume,
-                ..Default::default()
-            },
-        )?;
-        welcome.mods = local_mods;
-        Ok((client, welcome))
     }
     pub fn remote(
         address: std::net::SocketAddr,
@@ -644,8 +582,8 @@ impl Client {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if let Some((id, dir)) = discovered_world.zip(credentials.and_then(Path::parent)) {
-                    sc_server::server_connection::read_token(
-                        &sc_server::server_connection::world_credentials(dir, id),
+                    server_connection::read_token(
+                        &server_connection::world_credentials(dir, id),
                     )?
                 } else {
                     None
@@ -698,14 +636,14 @@ impl Client {
                             if let Some(dir) = path.parent() {
                                 fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                                 let world_path =
-                                    sc_server::server_connection::world_credentials(dir, world_id);
+                                    server_connection::world_credentials(dir, world_id);
                                 sc_core::save::write_atomic(&world_path, token)?;
                             } else {
                                 sc_core::save::write_atomic(path, token)?;
                             }
                             #[cfg(not(target_arch = "wasm32"))]
                             if let Some(password) = used_join_password.as_deref() {
-                                let _ = sc_server::server_connection::write_join_password(
+                                let _ = server_connection::write_join_password(
                                     path, password,
                                 );
                             }
@@ -730,15 +668,15 @@ impl Client {
                         if e == "ui-server-join-password-invalid"
                             && let Some(path) = credentials
                         {
-                            sc_server::server_connection::clear_join_password(path);
+                            server_connection::clear_join_password(path);
                         } else if e == "Invalid resume credential"
                             && !manual_resume
                             && let Some(rejected) = sent_token.as_deref()
                             && let Some(id) = discovered_world
                             && let Some(dir) = credentials.and_then(Path::parent)
                         {
-                            sc_server::server_connection::clear_token_if_matches(
-                                &sc_server::server_connection::world_credentials(dir, id),
+                            server_connection::clear_token_if_matches(
+                                &server_connection::world_credentials(dir, id),
                                 rejected,
                             );
                         }
@@ -892,7 +830,7 @@ impl Client {
                             return Err("Protocol version mismatch".into());
                         }
                         if let Some(challenge) = status.challenge {
-                            sc_server::server_connection::trust_key(credentials, challenge.key)?;
+                            server_connection::trust_key(credentials, challenge.key)?;
                             let world = status.world.ok_or("ui-server-world-missing")?;
                             if world.rules.join_access == JoinAccess::NotAllowed {
                                 return Err("ui-server-join-not-allowed".into());
@@ -902,7 +840,7 @@ impl Client {
                                     let password = join_password
                                         .filter(|p| !p.is_empty())
                                         .or_else(|| {
-                                            sc_server::server_connection::read_join_password(
+                                            server_connection::read_join_password(
                                                 credentials,
                                             )
                                         })
@@ -1475,7 +1413,7 @@ fn partition_tcp_messages(
         if matches!(m, ServerMessage::WorldReset { .. }) {
             deferred_terrain.clear();
             immediate.push(m);
-        } else if sc_server::server::is_terrain_message(&m) {
+        } else if is_terrain_message(&m) {
             deferred_terrain.push_back(m);
         } else {
             immediate.push(m);
@@ -1587,7 +1525,7 @@ pub fn receive(
     } else if !messages.is_empty() {
         let deferred_terrain = messages
             .iter()
-            .filter(|m| sc_server::server::is_terrain_message(m))
+            .filter(|m| is_terrain_message(m))
             .count();
         io.release_terrain(deferred_terrain);
         // Finish the current batch (including its trailing Snapshot) before draining more.
@@ -1623,7 +1561,7 @@ pub fn receive(
     let mut applied_terrain = false;
     loop {
         let m = if let Some(m) = messages.next() {
-            if !tcp && sc_server::server::is_terrain_message(&m) {
+            if !tcp && is_terrain_message(&m) {
                 if applied_terrain && started.elapsed() >= Duration::from_millis(3) {
                     // Preserve FIFO across snapshots, terrain revisions and world resets.
                     client.incoming.push(m);
@@ -1631,7 +1569,7 @@ pub fn receive(
                     let deferred_terrain = client
                         .incoming
                         .iter()
-                        .filter(|m| sc_server::server::is_terrain_message(m))
+                        .filter(|m| is_terrain_message(m))
                         .count();
                     if let Some(io) = &client.io {
                         io.defer_terrain(deferred_terrain);
@@ -2867,7 +2805,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let _accepted = listener.accept().unwrap();
-    let raw = ClientIo::Tcp(sc_server::wire::Wire::new(stream).unwrap());
+    let raw = ClientIo::Tcp(sc_transport::wire::Wire::new(stream).unwrap());
     assert!(is_tcp_io(&raw));
     let worker = raw.into_live().unwrap();
     assert!(is_tcp_io(&worker));

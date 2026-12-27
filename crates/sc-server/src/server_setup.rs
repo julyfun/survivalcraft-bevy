@@ -1,8 +1,8 @@
 //! Dedicated servers keep the same listener and world lock across world creation.
-use crate::{
-    server::{Runtime, ServerIo, WorldLock},
-    server_management::{Action, AdminPassword, Challenge, ManagementReply, ServerKey, Status},
-    wire::Wire,
+use crate::server::{Runtime, WorldLock};
+use sc_transport::{transport::ServerIo, wire::Wire};
+use sc_world::server_management::{
+    Action, AdminPassword, Challenge, ManagementReply, ServerKey, Status,
 };
 use sc_sim::authority::Core;
 use sc_world::{catalog::Catalog, protocol::*, world_browser::Settings};

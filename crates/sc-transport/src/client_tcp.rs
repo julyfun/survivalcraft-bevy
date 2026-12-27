@@ -1,5 +1,5 @@
 //! The renderer owns commands and snapshots, while the socket is serviced independently.
-use super::{Echo, EchoSlot};
+use crate::transport::{Echo, EchoSlot};
 use sc_world::protocol::{ClientMessage, ServerMessage};
 use crate::wire::{Traffic, Wire};
 use std::{
@@ -29,7 +29,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub(super) fn start(wire: Wire) -> Result<Self, String> {
+    pub(crate) fn start(wire: Wire) -> Result<Self, String> {
         let address = wire.peer_addr().map_err(|error| error.to_string())?;
         let (outgoing, commands) = mpsc::sync_channel(COMMANDS);
         let (batches, incoming) = mpsc::sync_channel(BATCHES);
@@ -57,11 +57,11 @@ impl Connection {
         })
     }
 
-    pub(super) fn address(&self) -> SocketAddr {
+    pub(crate) fn address(&self) -> SocketAddr {
         self.address
     }
 
-    pub(super) fn send(&self, command: &ClientMessage) -> Result<(), String> {
+    pub(crate) fn send(&self, command: &ClientMessage) -> Result<(), String> {
         self.outgoing
             .as_ref()
             .ok_or("Server disconnected")?
@@ -73,7 +73,7 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn receive(&mut self) -> Batch {
+    pub(crate) fn receive(&mut self) -> Batch {
         let incoming = self.incoming.get_mut().map_err(|error| error.to_string())?;
         let mut messages = Vec::new();
         for _ in 0..BATCHES {
@@ -89,11 +89,11 @@ impl Connection {
         Ok(messages)
     }
 
-    pub(super) fn take_echo(&self) -> Option<Echo> {
+    pub(crate) fn take_echo(&self) -> Option<Echo> {
         self.echo.lock().ok()?.take()
     }
 
-    pub(super) fn traffic(&self) -> Traffic {
+    pub(crate) fn traffic(&self) -> Traffic {
         Traffic {
             id: self.wire_id,
             received: self.traffic[0].load(Ordering::Relaxed),

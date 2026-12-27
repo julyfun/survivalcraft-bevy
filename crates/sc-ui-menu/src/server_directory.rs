@@ -2,10 +2,8 @@
 use crate::world_menu::Browser;
 use bevy::prelude::*;
 use sc_client::{Page, Session};
-use sc_server::{
-    server_connection::Inspection,
-    server_management::{Action, CharacterSummary, ManagementReply},
-};
+use sc_transport::server_connection::Inspection;
+use sc_world::server_management::{Action, CharacterSummary, ManagementReply};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -228,7 +226,7 @@ impl ServerTarget {
     }
 
     pub fn credentials(self, root: &Path) -> std::path::PathBuf {
-        use sc_server::server_connection;
+        use sc_transport::server_connection;
         match self {
             Self::Direct(address) => server_connection::server_credentials(root, address),
             #[cfg(not(target_arch = "wasm32"))]
@@ -880,7 +878,7 @@ mod tests {
         let root = Path::new("local");
         assert_eq!(
             target.credentials(root),
-            sc_server::server_connection::world_credentials(root, world_id)
+            sc_transport::server_connection::world_credentials(root, world_id)
         );
     }
 
@@ -1085,7 +1083,7 @@ type DiscoveryReply = Result<Discovery, String>;
 mod transport {
     use super::*;
     use bevy::tasks::{IoTaskPool, futures::check_ready};
-    use sc_server::server_connection;
+    use sc_transport::server_connection;
 
     pub(super) fn route_for(_: &Directory, _: SocketAddr) -> Option<String> {
         None

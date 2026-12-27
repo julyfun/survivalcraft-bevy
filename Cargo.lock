@@ -4990,8 +4990,6 @@ dependencies = [
  "bevy",
  "bevy_input",
  "blake3",
- "chrono",
- "directories",
  "flate2",
  "fluent-bundle",
  "js-sys",
@@ -5000,6 +4998,7 @@ dependencies = [
  "sc-i18n",
  "sc-server",
  "sc-sim",
+ "sc-transport",
  "sc-world",
  "serde",
  "serde_json",
@@ -5107,13 +5106,11 @@ dependencies = [
  "fluent-bundle",
  "js-sys",
  "naga",
- "roxmltree",
  "sc-audio",
  "sc-client",
  "sc-core",
  "sc-electric",
  "sc-i18n",
- "sc-sim",
  "sc-world",
  "serde",
  "serde_json",
@@ -5124,23 +5121,15 @@ dependencies = [
 name = "sc-server"
 version = "0.1.0"
 dependencies = [
- "argon2",
  "bevy",
- "blake3",
- "crypto_box",
  "directories",
- "flate2",
- "getrandom",
- "libc",
- "rand_chacha",
- "rusqlite",
  "sc-core",
  "sc-sim",
+ "sc-transport",
  "sc-world",
  "serde",
  "serde_json",
  "tempfile",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -5161,6 +5150,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-transport"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "blake3",
+ "directories",
+ "flate2",
+ "libc",
+ "rusqlite",
+ "sc-core",
+ "sc-world",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -5203,13 +5210,13 @@ dependencies = [
  "fluent-bundle",
  "jni 0.22.4",
  "js-sys",
- "sc-audio",
  "sc-client",
  "sc-core",
  "sc-i18n",
  "sc-render",
  "sc-server",
  "sc-sim",
+ "sc-transport",
  "sc-ui-hud",
  "sc-world",
  "serde",
@@ -5230,7 +5237,6 @@ dependencies = [
  "sc-electric",
  "sc-i18n",
  "sc-render",
- "sc-server",
  "sc-sim",
  "sc-ui-hud",
  "sc-ui-menu",
@@ -5542,6 +5548,7 @@ dependencies = [
  "sc-render",
  "sc-server",
  "sc-sim",
+ "sc-transport",
  "sc-ui-hud",
  "sc-ui-menu",
  "sc-validation",

@@ -1,5 +1,5 @@
 //! Browser WebSocket / local worker transport primitives for `web-preview`.
-use crate::server::Echo;
+use crate::transport::Echo;
 use bevy::platform::time::Instant;
 use sc_world::protocol::{ClientMessage, ServerMessage};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
@@ -121,14 +121,14 @@ impl Drop for Socket {
 
 pub fn protect(
     server: &str,
-    challenge: crate::server_management::Challenge,
-    action: crate::server_management::Action,
+    challenge: sc_world::server_management::Challenge,
+    action: sc_world::server_management::Action,
 ) -> Result<Vec<u8>, String> {
     trust_key(server, &challenge)?;
-    crate::server_management::seal(challenge, action)
+    sc_world::server_management::seal(challenge, action)
 }
 
-pub fn trust_key(server: &str, challenge: &crate::server_management::Challenge) -> Result<(), String> {
+pub fn trust_key(server: &str, challenge: &sc_world::server_management::Challenge) -> Result<(), String> {
     let key = serde_json::to_string(&challenge.key).map_err(|error| error.to_string())?;
     if !trustGameServerKey(server, &key) {
         return Err("ui-server-key-changed".into());

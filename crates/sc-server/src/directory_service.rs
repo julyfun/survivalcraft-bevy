@@ -1,9 +1,9 @@
 //! Lightweight directory service that discovers active local game ports on demand.
-use crate::server_connection::{
+use sc_transport::server_connection::{
     DirectoryRequest, DirectoryResponse, inspect_with_timeout, remaining_until, wire_receive_one,
     wire_send_and_flush,
 };
-use crate::wire::Wire;
+use sc_transport::wire::Wire;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -246,7 +246,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server_connection::list_servers;
+    use sc_transport::server_connection::list_servers;
     use sc_world::{
         protocol::{ClientMessage, ServerMessage, VERSION},
         server_management::Status,

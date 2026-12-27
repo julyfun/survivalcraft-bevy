@@ -11,6 +11,8 @@ use sc_world::*;
 #[allow(unused_imports)]
 use sc_sim::*;
 #[allow(unused_imports)]
+use sc_transport::*;
+#[allow(unused_imports)]
 use sc_server::*;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
@@ -47,7 +49,7 @@ pub fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub use render::web_mesh::build as build_terrain_mesh;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-pub use sc_server::web_socket::receive_pong as receive_web_pong;
+pub use sc_transport::web_socket::receive_pong as receive_web_pong;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub use web_preview::{
     cycle_local, local_input, local_save, local_tick_ms, start as start_web_preview, start_local,
@@ -385,7 +387,9 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         (client::Client::dormant(), client::Welcome::menu())
     } else if play || source.is_some() || load_config.is_some() || host_address.is_some() {
         let (core, lease) = make_core()?;
-        client::Client::local_locked(core, host_address, lease)?
+        let (host, io, resume, local_mods) =
+            sc_server::server::start_local_with_lock(core, host_address, lease, &Default::default())?;
+        client::Client::connect_local(host, io, None, resume, local_mods)?
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
@@ -629,7 +633,7 @@ fn release_unfocused_controls(
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     let focused = window.focused;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    let focused = sc_server::web_socket::canvas_focused();
+    let focused = sc_transport::web_socket::canvas_focused();
     if focused || capture.0 {
         return;
     }
@@ -737,7 +741,7 @@ fn cursor(
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     let focused = window.0.focused;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    let focused = sc_server::web_socket::canvas_focused();
+    let focused = sc_transport::web_socket::canvas_focused();
     let playing = game.playing
         && !game.map_open
         && focused
@@ -749,7 +753,7 @@ fn cursor(
         && !gesture.mouse_active();
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     // Winit reapplies the grab mode on any CursorOptions change, including visibility.
-    sc_server::web_socket::request_pointer_capture(playing);
+    sc_transport::web_socket::request_pointer_capture(playing);
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     {
         let (window, cursor) = &mut *window;

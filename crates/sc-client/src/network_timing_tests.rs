@@ -40,7 +40,8 @@ fn read_only_requests_use_local_and_tcp_transports_without_a_gameplay_sequence()
             )
             .unwrap()
         } else {
-            Client::local(core, None).unwrap()
+            let (host, io, resume, local_mods) = sc_server::server::start_local(core, None).unwrap();
+            Client::connect_local(host, io, Some(("Player".into(), false, String::new())), resume, local_mods).unwrap()
         };
         let sequence = client.sequence;
         let now = client.rtt.now();
@@ -97,7 +98,7 @@ fn remote_session_drains_a_burst_and_resumes_its_sequence_after_a_half_open_conn
     };
 
     let directory = tempfile::tempdir().unwrap();
-    let core = Core::open(
+    let core = sc_sim::authority::Core::open(
         sc_sim::authority::Config {
             natural_spawning: false,
             seed: 2,

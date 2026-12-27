@@ -6,47 +6,26 @@ use sc_world::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::server_setup::Service;
-use crate::wire::{Traffic, Wire};
+use sc_transport::{
+    transport::{ClientIo, LocalHost, ServerIo, local_pair},
+    wire::Wire,
+};
 use bevy::{
     app::ScheduleRunnerPlugin, ecs::schedule::SingleThreadedExecutor, platform::time::Instant,
     prelude::*,
 };
 use std::{
-    collections::{HashMap, VecDeque},
-    net::{SocketAddr, TcpListener, TcpStream},
+    collections::{BTreeSet, HashMap, VecDeque},
+    net::{SocketAddr, TcpListener},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
+        atomic::{AtomicBool, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-mod client_tcp;
 mod horizon;
-
-#[derive(Clone, Copy)]
-pub struct Echo {
-    pub nonce: u64,
-    pub arrived: Instant,
-    pub elapsed: Option<Duration>,
-}
-
-impl Echo {
-    fn now(nonce: u64) -> Self {
-        Self {
-            nonce,
-            arrived: Instant::now(),
-            elapsed: None,
-        }
-    }
-}
-
-type EchoSlot = Arc<Mutex<Option<Echo>>>;
-
-pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
 const DEFAULT_TCP_EGRESS_BPS: f64 = 1024. * 1024.;
 const MIN_TCP_EGRESS_BPS: f64 = 64. * 1024.;
 const MAX_TCP_EGRESS_BPS: f64 = 64. * 1024. * 1024.;
@@ -183,142 +162,6 @@ impl BulkBudget {
     }
 }
 
-pub fn is_terrain_message(m: &ServerMessage) -> bool {
-    matches!(
-        m,
-        ServerMessage::Horizon(..)
-            | ServerMessage::Chunk(_)
-            | ServerMessage::ChunkDelta { .. }
-            | ServerMessage::LocalChunk { .. }
-            | ServerMessage::ChunkLight(_)
-            | ServerMessage::LightReuse { .. }
-            | ServerMessage::LocalLight { .. }
-    )
-}
-
-type LocalOverflow = Arc<Mutex<VecDeque<ServerMessage>>>;
-
-pub enum ServerIo {
-    Tcp(Wire),
-    Local {
-        tx: SyncSender<ServerMessage>,
-        rx: Mutex<Receiver<ClientMessage>>,
-        echo: EchoSlot,
-        overflow: LocalOverflow,
-        terrain_inflight: Arc<AtomicUsize>,
-    },
-}
-impl ServerIo {
-    pub fn compress_output(&mut self) {
-        if let Self::Tcp(wire) = self {
-            wire.compress_output();
-        }
-    }
-    fn backlogged(&self) -> bool {
-        match self {
-            Self::Tcp(wire) => wire.backlogged(),
-            Self::Local { overflow, .. } => overflow.lock().is_ok_and(|p| !p.is_empty()),
-        }
-    }
-    fn terrain_backlogged(&self) -> bool {
-        match self {
-            Self::Tcp(wire) => wire.terrain_backlogged(),
-            Self::Local {
-                terrain_inflight, ..
-            } => terrain_inflight.load(Ordering::Acquire) >= LOCAL_TERRAIN_INFLIGHT_LIMIT,
-        }
-    }
-    fn send_counted(&mut self, m: &ServerMessage) -> Result<usize, String> {
-        self.send_message(m, true).map(|bytes| bytes.unwrap_or(0))
-    }
-    fn supports_local_share(&self) -> bool {
-        !cfg!(target_arch = "wasm32") && matches!(self, Self::Local { .. })
-    }
-    pub fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
-        match self {
-            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
-            Self::Local { rx, .. } => {
-                let rx = rx
-                    .get_mut()
-                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
-                let mut result = Vec::new();
-                for _ in 0..256 {
-                    match rx.try_recv() {
-                        Ok(m) => result.push(m),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
-                        Err(TryRecvError::Disconnected) => return Err("Disconnected".into()),
-                    }
-                }
-                Ok(result)
-            }
-        }
-    }
-    pub fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
-        match self {
-            Self::Tcp(w) => w.send_server(m).map(|_| ()).map_err(|e| e.to_string()),
-            Self::Local { .. } => self.send_counted(m).map(|_| ()),
-        }
-    }
-    /// Send a replaceable message (Snapshot/Pong), skipping it under local backpressure.
-    pub fn send_replaceable(&mut self, m: &ServerMessage) -> Result<bool, String> {
-        self.send_replaceable_counted(m).map(|sent| sent.is_some())
-    }
-    fn send_replaceable_counted(&mut self, m: &ServerMessage) -> Result<Option<usize>, String> {
-        self.send_message(m, false)
-    }
-    fn send_message(&mut self, m: &ServerMessage, reliable: bool) -> Result<Option<usize>, String> {
-        let (tx, echo, overflow, terrain_inflight) = match self {
-            Self::Tcp(w) => return w.send_server(m).map(Some).map_err(|e| e.to_string()),
-            Self::Local {
-                tx,
-                echo,
-                overflow,
-                terrain_inflight,
-                ..
-            } => (tx, echo, overflow, terrain_inflight),
-        };
-        let mut pending = overflow
-            .lock()
-            .map_err(|_| "Local transport overflow is poisoned".to_owned())?;
-        let message = if pending.is_empty() {
-            match tx.try_send(m.clone()) {
-                Ok(()) => {
-                    if is_terrain_message(m) {
-                        terrain_inflight.fetch_add(1, Ordering::AcqRel);
-                    }
-                    Self::record_echo(echo, m);
-                    return Ok(Some(0));
-                }
-                Err(TrySendError::Full(message)) => message,
-                Err(TrySendError::Disconnected(_)) => return Err("Disconnected".into()),
-            }
-        } else if Arc::strong_count(overflow) == 1 {
-            return Err("Disconnected".into());
-        } else if reliable {
-            m.clone()
-        } else {
-            Self::record_echo(echo, m);
-            return Ok(None);
-        };
-        Self::record_echo(echo, m);
-        if !reliable {
-            return Ok(None);
-        }
-        if is_terrain_message(m) {
-            terrain_inflight.fetch_add(1, Ordering::AcqRel);
-        }
-        pending.push_back(message);
-        Ok(Some(0))
-    }
-    fn record_echo(echo: &EchoSlot, m: &ServerMessage) {
-        if let ServerMessage::Pong { nonce } = *m
-            && let Ok(mut reply) = echo.lock()
-        {
-            *reply = Some(Echo::now(nonce));
-        }
-    }
-}
 const MAX_TCP_DEBRIS_PER_TICK: usize = 64;
 const MAX_TCP_EXPLOSION_PARTICLES_PER_TICK: usize = 512;
 
@@ -612,7 +455,7 @@ struct Peer {
     transport_packets: usize,
     transport_failed: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    management_challenge: Option<crate::server_management::Challenge>,
+    management_challenge: Option<sc_world::server_management::Challenge>,
     #[cfg(not(target_arch = "wasm32"))]
     remote_ip: Option<std::net::IpAddr>,
 }
@@ -1060,9 +903,9 @@ pub struct Runtime {
     pub error: Option<String>,
     _world_lock: Option<WorldLock>,
     #[cfg(not(target_arch = "wasm32"))]
-    management_key: Option<Arc<crate::server_management::ServerKey>>,
+    management_key: Option<Arc<sc_world::server_management::ServerKey>>,
     #[cfg(not(target_arch = "wasm32"))]
-    admin: Option<crate::server_management::AdminPassword>,
+    admin: Option<sc_world::server_management::AdminPassword>,
     #[cfg(not(target_arch = "wasm32"))]
     join_failures: HashMap<std::net::IpAddr, Instant>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1199,14 +1042,14 @@ impl Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn enable_management(
         &mut self,
-        key: Arc<crate::server_management::ServerKey>,
-        admin: crate::server_management::AdminPassword,
+        key: Arc<sc_world::server_management::ServerKey>,
+        admin: sc_world::server_management::AdminPassword,
     ) {
         self.enable_server_key(key);
         self.admin = Some(admin);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn enable_server_key(&mut self, key: Arc<crate::server_management::ServerKey>) {
+    pub fn enable_server_key(&mut self, key: Arc<sc_world::server_management::ServerKey>) {
         self.management_key = Some(key);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1357,7 +1200,7 @@ impl Runtime {
                     ClientMessage::InspectServer { version } if peer.id.is_none() => {
                         if version != VERSION {
                             let _ = peer.io.send(&ServerMessage::ServerInfo(
-                                crate::server_management::Status::new(None, None),
+                                sc_world::server_management::Status::new(None, None),
                             ));
                             dead.push(i);
                             break;
@@ -1366,7 +1209,7 @@ impl Runtime {
                             .management_key
                             .as_ref()
                             .and_then(|key| key.challenge().ok());
-                        let status = crate::server_management::Status::new(
+                        let status = sc_world::server_management::Status::new(
                             Some(self.core.online_info(self.admin.is_some())),
                             peer.management_challenge.clone(),
                         );
@@ -1398,7 +1241,7 @@ impl Runtime {
                     ClientMessage::ManageServer { ciphertext } if peer.id.is_none() => {
                         let challenge = peer.management_challenge.take();
                         let result = self.manage(challenge, &ciphertext);
-                        use crate::server_management::ManagementReply;
+                        use sc_world::server_management::ManagementReply;
                         let reset_peers = matches!(
                             result,
                             Ok(ManagementReply::Updated | ManagementReply::Deleted)
@@ -1444,7 +1287,7 @@ impl Runtime {
                         }
                         #[cfg(target_arch = "wasm32")]
                         let _ = join_password;
-                        if crate::server_connection::valid_name(&name)
+                        if sc_transport::server_connection::valid_name(&name)
                             && matches!(self.peers[i].io, ServerIo::Tcp(_))
                             && let Some(token) = token.as_deref()
                             && let Some(old) = self.stale_peer_for(token, &dead, &goodbyes)
@@ -2000,10 +1843,10 @@ impl Runtime {
 impl Runtime {
     fn manage(
         &mut self,
-        challenge: Option<crate::server_management::Challenge>,
+        challenge: Option<sc_world::server_management::Challenge>,
         ciphertext: &[u8],
-    ) -> Result<crate::server_management::ManagementReply, String> {
-        use crate::server_management::{Action, ManagementReply};
+    ) -> Result<sc_world::server_management::ManagementReply, String> {
+        use sc_world::server_management::{Action, ManagementReply};
         let key = self
             .management_key
             .as_ref()
@@ -2043,7 +1886,7 @@ impl Runtime {
                 self.authorize_management(&password)?;
                 let info = self.core.online_info(true);
                 Ok(ManagementReply::Authenticated(Box::new(
-                    crate::server_management::Status::new(Some(info), None),
+                    sc_world::server_management::Status::new(Some(info), None),
                 )))
             }
             Action::ListCharacters {
@@ -2134,13 +1977,13 @@ impl Runtime {
     fn authorize_join(
         &mut self,
         remote_ip: Option<std::net::IpAddr>,
-        challenge: Option<crate::server_management::Challenge>,
+        challenge: Option<sc_world::server_management::Challenge>,
         ciphertext: Option<&[u8]>,
     ) -> Result<(), String> {
         let policy = self.core.join_policy();
         let decrypted = if matches!(
             policy,
-            crate::server_management::JoinPolicy::PasswordRequired { .. }
+            sc_world::server_management::JoinPolicy::PasswordRequired { .. }
         ) {
             if let Some(ip) = remote_ip
                 && self
@@ -2346,258 +2189,71 @@ fn shutdown_report_preserves_the_save_result_after_a_reporter_panics() {
     );
 }
 
-pub enum ClientIo {
-    Tcp(Wire),
+fn collect_local_mods(
+    core: &Core,
+    disabled_client_mods: &BTreeSet<String>,
+) -> Result<Vec<sc_world::mods::ClientModMount>, String> {
+    let mut mounts: Vec<_> = core
+        .active_mods
+        .iter()
+        .map(sc_world::mods::LoadedMod::client_mount)
+        .collect();
     #[cfg(not(target_arch = "wasm32"))]
-    TcpWorker(client_tcp::Connection),
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    Web(crate::web_socket::Socket),
-    Local {
-        tx: SyncSender<ClientMessage>,
-        rx: Mutex<Receiver<ServerMessage>>,
-        echo: EchoSlot,
-        overflow: LocalOverflow,
-        terrain_inflight: Arc<AtomicUsize>,
-    },
-}
-impl ClientIo {
-    pub fn is_local(&self) -> bool {
-        match self {
-            Self::Local { .. } => true,
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(socket) => socket.is_local(),
-            _ => false,
-        }
-    }
-
-    pub fn defer_terrain(&self, count: usize) {
-        if let Self::Local {
-            terrain_inflight, ..
-        } = self
-            && count > 0
+    if let Some(mods_dir) = sc_world::mods::mods_dir_for_save(&core.storage.save) {
+        for client_mod in
+            sc_world::mods::discover_enabled_client_only_mods(&mods_dir, disabled_client_mods)?
         {
-            terrain_inflight.fetch_add(count, Ordering::AcqRel);
-        }
-    }
-
-    pub fn release_terrain(&self, count: usize) {
-        if let Self::Local {
-            terrain_inflight, ..
-        } = self
-            && count > 0
-        {
-            let _ = terrain_inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                Some(current.saturating_sub(count))
-            });
-        }
-    }
-    pub fn into_live(self) -> Result<Self, String> {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Tcp(wire) => client_tcp::Connection::start(wire).map(Self::TcpWorker),
-            io => Ok(io),
-        }
-    }
-
-    pub fn take_echo(&mut self) -> Option<Echo> {
-        match self {
-            Self::Tcp(_) => None,
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.take_echo(),
-            Self::Local { echo, .. } => echo.lock().ok()?.take(),
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(socket) => socket.take_echo(),
-        }
-    }
-
-    pub fn probe(&mut self, nonce: u32) -> Result<(), String> {
-        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        if let Self::Web(socket) = self {
-            return socket.probe(nonce);
-        }
-        self.send(&ClientMessage::Ping {
-            nonce: u64::from(nonce),
-        })
-    }
-
-    pub fn remote_address(&self) -> Option<SocketAddr> {
-        match self {
-            Self::Tcp(wire) => wire.peer_addr().ok(),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => Some(worker.address()),
-            Self::Local { .. } => None,
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(_) => None,
-        }
-    }
-
-    pub fn traffic(&self) -> Option<Traffic> {
-        match self {
-            Self::Tcp(wire) => Some(wire.traffic()),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => Some(worker.traffic()),
-            Self::Local { .. } => None,
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(_) => None,
-        }
-    }
-    pub fn connect(address: SocketAddr) -> Result<Self, String> {
-        Self::connect_with_timeout(address, Duration::from_secs(5))
-    }
-    pub fn connect_with_timeout(address: SocketAddr, timeout: Duration) -> Result<Self, String> {
-        let socket =
-            TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string())?;
-        let mut wire = Wire::new(socket).map_err(|e| e.to_string())?;
-        wire.allow_compressed_input();
-        Ok(Self::Tcp(wire))
-    }
-    pub fn send(&mut self, m: &ClientMessage) -> Result<(), String> {
-        match self {
-            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.send(m),
-            Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(socket) => socket.send(m),
-        }
-    }
-    pub fn receive(&mut self) -> Result<Vec<ServerMessage>, String> {
-        match self {
-            Self::Tcp(w) => w.receive_server().map_err(|e| e.to_string()),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.receive(),
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::Web(socket) => socket.receive(),
-            Self::Local {
-                rx,
-                overflow,
-                terrain_inflight,
-                ..
-            } => {
-                let rx = rx
-                    .get_mut()
-                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
-                let mut pending = overflow
-                    .lock()
-                    .map_err(|_| "Local transport overflow is poisoned".to_owned())?;
-                let mut result = Vec::new();
-                for _ in 0..256 {
-                    match rx.try_recv() {
-                        Ok(m) => result.push(m),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected)
-                            if result.is_empty() && pending.is_empty() =>
-                        {
-                            return Err("Server disconnected".into());
-                        }
-                        Err(TryRecvError::Disconnected) => break,
-                    }
-                }
-                let from_overflow = pending.len().min(256 - result.len());
-                result.extend(pending.drain(..from_overflow));
-                let terrain_received = result.iter().filter(|m| is_terrain_message(m)).count();
-                if terrain_received > 0 {
-                    let _ = terrain_inflight.fetch_update(
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                        |current| Some(current.saturating_sub(terrain_received)),
-                    );
-                }
-                Ok(result)
+            if !mounts.iter().any(|m| m.id == client_mod.id) {
+                mounts.push(client_mod);
             }
         }
     }
-}
-fn local_pair() -> (ServerIo, ClientIo) {
-    let (c_tx, s_rx) = mpsc::sync_channel(256);
-    let (s_tx, c_rx) = mpsc::sync_channel(256);
-    let echo = EchoSlot::default();
-    let overflow = LocalOverflow::default();
-    let terrain_inflight = Arc::new(AtomicUsize::new(0));
-    (
-        ServerIo::Local {
-            tx: s_tx,
-            rx: Mutex::new(s_rx),
-            echo: echo.clone(),
-            overflow: overflow.clone(),
-            terrain_inflight: terrain_inflight.clone(),
-        },
-        ClientIo::Local {
-            tx: c_tx,
-            rx: Mutex::new(c_rx),
-            echo,
-            overflow,
-            terrain_inflight,
-        },
-    )
+    #[cfg(target_arch = "wasm32")]
+    let _ = disabled_client_mods;
+    Ok(mounts)
 }
 
-pub struct LocalHost {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<Result<(), String>>>,
+pub fn start_local(
+    core: Core,
+    bind: Option<SocketAddr>,
+) -> Result<(LocalHost, ClientIo, Option<String>, Vec<sc_world::mods::ClientModMount>), String> {
+    let lease = WorldLock::acquire(&core.storage.save)?;
+    start_local_with_lock(core, bind, lease, &BTreeSet::new())
 }
-impl LocalHost {
-    pub fn start(
-        core: Core,
-        bind: Option<SocketAddr>,
-    ) -> Result<(Self, ClientIo, Option<String>), String> {
-        let lease = WorldLock::acquire(&core.storage.save)?;
-        Self::with_lock(core, bind, lease)
+
+pub fn start_local_with_lock(
+    mut core: Core,
+    bind: Option<SocketAddr>,
+    lease: WorldLock,
+    disabled_client_mods: &BTreeSet<String>,
+) -> Result<(LocalHost, ClientIo, Option<String>, Vec<sc_world::mods::ClientModMount>), String> {
+    let local_mods = collect_local_mods(&core, disabled_client_mods)?;
+    let resume = core
+        .local_owner
+        .and_then(|id| core.player(id))
+        .map(|a| a.token.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    let server_key = if bind.is_some() {
+        core.ensure_identity()?;
+        Some(Arc::new(sc_world::server_management::ServerKey::open(
+            &core.storage.save,
+        )?))
+    } else {
+        None
+    };
+    let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(key) = server_key {
+        runtime.enable_server_key(key);
+        runtime.enable_lan();
     }
-    pub fn with_lock(
-        mut core: Core,
-        bind: Option<SocketAddr>,
-        lease: WorldLock,
-    ) -> Result<(Self, ClientIo, Option<String>), String> {
-        let resume = core
-            .local_owner
-            .and_then(|id| core.player(id))
-            .map(|a| a.token.clone());
-        let stop = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
-        let server_key = if bind.is_some() {
-            core.ensure_identity()?;
-            Some(Arc::new(crate::server_management::ServerKey::open(
-                &core.storage.save,
-            )?))
-        } else {
-            None
-        };
-        let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(key) = server_key {
-            runtime.enable_server_key(key);
-            runtime.enable_lan();
-        }
-        let io = runtime.attach_local();
-        let thread = thread::Builder::new()
-            .name("Survivalcraft ServerApp".into())
-            .spawn(move || run(runtime, false))
-            .map_err(|e| e.to_string())?;
-        Ok((
-            Self {
-                stop,
-                thread: Some(thread),
-            },
-            io,
-            resume,
-        ))
-    }
-    pub fn shutdown(&mut self) -> Result<(), String> {
-        self.stop.store(true, Ordering::Release);
-        self.thread.take().map_or(Ok(()), |thread| {
-            thread
-                .join()
-                .map_err(|_| "Server thread panicked".to_owned())?
-        })
-    }
-}
-impl Drop for LocalHost {
-    fn drop(&mut self) {
-        if let Err(error) = self.shutdown() {
-            eprintln!("Server shutdown: {error}");
-        }
-    }
+    let io = runtime.attach_local();
+    let thread = thread::Builder::new()
+        .name("Survivalcraft ServerApp".into())
+        .spawn(move || run(runtime, false))
+        .map_err(|e| e.to_string())?;
+    Ok((LocalHost::from_thread(stop, thread), io, resume, local_mods))
 }
 
 #[cfg(test)]
@@ -2755,7 +2411,7 @@ mod transport_tests {
 
     pub(super) fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
-        let client = TcpStream::connect(listener.local_addr()?)?;
+        let client = std::net::TcpStream::connect(listener.local_addr()?)?;
         let (server, _) = listener.accept()?;
         Ok((
             ServerIo::Tcp(Wire::new(server)?),
@@ -2987,6 +2643,7 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
 #[cfg(test)]
 #[test]
 fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_disconnect() {
+    use sc_transport::transport::{LOCAL_TERRAIN_INFLIGHT_LIMIT, is_terrain_message};
     let (mut server, mut client) = local_pair();
     assert!(!server.terrain_backlogged());
     let chunk_msg = ServerMessage::LocalChunk {

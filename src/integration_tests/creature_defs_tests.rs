@@ -63,7 +63,7 @@ fn extended_creature_def_ticks_and_round_trips_over_tcp_and_world_session() {
     let (player_id, _) = core.join("Tester".into(), None).unwrap();
     core.local_owner = Some(player_id);
     let player_pos = core.player(player_id).unwrap().view.position;
-    let world_cred = sc_server::server_connection::world_credentials(dir.path(), core.world_id);
+    let world_cred = sc_transport::server_connection::world_credentials(dir.path(), core.world_id);
     std::fs::write(
         &world_cred,
         serde_json::to_vec(&core.player(player_id).unwrap().token).unwrap(),
@@ -1184,9 +1184,10 @@ fn fox_and_canyon_dual_mod_survival_and_handshake() {
         reloaded.simulation.terrain().landform_hash(),
         saved_landform_hash
     );
-    let (_, welcome) =
-        Client::local_locked_with_options(reloaded, None, lease, None, None, &Default::default())
+    let (host, io, resume, local_mods) =
+        sc_server::server::start_local_with_lock(reloaded, None, lease, &Default::default())
             .unwrap();
+    let (_, welcome) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(welcome.mods.iter().any(|m| m.id == "fox"));
     assert!(welcome.mods.iter().any(|m| m.id == "canyon"));
     assert!(welcome.creatures.iter().any(|c| c.name == "fox:Fox"));
@@ -1282,17 +1283,19 @@ fn library_selected_mods_draft_diagnosis_and_client_only_filter() {
     assert_eq!(modded.active_mods[0].manifest.id, "fox");
 
     // client_only mod mounts when enabled and is skipped when disabled.
-    let (_, welcome_on) =
-        Client::local_locked_with_options(modded, None, lease, None, None, &Default::default())
+    let (host, io, resume, local_mods) =
+        sc_server::server::start_local_with_lock(modded, None, lease, &Default::default())
             .unwrap();
+    let (_, welcome_on) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(welcome_on.mods.iter().any(|m| m.id == "ui_pack"));
     drop(welcome_on);
 
     let (modded, lease) = library.load(&save_path, base_catalog.clone()).unwrap();
     let disabled: std::collections::BTreeSet<String> =
         ["ui_pack".to_owned()].into_iter().collect();
-    let (_, welcome_off) =
-        Client::local_locked_with_options(modded, None, lease, None, None, &disabled).unwrap();
+    let (host, io, resume, local_mods) =
+        sc_server::server::start_local_with_lock(modded, None, lease, &disabled).unwrap();
+    let (_, welcome_off) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(!welcome_off.mods.iter().any(|m| m.id == "ui_pack"));
     drop(welcome_off);
 

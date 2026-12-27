@@ -1,9 +1,9 @@
 //! Session-local observations. Only accepted terrain replicas enter the pyramid.
 use bevy::prelude::{IVec2, default};
 #[cfg(not(target_arch = "wasm32"))]
-pub use sc_server::pyramid::delete_local;
-use sc_server::pyramid::{Batch, Namespace, Output, Snapshots, Store, Window};
-pub use sc_server::pyramid::{Tiles, namespace};
+pub use sc_transport::pyramid::delete_local;
+use sc_transport::pyramid::{Batch, Namespace, Output, Snapshots, Store, Window};
+pub use sc_transport::pyramid::{Tiles, namespace};
 use sc_world::{horizon::TileKey, terrain::Chunk};
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]

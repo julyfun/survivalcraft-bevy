@@ -48,4 +48,5 @@ workspace = true
 
 [dev-dependencies]
 sc-sim = { path = "../sc-sim" }
+sc-server = { path = "../sc-server" }
 tempfile = { workspace = true }

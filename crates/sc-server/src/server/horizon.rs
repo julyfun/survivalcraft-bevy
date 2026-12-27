@@ -1,5 +1,5 @@
 use super::*;
-use crate::pyramid;
+use sc_transport::pyramid;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPoolBuilder, futures::check_ready};
 use sc_world::{
     horizon::{FRAGMENT, IN_FLIGHT, LiveDistance, Reply, TileKey},
@@ -609,7 +609,7 @@ mod tests {
         before.load(key);
         assert!(before.fetch(key).is_some());
         std::thread::scope(|scope| {
-            let (resume, wait) = mpsc::channel();
+            let (resume, wait) = std::sync::mpsc::channel();
             let delayed = scope.spawn(move || {
                 wait.recv().unwrap();
                 write(80)

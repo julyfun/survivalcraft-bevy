@@ -110,6 +110,7 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
         }
     }
     const FORBIDDEN_NORMAL_DEPS: &[(&str, &[&str])] = &[
+        ("sc-client", &["sc-sim", "sc-server"]),
         ("sc-render", &["sc-sim", "sc-server"]),
         ("sc-ui-hud", &["sc-sim", "sc-server"]),
     ];

@@ -1531,14 +1531,13 @@ fn run_desktop(world: &mut World, request: Request) {
                     Some((name, female, skin, resume)) => (Some((name, female, skin)), resume),
                     None => (None, None),
                 };
-                Client::local_locked_with_options(
+                let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(
                     core,
                     bind,
                     lease,
-                    profile,
-                    resume_override,
                     &disabled_client_mods,
-                )
+                )?;
+                Client::connect_local(host, io, profile, resume_override.or(resume), local_mods)
                     .map(|connection| Job::World(Box::new(connection)))
             })();
             let _ = tx.send(result);
@@ -2049,7 +2048,7 @@ fn server_list(
             };
             list_hint(p, key);
         }
-        use sc_server::server_connection::Inspection;
+        use sc_transport::server_connection::Inspection;
         let green = Color::srgb_u8(124, 197, 114);
         let red = Color::srgb_u8(224, 108, 108);
         let incompatible = locale.text("ui-server-version-incompatible");
@@ -2974,7 +2973,7 @@ fn activate(
             if let Some(directory) = directory.as_deref_mut() {
                 let root = &browser.library.root;
                 let result = if *action == Action::AddServer {
-                    sc_server::server_connection::address(&browser.server_address)
+                    sc_transport::server_connection::address(&browser.server_address)
                         .map_err(str::to_owned)
                         .and_then(|address| directory.add(root, address))
                 } else {
@@ -3105,7 +3104,7 @@ fn activate(
         Action::PlayerPlay if game.page == Page::PlayerSetup => {
             if let Some(form) = browser.player_setup.clone() {
                 let trimmed = form.name.trim();
-                if !sc_server::server_connection::valid_name(trimmed) {
+                if !sc_transport::server_connection::valid_name(trimmed) {
                     browser.error = "ui-server-invalid-player".into();
                 } else {
                     browser.error.clear();
@@ -3524,7 +3523,7 @@ fn edit_player(
 ) -> Result<(), String> {
     let form = browser.player_setup.as_ref().ok_or("Unknown player")?;
     let name = form.name.trim();
-    if !delete && !sc_server::server_connection::valid_name(name) {
+    if !delete && !sc_transport::server_connection::valid_name(name) {
         return Err("ui-server-invalid-player".into());
     }
     match form.target {
@@ -3572,7 +3571,7 @@ fn play_server(
         }
         Some(JoinAccess::PasswordRequired) => {
             #[cfg(not(target_arch = "wasm32"))]
-            if sc_server::server_connection::read_join_password(
+            if sc_transport::server_connection::read_join_password(
                 &target.credentials(&browser.library.root),
             )
             .is_some()
@@ -4370,7 +4369,7 @@ mod loading_tests {
             directory.selected = Some(address);
             directory.online.insert(
                 address,
-                sc_server::server_connection::Inspection::from_status(Status::new(
+                sc_transport::server_connection::Inspection::from_status(Status::new(
                     Some(world),
                     None,
                 )),
@@ -4426,7 +4425,7 @@ mod loading_tests {
             directory.selected = Some(address);
             directory.online.insert(
                 address,
-                sc_server::server_connection::Inspection::Compatible(Box::new(
+                sc_transport::server_connection::Inspection::Compatible(Box::new(
                     sc_world::server_management::Status::new(None, None),
                 )),
             );

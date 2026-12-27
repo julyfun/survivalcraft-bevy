@@ -7,12 +7,12 @@ use sc_client::{
 };
 use sc_render::world_ready::Bridge;
 use crate::{server_directory::ServerTarget, world_menu::JoinProfile};
-use sc_server::server::ClientIo;
-pub use sc_server::web_socket::{
+use sc_transport::transport::ClientIo;
+pub use sc_transport::web_socket::{
     RECEIVE_BUDGET, Socket, canvas_focused, clear_token, protect, receive_pong,
     request_pointer_capture, stored_token,
 };
-use sc_server::web_socket::save_token;
+use sc_transport::web_socket::save_token;
 use sc_ui_hud::web_error_ui as error_ui;
 use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
 use std::{net::SocketAddr, time::Duration};
@@ -135,7 +135,7 @@ impl Join {
                     if !self.join_password.is_empty() || has_token {
                         let challenge = status.challenge.ok_or("ui-server-management-unavailable")?;
                         let (_, route, _) = self.server.as_ref().ok_or("ui-server-world-missing")?;
-                        sc_server::web_socket::trust_key(route, &challenge)?;
+                        sc_transport::web_socket::trust_key(route, &challenge)?;
                         let sealed = if !self.join_password.is_empty() {
                             Some(sc_world::server_management::seal_join_password(
                                 challenge,

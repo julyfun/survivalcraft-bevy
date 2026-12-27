@@ -41,7 +41,7 @@ pub fn namespace(
 
 #[derive(Default)]
 pub struct Store {
-    pub(crate) tiles: Tiles,
+    pub tiles: Tiles,
     window: HashSet<TileKey>,
     revision: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -69,17 +69,17 @@ impl Store {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn server(_: &std::path::Path, _: [u8; 16], _: [u8; 32]) -> Self {
+    pub fn server(_: &std::path::Path, _: [u8; 16], _: [u8; 32]) -> Self {
         Self::default()
     }
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn flush(&mut self) {}
+    pub fn flush(&mut self) {}
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self::default();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn server(path: &std::path::Path, id: [u8; 16], landform_hash: [u8; 32]) -> Self {
+    pub fn server(path: &std::path::Path, id: [u8; 16], landform_hash: [u8; 32]) -> Self {
         let mut ns = [0; 49];
         ns[0] = 4;
         ns[1..17].copy_from_slice(&id);
@@ -127,7 +127,7 @@ impl Store {
         );
     }
 
-    pub(crate) fn load(&mut self, key: TileKey) {
+    pub fn load(&mut self, key: TileKey) {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.tiles.contains_key(&key)
             && let Some(db) = &mut self.disk
@@ -223,7 +223,7 @@ impl Store {
         }
     }
 
-    pub(crate) fn fetch(&mut self, key: TileKey) -> Option<Arc<Tile>> {
+    pub fn fetch(&mut self, key: TileKey) -> Option<Arc<Tile>> {
         let tile = self.tiles.get(&key)?.clone();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(db) = &mut self.disk {

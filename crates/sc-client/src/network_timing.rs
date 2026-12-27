@@ -31,7 +31,7 @@ impl RoundTrip {
         self.next = now + 1.;
         Some(self.serial)
     }
-    pub fn receive(&mut self, echo: sc_server::server::Echo) {
+    pub fn receive(&mut self, echo: sc_transport::transport::Echo) {
         let now = echo
             .arrived
             .saturating_duration_since(self.origin)

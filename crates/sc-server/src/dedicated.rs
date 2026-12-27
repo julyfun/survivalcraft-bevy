@@ -7,7 +7,7 @@ use sc_world::{
 };
 use crate::server;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::server_management::AdminPassword;
+use sc_world::server_management::AdminPassword;
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{

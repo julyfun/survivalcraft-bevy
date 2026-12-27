@@ -288,7 +288,8 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     assert!(WorldLock::acquire(&path).is_err());
     assert!(library.load(&path, catalog()).is_err());
     assert!(library.delete(&library.list().unwrap()[0]).is_err());
-    let (mut client, welcome) = Client::local_locked(core, None, lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, None, lease, &Default::default()).unwrap();
+    let (mut client, welcome) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     let owner = client.id;
     assert_eq!(welcome.rules.name, "Alpha");
     assert_eq!(welcome.rules.mode, Mode::Survival);
@@ -330,7 +331,8 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     let (loaded, lease) = library.load(&path, catalog()).unwrap();
     assert_eq!(loaded.simulation.seed(), 1552);
     assert_eq!(loaded.rules().name, "Alpha");
-    let (mut resumed, welcome) = Client::local_locked(loaded, None, lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(loaded, None, lease, &Default::default()).unwrap();
+    let (mut resumed, welcome) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert_eq!(resumed.id, owner);
     assert_eq!(
         welcome.you.inventory,
@@ -351,7 +353,8 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
             .ends_with("Worlds/World1/world.server.json")
     );
     assert_eq!(beta.simulation.seed(), 0);
-    let (mut creative, welcome) = Client::local_locked(beta, None, lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(beta, None, lease, &Default::default()).unwrap();
+    let (mut creative, welcome) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(welcome.you.inventory.creative);
     creative.shutdown().unwrap();
     assert_eq!(library.list().unwrap().len(), 2);
@@ -421,7 +424,7 @@ fn world_library_rejects_settings_drift_and_unsupported_versions() {
 #[test]
 fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
-    use sc_server::server::ClientIo;
+    use sc_transport::transport::ClientIo;
     let directory = tempfile::tempdir().unwrap();
     let library = Library {
         root: directory.path().into(),
@@ -437,7 +440,8 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let (mut owner, welcome) = Client::local_locked(core, Some(address), lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address), lease, &Default::default()).unwrap();
+    let (mut owner, welcome) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(!welcome.rules.friendly_fire);
     assert_eq!(welcome.replica(&catalog()).continent().ocean_level(), 67);
     let mut peers = Vec::new();
@@ -502,7 +506,8 @@ fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() 
         .create(settings("Failure", 2, "42"), None, &std::collections::BTreeSet::new(), catalog(), 999)
         .unwrap();
     let path = core.storage.save.clone();
-    let (mut client, _) = Client::local_locked(core, None, lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, None, lease, &Default::default()).unwrap();
+    let (mut client, _) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     // Private fault injection at the filesystem boundary, not the simulation:
     // atomic rename cannot replace a directory with a saved world file.
     fs::remove_file(&path).unwrap();
@@ -514,7 +519,7 @@ fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() 
 
 #[test]
 fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
-    use sc_server::server_connection;
+    use sc_transport::server_connection;
     use sc_world::server_management::JoinAccess;
 
     let directory = tempfile::tempdir().unwrap();
@@ -531,7 +536,8 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let (mut owner, _) = Client::local_locked(core, Some(address), lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address), lease, &Default::default()).unwrap();
+    let (mut owner, _) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
 
     let guest_dir = tempfile::tempdir().unwrap();
     let creds = server_connection::server_credentials(guest_dir.path(), address);
@@ -673,7 +679,8 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address2 = listener.local_addr().unwrap();
     drop(listener);
-    let (mut owner2, _) = Client::local_locked(core, Some(address2), lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address2), lease, &Default::default()).unwrap();
+    let (mut owner2, _) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
 
     // Cached old password fails and gets cleared automatically.
     let err = Client::remote_with_join_password(

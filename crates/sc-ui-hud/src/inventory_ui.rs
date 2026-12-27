@@ -1351,7 +1351,15 @@ mod tests {
         inv.add_slot(0, 9, 5);
         inv.add_slot(2, 9, 39);
         core.put_player(fixture_player.view.id, fixture_player);
-        let (client, welcome) = Client::local(core, None).unwrap();
+        let (host, io, resume, local_mods) = sc_server::server::start_local(core, None).unwrap();
+        let (client, welcome) = Client::connect_local(
+            host,
+            io,
+            Some(("Player".into(), false, String::new())),
+            resume,
+            local_mods,
+        )
+        .unwrap();
         let game = Session {
             allow_intro: false,
             page: Page::Craft,

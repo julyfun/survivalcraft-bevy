@@ -65,7 +65,8 @@ use sc_world::{
     terrain::{Terrain, key},
 };
 use sc_client::client::apply_chunk;
-use sc_server::server::{ClientIo, Runtime};
+use sc_server::server::Runtime;
+use sc_transport::transport::ClientIo;
 use bevy::math::{IVec2, IVec3, Vec3};
 pub use feeding_scenarios::verify as feeding;
 use std::{
@@ -1300,7 +1301,7 @@ fn malformed_transport() -> Result<serde_json::Value, String> {
     let mut oversized =
         std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
     oversized
-        .write_all(&((sc_server::wire::MAX_FRAME + 1) as u32).to_le_bytes())
+        .write_all(&((sc_transport::wire::MAX_FRAME + 1) as u32).to_le_bytes())
         .map_err(|e| e.to_string())?;
     let mut invalid =
         std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
@@ -1329,7 +1330,7 @@ fn framing_and_startup() -> Result<serde_json::Value, String> {
     let mut sender =
         TcpStream::connect(listener.local_addr().unwrap()).map_err(|e| e.to_string())?;
     let (socket, _) = listener.accept().map_err(|e| e.to_string())?;
-    let mut receiver = sc_server::wire::Wire::new(socket).map_err(|e| e.to_string())?;
+    let mut receiver = sc_transport::wire::Wire::new(socket).map_err(|e| e.to_string())?;
     let body = serde_json::to_vec(&ClientMessage::Goodbye).unwrap();
     let mut frame = (body.len() as u32).to_le_bytes().to_vec();
     frame.extend(body);

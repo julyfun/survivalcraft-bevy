@@ -107,7 +107,7 @@ pub struct DirectoryResponse {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn remaining_until(deadline: std::time::Instant) -> Result<std::time::Duration, String> {
+pub fn remaining_until(deadline: std::time::Instant) -> Result<std::time::Duration, String> {
     deadline
         .checked_duration_since(std::time::Instant::now())
         .filter(|duration| !duration.is_zero())
@@ -115,7 +115,7 @@ pub(crate) fn remaining_until(deadline: std::time::Instant) -> Result<std::time:
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn wire_send_and_flush<T: serde::Serialize>(
+pub fn wire_send_and_flush<T: serde::Serialize>(
     wire: &mut crate::wire::Wire,
     value: &T,
     deadline: std::time::Instant,
@@ -132,7 +132,7 @@ pub(crate) fn wire_send_and_flush<T: serde::Serialize>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn wire_receive_one<T: serde::de::DeserializeOwned>(
+pub fn wire_receive_one<T: serde::de::DeserializeOwned>(
     wire: &mut crate::wire::Wire,
     deadline: std::time::Instant,
 ) -> Result<T, String> {
@@ -180,13 +180,13 @@ pub fn list_servers_with_timeout(
 /// Result of inspecting a server's protocol compatibility and status.
 #[derive(Clone, Debug)]
 pub enum Inspection {
-    Compatible(Box<crate::server_management::Status>),
+    Compatible(Box<sc_world::server_management::Status>),
     Incompatible(u32),
     LegacyIncompatible,
 }
 
 impl Inspection {
-    pub fn from_status(status: crate::server_management::Status) -> Self {
+    pub fn from_status(status: sc_world::server_management::Status) -> Self {
         if status.version == sc_world::protocol::VERSION {
             Self::Compatible(Box::new(status))
         } else {
@@ -194,7 +194,7 @@ impl Inspection {
         }
     }
 
-    pub fn compatible(&self) -> Option<&crate::server_management::Status> {
+    pub fn compatible(&self) -> Option<&sc_world::server_management::Status> {
         match self {
             Self::Compatible(status) => Some(status),
             Self::Incompatible(_) | Self::LegacyIncompatible => None,
@@ -214,7 +214,7 @@ pub fn inspect_with_timeout(
 ) -> Result<Inspection, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let deadline = std::time::Instant::now() + timeout;
-    let mut io = crate::server::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
+    let mut io = crate::transport::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
     io.send(&ClientMessage::InspectServer { version: VERSION })?;
     match exchange_until(&mut io, deadline, |message| match message {
         ServerMessage::ServerInfo(status) => Some(Inspection::from_status(status)),
@@ -230,12 +230,12 @@ pub fn inspect_with_timeout(
 pub fn manage(
     address: SocketAddr,
     credentials: &Path,
-    action: crate::server_management::Action,
-) -> Result<crate::server_management::ManagementReply, String> {
+    action: sc_world::server_management::Action,
+) -> Result<sc_world::server_management::ManagementReply, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
-    let mut io = crate::server::ClientIo::connect(address)?;
+    let mut io = crate::transport::ClientIo::connect(address)?;
     io.send(&ClientMessage::InspectServer { version: VERSION })?;
-    let timeout = if matches!(action, crate::server_management::Action::Create { .. }) {
+    let timeout = if matches!(action, sc_world::server_management::Action::Create { .. }) {
         std::time::Duration::from_secs(30)
     } else {
         std::time::Duration::from_secs(10)
@@ -255,7 +255,7 @@ pub fn manage(
     )??;
     trust_key(credentials, challenge.key)?;
     io.send(&ClientMessage::ManageServer {
-        ciphertext: crate::server_management::seal(challenge, action)?,
+        ciphertext: sc_world::server_management::seal(challenge, action)?,
     })?;
     exchange_until(
         &mut io,
@@ -269,7 +269,7 @@ pub fn manage(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn exchange_until<T>(
-    io: &mut crate::server::ClientIo,
+    io: &mut crate::transport::ClientIo,
     deadline: std::time::Instant,
     mut select: impl FnMut(sc_world::protocol::ServerMessage) -> Option<T>,
 ) -> Result<T, String> {
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn inspect_classifies_incompatible_and_legacy_servers_and_manage_rejects_mismatch() {
         let other = VERSION.wrapping_sub(1);
-        let status = crate::server_management::Status {
+        let status = sc_world::server_management::Status {
             capabilities: Default::default(),
             version: other,
             world: None,
@@ -336,7 +336,7 @@ mod tests {
         let err = manage(
             addr,
             &dir.path().join("creds.json"),
-            crate::server_management::Action::DeleteWorld {
+            sc_world::server_management::Action::DeleteWorld {
                 world: [0; 16],
                 password: "password".into(),
             },

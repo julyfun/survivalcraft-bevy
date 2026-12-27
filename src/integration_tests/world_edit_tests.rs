@@ -282,7 +282,8 @@ fn world_edit_lock_is_enforced_by_the_running_server() {
     let path = create(&library, 2);
     let draft = library.properties(&path, &catalog()).unwrap();
     let (core, lease) = library.load(&path, catalog()).unwrap();
-    let (mut client, _) = Client::local_locked(core, None, lease).unwrap();
+    let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, None, lease, &Default::default()).unwrap();
+    let (mut client, _) = Client::connect_local(host, io, None, resume, local_mods).unwrap();
     assert!(library.properties(&path, &catalog()).is_err());
     assert!(
         library

@@ -6,6 +6,7 @@ members = [
     "crates/sc-electric",
     "crates/sc-world",
     "crates/sc-sim",
+    "crates/sc-transport",
     "crates/sc-server",
     "crates/sc-audio",
     "crates/sc-i18n",
@@ -160,6 +161,7 @@ web-preview = [
     "sc-core/web-preview",
     "sc-world/web-preview",
     "sc-sim/web-preview",
+    "sc-transport/web-preview",
     "sc-server/web-preview",
     "sc-audio/web-preview",
     "sc-client/web-preview",
@@ -175,6 +177,7 @@ sc-core = { path = "crates/sc-core" }
 sc-electric = { path = "crates/sc-electric" }
 sc-world = { path = "crates/sc-world" }
 sc-sim = { path = "crates/sc-sim" }
+sc-transport = { path = "crates/sc-transport" }
 sc-server = { path = "crates/sc-server" }
 sc-audio = { path = "crates/sc-audio", optional = true }
 sc-i18n = { path = "crates/sc-i18n", optional = true }

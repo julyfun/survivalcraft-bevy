@@ -9,12 +9,13 @@ doctest = false
 
 [features]
 dev = ["bevy/dynamic_linking"]
-web-preview = []
+web-preview = ["sc-transport/web-preview"]
 
 [dependencies]
 sc-core = { path = "../sc-core" }
 sc-world = { path = "../sc-world" }
 sc-sim = { path = "../sc-sim" }
+sc-transport = { path = "../sc-transport" }
 sc-server = { path = "../sc-server" }
 sc-i18n = { path = "../sc-i18n" }
 sc-client = { path = "../sc-client" }

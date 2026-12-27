@@ -356,7 +356,8 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
 #[test]
 fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     use sc_world::protocol::{ClientMessage, Input, Intent, ServerMessage, Target, VERSION};
-    use sc_server::server::{ClientIo, Runtime};
+    use sc_server::server::Runtime;
+    use sc_transport::transport::ClientIo;
     use std::{
         sync::{Arc, atomic::AtomicBool},
         time::{Duration, Instant},

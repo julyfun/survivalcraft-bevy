@@ -144,7 +144,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 let (client, welcome) = if tcp {
                     let credentials = dir.path().join("identity.json");
                     let world_cred =
-                        sc_server::server_connection::world_credentials(dir.path(), core.world_id);
+                        sc_transport::server_connection::world_credentials(dir.path(), core.world_id);
                     std::fs::write(
                         &world_cred,
                         serde_json::to_vec(&core.player(id).unwrap().token).unwrap(),
@@ -163,7 +163,8 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                     server = Some((stop, thread));
                     Client::remote(addr, "UI".into(), &credentials).unwrap()
                 } else {
-                    Client::local(core, None).unwrap()
+                    let (host, io, resume, local_mods) = sc_server::server::start_local(core, None).unwrap();
+                    Client::connect_local(host, io, Some(("Player".into(), false, String::new())), resume, local_mods).unwrap()
                 };
                 let mut game = Session::from_welcome(&welcome);
                 game.page = Page::Stats;

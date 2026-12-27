@@ -66,7 +66,7 @@ mod tests {
 
 mod server_connection_inline_tests {
     #[allow(unused_imports)]
-    use sc_server::server_connection::*;
+    use sc_transport::server_connection::*;
     use std::path::Path;
 mod tests {
     use super::*;
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(welcome.seed, 42);
         let id = first.id;
         let world_key =
-            sc_server::server_connection::world_credentials(local.path(), welcome.world_id);
+            sc_transport::server_connection::world_credentials(local.path(), welcome.world_id);
         let token = std::fs::read(&world_key).unwrap();
         assert!(
             sc_server::world_library::Library {
