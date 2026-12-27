@@ -491,7 +491,7 @@ impl Core {
         mod_source: ModSource<'_>,
     ) -> Result<Self, String> {
         let continent = terrain_settings(continent, config.flat)?;
-        let active_mods = {
+        let active_mods: Vec<sc_world::mods::LoadedMod> = {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 match sc_world::mods::mods_dir_for_save(&config.save) {

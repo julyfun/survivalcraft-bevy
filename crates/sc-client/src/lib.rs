@@ -1,7 +1,6 @@
 //! Workspace crate `sc-client`.
 #![allow(dead_code, reason = "Workspace crate exposes shared items to downstream crates")]
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod asset_pack;
 pub mod bridge;
 pub mod camera_motion;

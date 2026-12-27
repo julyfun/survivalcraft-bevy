@@ -54,6 +54,7 @@ impl State {
         items
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn verify() -> Result<serde_json::Value, String> {
     use std::io::Read;
     #[derive(Deserialize)]

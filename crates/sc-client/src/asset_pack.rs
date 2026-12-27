@@ -1,4 +1,5 @@
 //! Optional runtime overrides for presentation assets and namespaced mod assets.
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::asset::{
     AssetApp,
     io::{
@@ -6,7 +7,9 @@ use bevy::asset::{
         VecReader, file::FileAssetReader,
     },
 };
-use bevy::prelude::{App, Resource};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::prelude::App;
+use bevy::prelude::Resource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -328,12 +331,14 @@ impl ModAssetRoots {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ReaderStack {
     base: FileAssetReader,
     packs: AssetPackRoots,
     mods: ModAssetRoots,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AssetReader for ReaderStack {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
         if let Some(mod_file) = self.mods.resolve(path) {
@@ -363,6 +368,7 @@ impl AssetReader for ReaderStack {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install_with_mods(
     app: &mut App,
     base: PathBuf,
