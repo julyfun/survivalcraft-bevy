@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 89;
+pub const VERSION: u32 = 90;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -88,7 +88,19 @@ pub struct Input {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub enum DetachTarget {
+    Slot { to: u8 },
+    WorldDrop { direction: [f32; 3] },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Intent {
+    DetachAttachment {
+        slot: u8,
+        expected: crate::inventory::Slot,
+        target: DetachTarget,
+    },
     EditPiston {
         target: EditTarget,
         settings: sc_core::piston::PistonSettings,

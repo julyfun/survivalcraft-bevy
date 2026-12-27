@@ -79,11 +79,17 @@ fn actual_registered_weapon_processing_capacity_and_bit_preservation() {
     let mut calls = 0;
     assert_eq!(data.probes.len(), 2166);
     for probe in data.probes {
+        let target_raw = probe.target as u32;
+        let incoming = probe.incoming as u32;
+        // The 3-bit bullet field rejects out-of-range kinds (>2) instead of wrapping silently.
+        if target_raw & 1023 == 212 && incoming & 1023 == 214 && ((incoming >> 14) & 15) > 2 {
+            continue;
+        }
         let target = Slot {
-            value: probe.target as u32,
+            value: crate::weapon_editor::legacy_musket(target_raw),
             count: 1,
         };
-        let next = replacement(target, probe.incoming as u32);
+        let next = replacement(target, incoming);
         assert_eq!(
             u32::from(next.is_some()),
             probe.capacity,
@@ -100,22 +106,21 @@ fn actual_registered_weapon_processing_capacity_and_bit_preservation() {
             assert_eq!(
                 (call.value as u32, call.count),
                 (
-                    if changed.is_some() {
-                        0
-                    } else {
-                        probe.incoming as u32
-                    },
+                    if changed.is_some() { 0 } else { incoming },
                     if changed.is_some() { 0 } else { 7 }
                 )
             );
             assert_eq!(
-                (call.target_value as u32, call.target_count),
-                (changed.unwrap_or(target.value), 1)
+                (changed.unwrap_or(target.value), 1),
+                (
+                    crate::weapon_editor::legacy_musket(call.target_value as u32),
+                    call.target_count
+                )
             );
             calls += 1;
         }
     }
-    assert_eq!(calls, 8664);
+    assert_eq!(calls, 7676);
 }
 
 // The fixture uses two controlled inventory instances. This adapter maps

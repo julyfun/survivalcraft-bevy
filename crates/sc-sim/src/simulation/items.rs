@@ -453,6 +453,30 @@ pub(super) fn apply_pickable_dynamics(
     });
 }
 
+/// Shared tool-wear helper: damages `slot` and returns a salvaged mounted attachment
+/// drop `(value, position, velocity)` if the outer item broke while carrying one.
+#[expect(clippy::too_many_arguments, reason = "shared authority wear and salvage helper")]
+pub(super) fn damage_selected_with_salvage(
+    inventory: &mut sc_world::inventory::Inventory,
+    slot: usize,
+    count: u32,
+    profiles: &sc_world::item_damage::Profiles,
+    seed: u32,
+    tick: u64,
+    player_id: PlayerId,
+    body: &sc_world::locomotion::Body,
+    yaw: f32,
+) -> Option<(u32, [f32; 3], [f32; 3])> {
+    let mut rng = sc_core::noise::Random::new(seed ^ tick as u32 ^ player_id as u32);
+    let broken = sc_world::item_damage::active_with(inventory, slot, count, profiles, &mut rng)?;
+    let (_, salvaged) = sc_world::plugin_items::detach_attachment(broken)?;
+    let forward = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+    let position = Vec3::from_array(body.position)
+        + Vec3::Y * (body.height() * 0.66)
+        + forward * 0.25;
+    Some((salvaged, position.to_array(), (forward * 2.).to_array()))
+}
+
 pub(super) fn spawn_pickable(
     world: &mut World,
     value: u32,

@@ -42,6 +42,20 @@ pub fn instruction(value: u32) -> Instruction {
 pub fn can_pull(value: u32) -> bool {
     value & 1023 == 200 && ((value >> 14) & 15 < 15 || (value >> 14) & 0xf0 == 0)
 }
+/// Convert frozen legacy musket bit layout (`bullet@4..8, wear@8..15`) to the contiguous layout.
+#[cfg(test)]
+pub(crate) fn legacy_musket(value: u32) -> u32 {
+    if value & 1023 != 212 {
+        return value;
+    }
+    let data = value >> 14;
+    let load_hammer = data & 7;
+    let bullet = (data >> 4) & 7;
+    let wear = (data >> 8) & 127;
+    let unused_top = (data >> 16) & 3;
+    (value & 0x3fff) | ((load_hammer | (bullet << 3) | (wear << 6) | (unused_top << 13)) << 14)
+}
+
 pub fn transition(value: u32, action: CrossbowAction) -> Result<u32, &'static str> {
     if value & 1023 != 200 {
         return Err("Item is not a crossbow");

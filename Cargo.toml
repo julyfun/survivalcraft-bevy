@@ -19,6 +19,7 @@ members = [
     "crates/sc-complex",
     "crates/sc-modhost",
     "crates/sc-wind",
+    "crates/sc-sniper-scope",
     "crates/sc-worldmap",
 ]
 resolver = "3"
@@ -105,14 +106,16 @@ required-features = ["server"]
 test = false
 
 [features]
-default = ["client", "dawnlight", "complex", "worldmap", "modhost"]
+default = ["client", "dawnlight", "complex", "worldmap", "modhost", "sniper-scope"]
 dawnlight = ["client", "dep:sc-dawnlight"]
 complex = ["client", "dep:sc-complex"]
 worldmap = ["client", "dep:sc-worldmap"]
 modhost = ["dep:sc-modhost"]
 wind = ["dep:sc-wind"]
+sniper-scope = ["dep:sc-sniper-scope"]
 client = [
     "sc-wind?/client",
+    "sc-sniper-scope?/client",
     "dep:sc-audio",
     "dep:sc-i18n",
     "dep:sc-client",
@@ -170,7 +173,7 @@ web-preview = [
     "sc-ui-menu/web-preview",
 ]
 # Use `cargo dev` for fast iteration. Release builds keep Bevy statically linked.
-dev = ["client", "validation", "modhost", "bevy/dynamic_linking"]
+dev = ["client", "validation", "modhost", "sniper-scope", "bevy/dynamic_linking"]
 
 [dependencies]
 sc-core = { path = "crates/sc-core" }
@@ -191,6 +194,7 @@ sc-complex = { path = "crates/sc-complex", optional = true }
 sc-worldmap = { path = "crates/sc-worldmap", optional = true }
 sc-modhost = { path = "crates/sc-modhost", optional = true }
 sc-wind = { path = "crates/sc-wind", optional = true }
+sc-sniper-scope = { path = "crates/sc-sniper-scope", optional = true }
 
 bevy = { workspace = true }
 serde = { workspace = true }

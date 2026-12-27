@@ -9,6 +9,9 @@ pub fn replacement(target: Slot, incoming: u32) -> Option<u32> {
     if target.count == 0 {
         return None;
     }
+    if let Some(installed) = crate::plugin_items::install_attachment(target, incoming) {
+        return Some(installed);
+    }
     let mut data = target.value >> 14;
     let contents = target.value & 1023;
     let source = incoming & 1023;
@@ -26,11 +29,14 @@ pub fn replacement(target: Slot, incoming: u32) -> Option<u32> {
                 return None;
             }
             let bullet = if state == 2 {
-                ((kind + 1) & 15) << 4
+                if kind > 2 {
+                    return None;
+                }
+                (kind + 1) << 3
             } else {
                 0
             };
-            data = (data & !0xf3) | (state + 1) | bullet;
+            data = (data & !0x3b) | (state + 1) | bullet;
         }
         _ => return None,
     }

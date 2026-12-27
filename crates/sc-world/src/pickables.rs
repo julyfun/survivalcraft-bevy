@@ -59,10 +59,14 @@ pub fn properties(value: u32) -> &'static Properties {
         category_mask: 0,
         non_food_mask: 0,
     };
+    let id = (value & 1023) as u16;
+    if let Some(custom) = crate::plugin_items::pickable_properties(id) {
+        return custom;
+    }
     TABLE
         .get()
         .ok()
-        .and_then(|table| table.items.get((value & 1023) as usize))
+        .and_then(|table| table.items.get(usize::from(id)))
         .unwrap_or(&DEFAULT)
 }
 fn lifetime(value: u32, population: usize) -> f32 {

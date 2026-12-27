@@ -75,6 +75,15 @@ pub fn operation(intent: &Intent) -> Option<Operation> {
             category: usize::from(*category),
             page: usize::from(*page),
         },
+        Intent::DetachAttachment {
+            slot,
+            expected,
+            target,
+        } => Operation::DetachAttachment {
+            slot: usize::from(*slot),
+            expected: *expected,
+            target: target.clone(),
+        },
         Intent::CrossbowDraw {
             slot,
             expected,
@@ -118,6 +127,13 @@ impl Core {
         }
         if let Operation::WorldDrop(request) = &operation {
             request.validate()?;
+        }
+        if let Operation::DetachAttachment {
+            target: sc_world::protocol::DetachTarget::WorldDrop { direction },
+            ..
+        } = &operation
+        {
+            inventories::drops::validate_direction(*direction)?;
         }
         if !self.player(id).is_some() {
             return Err("Unknown player".into());

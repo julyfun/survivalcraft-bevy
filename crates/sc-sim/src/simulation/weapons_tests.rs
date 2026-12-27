@@ -165,7 +165,7 @@ fn ecs_obstructed_muzzle_retains_arrow_and_id_but_preserves_draw_wear_and_rng() 
 
 #[test]
 fn ecs_shotgun_creates_eight_owned_pellets_then_ordered_sound_noise_smoke() {
-    let (mut app, actor) = fixture(212 | ((3 | 4 | (2 << 4)) << 14));
+    let (mut app, actor) = fixture(212 | ((3 | 4 | (2 << 3)) << 14));
     let (expected, random, expected_shots) = weapon_oracle(&app, &actor);
     let id = spawn_player(app.world_mut(), actor, true).unwrap();
     assert!(run(&mut app, Operation::Update));

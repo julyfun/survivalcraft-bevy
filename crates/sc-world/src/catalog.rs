@@ -220,7 +220,7 @@ impl Catalog {
         }
         let original: OriginalRecipes =
             serde_json::from_str(include_str!("../../../data/crafting-recipes24.json"))?;
-        let recipes = original
+        let mut recipes: Vec<Recipe> = original
             .recipes
             .into_iter()
             .enumerate()
@@ -239,6 +239,7 @@ impl Catalog {
                 message: r.message,
             })
             .collect();
+        crate::plugin_items::append_catalog(&mut blocks, &mut recipes);
         let creatures = crate::creatures::CreatureDefs::load(database)?;
         Ok(Self {
             blocks,

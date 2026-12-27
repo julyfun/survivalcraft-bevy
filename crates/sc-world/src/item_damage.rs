@@ -5,12 +5,12 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 pub struct Properties {
     pub durability: i32,
-    shift: u32,
-    mask: u32,
-    preserve: u32,
-    wrap: bool,
-    replacement: u32,
-    replacement_mask: u32,
+    pub shift: u32,
+    pub mask: u32,
+    pub preserve: u32,
+    pub wrap: bool,
+    pub replacement: u32,
+    pub replacement_mask: u32,
 }
 #[derive(Deserialize)]
 struct Table {
@@ -41,10 +41,14 @@ pub fn properties(value: u32) -> &'static Properties {
         replacement: 0,
         replacement_mask: 0,
     };
+    let id = (value & 1023) as u16;
+    if let Some(custom) = crate::plugin_items::damage_properties(id) {
+        return custom;
+    }
     TABLE
         .get()
         .ok()
-        .and_then(|table| table.items.get((value & 1023) as usize))
+        .and_then(|table| table.items.get(usize::from(id)))
         .unwrap_or(&DEFAULT)
 }
 pub fn get(value: u32) -> u32 {
@@ -94,8 +98,8 @@ impl Profiles {
     }
 }
 
-pub fn active(inventory: &mut crate::inventory::Inventory, slot: usize, count: u32) {
-    active_inner(inventory, slot, count, &Profiles::default(), None);
+pub fn active(inventory: &mut crate::inventory::Inventory, slot: usize, count: u32) -> Option<u32> {
+    active_inner(inventory, slot, count, &Profiles::default(), None)
 }
 
 pub fn active_with(
@@ -104,20 +108,21 @@ pub fn active_with(
     count: u32,
     profiles: &Profiles,
     random: &mut sc_core::noise::Random,
-) {
-    active_inner(inventory, slot, count, profiles, Some(random));
+) -> Option<u32> {
+    active_inner(inventory, slot, count, profiles, Some(random))
 }
 
+/// Returns `Some(broken_value)` whenever the item breaks (via probability or wear limit).
 fn active_inner(
     inventory: &mut crate::inventory::Inventory,
     slot: usize,
     count: u32,
     profiles: &Profiles,
     random: Option<&mut sc_core::noise::Random>,
-) {
+) -> Option<u32> {
     let previous = inventory.slot(slot);
     if previous.count == 0 {
-        return;
+        return None;
     }
     let id = (previous.value & 1023) as u16;
     let prob = profiles.break_probability(id);
@@ -127,7 +132,7 @@ fn active_inner(
         for _ in 0..count {
             if random.unit() < prob {
                 inventory.remove_slot(slot, 1);
-                return;
+                return Some(previous.value);
             }
         }
     }
@@ -135,7 +140,9 @@ fn active_inner(
     if next != 0 {
         inventory.remove_slot(slot, previous.count);
         inventory.add_slot(slot, next, previous.count);
+        None
     } else {
         inventory.remove_slot(slot, 1);
+        Some(previous.value)
     }
 }

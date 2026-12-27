@@ -47,6 +47,11 @@ pub enum Effect {
         pitch: f32,
         minimum: f32,
     },
+    Salvage {
+        value: u32,
+        position: [f32; 3],
+        velocity: [f32; 3],
+    },
 }
 #[derive(Resource, Default)]
 pub struct Events {
@@ -445,17 +450,23 @@ fn call(
     }
     if let Some(wear) = out.wear
         && !pawn.equipment.inventory.creative
-    {
-        let mut rng = sc_core::noise::Random::new(
-            runtime.rules.seed ^ runtime.frame.tick as u32 ^ pawn.id as u32,
-        );
-        sc_world::item_damage::active_with(
+        && let Some((value, position, velocity)) = items::damage_selected_with_salvage(
             &mut pawn.equipment.inventory,
             slot,
             wear,
             runtime.item_damage,
-            &mut rng,
-        );
+            runtime.rules.seed,
+            runtime.frame.tick,
+            pawn.id,
+            pawn.body,
+            pawn.values.yaw,
+        )
+    {
+        runtime.events.effects.push(Effect::Salvage {
+            value,
+            position,
+            velocity,
+        });
     }
     let current = pawn.equipment.inventory.slot(slot);
     pawn.actions.weapon.binding = (current.count > 0).then_some((slot, current.value));
@@ -752,6 +763,15 @@ fn publish_effect(world: &mut World, effect: Effect) -> Result<(), String> {
                 minimum,
             },
         )?,
+        Effect::Salvage {
+            value,
+            position,
+            velocity,
+        } => {
+            let age = world.resource::<Frame>().age;
+            items::spawn_pickable(world, value, 1, position, Some(velocity), None, age);
+            effects::publish_pickables(world)?;
+        }
     }
     Ok(())
 }

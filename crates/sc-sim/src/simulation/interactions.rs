@@ -109,10 +109,12 @@ pub(super) fn edit(
     rules: Res<Rules>,
     frame: Res<Frame>,
     item_damage: Res<sc_world::item_damage::Profiles>,
+    mut pool: ResMut<items::Pool>,
     mut players: Query<(
         &mut Actions,
         &mut Equipment,
         &CharacterValues,
+        &PhysicalBody,
         &mut PlayerProjection,
     )>,
 ) -> Result<bool, String> {
@@ -120,7 +122,7 @@ pub(super) fn edit(
         .players
         .get(&id)
         .ok_or("Interaction player is missing")?;
-    let (mut actions, mut equipment, values, mut projection) = players
+    let (mut actions, mut equipment, values, body, mut projection) = players
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
     let slot = usize::from(values.selected);
@@ -146,8 +148,20 @@ pub(super) fn edit(
         }
         Edit::RemoveSelected(count) => equipment.inventory.remove_slot(slot, count) > 0,
         Edit::DamageSelected => {
-            let mut rng = sc_core::noise::Random::new(rules.seed ^ frame.tick as u32 ^ id as u32);
-            sc_world::item_damage::active_with(&mut equipment.inventory, slot, 1, &item_damage, &mut rng);
+            if let Some((value, position, velocity)) = items::damage_selected_with_salvage(
+                &mut equipment.inventory,
+                slot,
+                1,
+                &item_damage,
+                rules.seed,
+                frame.tick,
+                id,
+                &body.body,
+                values.yaw,
+            ) {
+                pool.0
+                    .add(value, 1, position, Some(velocity), None, frame.age);
+            }
             true
         }
         Edit::ReplaceSelected { expected, value } => {

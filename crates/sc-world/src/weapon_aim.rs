@@ -295,7 +295,7 @@ impl State {
                     }
                 } else {
                     let load = data & 3;
-                    let bullet = (data >> 4) & 15;
+                    let bullet = (data >> 3) & 7;
                     if data & 4 != 0 {
                         let fired = load > 0;
                         if load == 0 {

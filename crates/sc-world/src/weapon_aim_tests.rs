@@ -88,7 +88,7 @@ fn original_weapon_aim_calls_inventory_random_audio_sights_and_launches() {
             f(&trace["context"]["strength"]),
             "{name} effective strength"
         );
-        let mut value = case["value"].as_u64().unwrap() as u32;
+        let mut value = crate::weapon_editor::legacy_musket(case["value"].as_u64().unwrap() as u32);
         let mut count = trace["initial"]["count"].as_u64().unwrap() as u32;
         let mut state = State::default();
         let mut random = Random::new(case["seed"].as_i64().unwrap_or(42) as u32);
@@ -152,12 +152,11 @@ fn original_weapon_aim_calls_inventory_random_audio_sights_and_launches() {
                 }
             }
             let expected = &frame["snapshot"];
+            let expected_val =
+                crate::weapon_editor::legacy_musket(expected["value"].as_u64().unwrap() as u32);
             assert_eq!(
                 (value, count),
-                (
-                    expected["value"].as_u64().unwrap() as u32,
-                    expected["count"].as_u64().unwrap() as u32
-                ),
+                (expected_val, expected["count"].as_u64().unwrap() as u32),
                 "{name} {frame}"
             );
             assert_eq!(out.abort, expected["abort"].as_bool().unwrap(), "{name}");

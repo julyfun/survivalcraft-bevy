@@ -1532,6 +1532,7 @@ impl Core {
             Intent::Equip { .. }
             | Intent::Drop { .. }
             | Intent::InventoryMove { .. }
+            | Intent::DetachAttachment { .. }
             | Intent::CrossbowDraw { .. }
             | Intent::CreativePage { .. }
             | Intent::CreativeMove { .. }

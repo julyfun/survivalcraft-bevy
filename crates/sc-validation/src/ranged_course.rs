@@ -50,8 +50,8 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             for (slot, value, count) in [
                 (0, sc_world::item_damage::set(191 | (16 << 14), 37), 1),
                 (1, sc_world::item_damage::set(200 | (111 << 14), 19), 1),
-                (2, sc_world::item_damage::set(212 | (19 << 14), 23), 1),
-                (3, sc_world::item_damage::set(212 | (35 << 14), 23), 1),
+                (2, sc_world::item_damage::set(212 | (11 << 14), 23), 1),
+                (3, sc_world::item_damage::set(212 | (19 << 14), 23), 1),
                 (4, 191, 1),
                 (5, 200 | (15 << 14), 1),
                 (6, 212 | (1 << 14), 1),

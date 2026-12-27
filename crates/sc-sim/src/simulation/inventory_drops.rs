@@ -9,15 +9,19 @@ pub struct Request {
     pub single: bool,
     pub direction: [f32; 3],
 }
+pub(crate) fn validate_direction(direction: [f32; 3]) -> Result<(), String> {
+    let square = direction[0] * direction[0]
+        + direction[1] * direction[1]
+        + direction[2] * direction[2];
+    if direction.iter().any(|x| !x.is_finite()) || (square - 1.).abs() > 0.00001 {
+        return Err("Invalid world drop direction".into());
+    }
+    Ok(())
+}
 impl Request {
     pub fn validate(&self) -> Result<(), String> {
-        let d = self.direction;
-        let square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if d.iter().any(|x| !x.is_finite())
-            || (square - 1.).abs() > 0.00001
-            || self.expected.count == 0
-            || self.expected.value & 1023 == 0
-        {
+        validate_direction(self.direction)?;
+        if self.expected.count == 0 || self.expected.value & 1023 == 0 {
             return Err("Invalid world drop request".into());
         }
         Ok(())
@@ -81,6 +85,15 @@ pub(super) fn apply(
     }
 }
 
+pub(super) fn detach_drop(eye: Vec3, value: u32, direction: [f32; 3]) -> Emission {
+    Emission {
+        value,
+        count: 1,
+        position: eye.to_array(),
+        velocity: sc_core::world_drop::velocity(direction),
+        animate_spawn: false,
+    }
+}
 pub(super) fn active(
     player: &mut Player<'_>,
     slot: usize,

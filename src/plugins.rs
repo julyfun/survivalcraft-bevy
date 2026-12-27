@@ -14,6 +14,8 @@ pub(super) fn register() {
     sc_sim::simulation::register_authority_plugins(AUTHORITY_OPTIONS, authority);
     #[cfg(feature = "modhost")]
     sc_modhost::register();
+    #[cfg(feature = "sniper-scope")]
+    sc_sniper_scope::register();
 }
 
 #[cfg(feature = "client")]
@@ -58,6 +60,8 @@ pub(super) fn locale(
             sc_complex::LOCALES,
             #[cfg(feature = "wind")]
             sc_wind::LOCALES,
+            #[cfg(feature = "sniper-scope")]
+            sc_sniper_scope::LOCALES,
         ],
     )
 }
@@ -70,6 +74,7 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
         "sc-complex",
         "sc-dawnlight",
         "sc-modhost",
+        "sc-sniper-scope",
         "sc-wind",
         "sc-worldmap",
     ];

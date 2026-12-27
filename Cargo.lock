@@ -5153,6 +5153,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-sniper-scope"
+version = "0.1.0"
+dependencies = [
+ "sc-world",
+]
+
+[[package]]
 name = "sc-transport"
 version = "0.1.0"
 dependencies = [
@@ -5548,6 +5555,7 @@ dependencies = [
  "sc-render",
  "sc-server",
  "sc-sim",
+ "sc-sniper-scope",
  "sc-transport",
  "sc-ui-hud",
  "sc-ui-menu",

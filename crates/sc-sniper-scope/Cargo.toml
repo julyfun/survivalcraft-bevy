@@ -1,0 +1,18 @@
+[package]
+name = "sc-sniper-scope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[features]
+client = []
+
+[dependencies]
+sc-world = { path = "../sc-world" }
+
+[lints]
+workspace = true

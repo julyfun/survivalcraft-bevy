@@ -222,10 +222,12 @@ fn finish(
     rules: Res<Rules>,
     frame: Res<Frame>,
     item_damage: Res<sc_world::item_damage::Profiles>,
+    mut pool: ResMut<items::Pool>,
     mut players: Query<(
         &mut Actions,
         &mut Equipment,
         &CharacterValues,
+        &PhysicalBody,
         &mut PlayerProjection,
     )>,
 ) {
@@ -240,7 +242,7 @@ fn finish(
             .players
             .get(&request.player)
             .ok_or("Melee source disappeared")?;
-        let (mut actions, mut equipment, values, mut projection) = players
+        let (mut actions, mut equipment, values, body, mut projection) = players
             .get_mut(*entity)
             .map_err(|_| "Melee completion components are missing")?;
         if let Some(damage) = &active.damage {
@@ -251,17 +253,21 @@ fn finish(
                     .ok_or("Melee statistics are missing")?
                     .kills += 1;
             }
-            if rules.survival {
-                let mut rng = sc_core::noise::Random::new(
-                    rules.seed ^ frame.tick as u32 ^ request.player as u32,
-                );
-                sc_world::item_damage::active_with(
+            if rules.survival
+                && let Some((value, position, velocity)) = items::damage_selected_with_salvage(
                     &mut equipment.inventory,
                     usize::from(values.selected),
                     1,
                     &item_damage,
-                    &mut rng,
-                );
+                    rules.seed,
+                    frame.tick,
+                    request.player,
+                    &body.body,
+                    values.yaw,
+                )
+            {
+                pool.0
+                    .add(value, 1, position, Some(velocity), None, frame.age);
             }
         }
         projection.0.poking = actions.miner.phase;

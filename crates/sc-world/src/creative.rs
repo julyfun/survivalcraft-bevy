@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 pub const COUNT: u32 = 9999;
 pub const CAPACITY: u32 = 99980001;
 const PAGE_SIZE: usize = 32;
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Entry {
     pub value: u32,
     pub category: String,
@@ -33,7 +33,21 @@ pub fn catalog() -> &'static Catalog {
         non_duplicable: Vec::new(),
         entries: Vec::new(),
     };
-    DATA.get().unwrap_or(&EMPTY)
+    static MERGED: LazyLock<Catalog> = LazyLock::new(|| {
+        let base = DATA.get().unwrap_or(&EMPTY);
+        let mut entries = base.entries.clone();
+        entries.extend(crate::plugin_items::creative_entries());
+        Catalog {
+            categories: base.categories.clone(),
+            non_duplicable: base.non_duplicable.clone(),
+            entries,
+        }
+    });
+    if crate::plugin_items::items().is_empty() {
+        DATA.get().unwrap_or(&EMPTY)
+    } else {
+        &MERGED
+    }
 }
 pub fn non_duplicable(value: u32) -> bool {
     catalog().non_duplicable.contains(&(value & 1023))

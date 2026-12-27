@@ -33,6 +33,11 @@ pub enum Operation {
         expected: Slot,
         action: sc_world::weapon_editor::CrossbowAction,
     },
+    DetachAttachment {
+        slot: usize,
+        expected: Slot,
+        target: sc_world::protocol::DetachTarget,
+    },
     Transfer {
         bench: Option<BenchTarget>,
         slots: Transfer,
@@ -454,6 +459,53 @@ fn process(
                     inventory.page = page;
                     Ok(true)
                 }
+                Operation::DetachAttachment {
+                    slot,
+                    expected,
+                    target,
+                } => {
+                    if actions.open_bench.is_some()
+                        || slot >= sc_world::inventory::SLOTS
+                        || (slot < sc_world::inventory::HOT_SLOTS
+                            && slot >= usize::from(inventory.visible))
+                        || expected.count == 0
+                        || inventory.slot(slot) != expected
+                        || (!inventory.creative && expected.count != 1)
+                    {
+                        return Err("Weapon inventory slot changed".into());
+                    }
+                    let (host_after, detached) =
+                        sc_world::plugin_items::detach_attachment(expected.value)
+                            .ok_or("No attachment mounted")?;
+                    if inventory.capacity(slot, host_after) < 1 {
+                        return Err("Weapon slot cannot accept updated item".into());
+                    }
+                    match target {
+                        sc_world::protocol::DetachTarget::Slot { to } => {
+                            let to = usize::from(to);
+                            if to >= sc_world::inventory::SLOTS
+                                || to == slot
+                                || (to < sc_world::inventory::HOT_SLOTS
+                                    && to >= usize::from(inventory.visible))
+                                || inventory.slot(to).count != 0
+                                || inventory.capacity(to, detached) < 1
+                            {
+                                return Err("Target slot unavailable for detached attachment".into());
+                            }
+                            inventory.remove_slot(slot, expected.count);
+                            let _ = inventory.add_slot(slot, host_after, 1);
+                            let _ = inventory.add_slot(to, detached, 1);
+                        }
+                        sc_world::protocol::DetachTarget::WorldDrop { direction } => {
+                            inventory.remove_slot(slot, expected.count);
+                            let _ = inventory.add_slot(slot, host_after, 1);
+                            let eye = body.body.eye_with_yaw(values.yaw);
+                            drops.0.push(drops::detach_drop(eye, detached, direction));
+                        }
+                    }
+                    actions.crossbow_drag = None;
+                    Ok(true)
+                }
                 Operation::Crossbow {
                     slot,
                     expected,
@@ -583,3 +635,7 @@ impl AuthorityWorld {
 #[cfg(test)]
 #[path = "inventories_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scope_tests.rs"]
+mod scope_tests;

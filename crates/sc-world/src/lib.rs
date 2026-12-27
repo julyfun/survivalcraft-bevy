@@ -90,6 +90,7 @@ pub mod npc_combat;
 pub mod on_fire;
 pub mod pathfinding;
 pub mod pickables;
+pub mod plugin_items;
 pub mod player_statistics;
 pub mod projectiles;
 pub mod protocol;
