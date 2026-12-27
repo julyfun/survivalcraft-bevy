@@ -34,7 +34,7 @@ impl Echo {
 }
 
 pub(crate) type EchoSlot = Arc<Mutex<Option<Echo>>>;
-pub type LocalOverflow = Arc<Mutex<VecDeque<ServerMessage>>>;
+type LocalOverflow = Arc<Mutex<VecDeque<ServerMessage>>>;
 
 pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
 

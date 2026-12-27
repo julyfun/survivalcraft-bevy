@@ -19,13 +19,15 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { workspace = true }
 flate2 = { workspace = true }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 directories = { workspace = true }
-tempfile = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = { workspace = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

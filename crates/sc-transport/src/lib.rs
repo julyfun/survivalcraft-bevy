@@ -2,7 +2,7 @@
 #![allow(dead_code, reason = "Workspace crate exposes shared items to downstream crates")]
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod client_tcp;
+mod client_tcp;
 pub mod pyramid;
 pub mod server_connection;
 pub mod transport;

@@ -243,8 +243,7 @@ impl Cache {
                     let mut state = store.lock(generation)?;
                     let db = state
                         .get_or_insert_with(|| pyramid::Store::server(&path, id, landform_hash));
-                    db.load(key);
-                    if !db.tiles.contains_key(&key)
+                    if !db.load(key)
                         && let Some(load) = load
                         && let Ok(Some(chunk)) = load()
                     {

@@ -109,28 +109,45 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
             );
         }
     }
-    const FORBIDDEN_NORMAL_DEPS: &[(&str, &[&str])] = &[
+    const FORBIDDEN_TRANSITIVE_DEPS: &[(&str, &[&str])] = &[
+        ("sc-transport", &["sc-sim", "sc-server"]),
         ("sc-client", &["sc-sim", "sc-server"]),
         ("sc-render", &["sc-sim", "sc-server"]),
         ("sc-ui-hud", &["sc-sim", "sc-server"]),
     ];
-    for &(crate_name, forbidden) in FORBIDDEN_NORMAL_DEPS {
-        let package = packages
-            .iter()
-            .find(|p| p["name"].as_str() == Some(crate_name))
-            .ok_or("missing crate")?;
-        for dep in package["dependencies"]
-            .as_array()
-            .ok_or("missing dependencies")?
-        {
-            if !dep["kind"].is_null() {
+    let normal_deps: std::collections::HashMap<&str, Vec<&str>> = packages
+        .iter()
+        .filter_map(|p| {
+            let name = p["name"].as_str()?;
+            let deps = p["dependencies"]
+                .as_array()?
+                .iter()
+                .filter(|d| d["kind"].is_null())
+                .filter_map(|d| d["name"].as_str())
+                .collect();
+            Some((name, deps))
+        })
+        .collect();
+    for &(root, forbidden) in FORBIDDEN_TRANSITIVE_DEPS {
+        assert!(
+            normal_deps.contains_key(root),
+            "missing crate {root}"
+        );
+        let mut stack = vec![root];
+        let mut seen = std::collections::HashSet::from([root]);
+        while let Some(current) = stack.pop() {
+            let Some(deps) = normal_deps.get(current) else {
                 continue;
+            };
+            for &dep in deps {
+                assert!(
+                    !forbidden.contains(&dep),
+                    "{root} transitively depends on {dep} via {current}"
+                );
+                if normal_deps.contains_key(dep) && seen.insert(dep) {
+                    stack.push(dep);
+                }
             }
-            let name = dep["name"].as_str().ok_or("missing dependency name")?;
-            assert!(
-                !forbidden.contains(&name),
-                "{crate_name} has forbidden normal dependency on {name}"
-            );
         }
     }
     Ok(())

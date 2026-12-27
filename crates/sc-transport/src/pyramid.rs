@@ -41,7 +41,7 @@ pub fn namespace(
 
 #[derive(Default)]
 pub struct Store {
-    pub tiles: Tiles,
+    tiles: Tiles,
     window: HashSet<TileKey>,
     revision: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -127,7 +127,7 @@ impl Store {
         );
     }
 
-    pub fn load(&mut self, key: TileKey) {
+    pub fn load(&mut self, key: TileKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.tiles.contains_key(&key)
             && let Some(db) = &mut self.disk
@@ -140,6 +140,7 @@ impl Store {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = key;
+        self.tiles.contains_key(&key)
     }
 
     fn change(&mut self, key: TileKey, samples: Samples) {
@@ -197,7 +198,7 @@ impl Store {
                             tile_xz: IVec2::new(x, z),
                         };
                         if !self.window.contains(&key) {
-                            self.load(key)
+                            let _ = self.load(key);
                         }
                         next.insert(key);
                     }

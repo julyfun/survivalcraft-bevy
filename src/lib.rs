@@ -11,8 +11,6 @@ use sc_world::*;
 #[allow(unused_imports)]
 use sc_sim::*;
 #[allow(unused_imports)]
-use sc_transport::*;
-#[allow(unused_imports)]
 use sc_server::*;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]

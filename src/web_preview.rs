@@ -6,7 +6,8 @@ use sc_client::{
     client::{Client, Welcome},
 };
 use sc_world::catalog::Catalog;
-use sc_server::server::{ClientIo, Runtime};
+use sc_server::server::Runtime;
+use sc_transport::transport::ClientIo;
 use bevy::{
     asset::{AssetPath, LoadState},
     prelude::*,

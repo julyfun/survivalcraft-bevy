@@ -9,7 +9,7 @@ doctest = false
 
 [features]
 dev = ["bevy/dynamic_linking"]
-server = []
+server = ["dep:directories"]
 web-preview = ["sc-transport/web-preview"]
 
 [dependencies]
@@ -20,8 +20,10 @@ sc-sim = { path = "../sc-sim" }
 bevy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-directories = { workspace = true }
 tempfile = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+directories = { workspace = true, optional = true }
 
 [lints]
 workspace = true
