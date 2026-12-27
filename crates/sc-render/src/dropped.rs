@@ -202,6 +202,10 @@ fn base_color(value: u32, tint: [f32; 4], distance: f32) -> Color {
 }
 
 fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
+    if let Some(matrix) = item.stuck {
+        // Keep the projectile's pose. Decomposing a zero spawn scale loses its rotation.
+        return Transform::from_matrix(Mat4::from_cols_array(&matrix));
+    }
     let size = if crate::draw_models::model(item.value).is_some() {
         1.
     } else if item.value & 1023 == 248 {
@@ -215,11 +219,6 @@ fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
     } else {
         size
     };
-    if let Some(matrix) = item.stuck {
-        return Transform::from_matrix(
-            Mat4::from_cols_array(&matrix) * Mat4::from_scale(Vec3::splat(scale)),
-        );
-    }
     let mut pos = Vec3::from_array(item.position);
     let direction = pos - camera;
     pos.y += lift(item, age);
@@ -365,6 +364,22 @@ fn sample_position(item: &Pickable, time: f64) -> Vec3 {
 mod tests {
     use super::*;
     use crate::air_fog_view::Uniform;
+
+    #[test]
+    fn embedded_spear_keeps_its_impact_pose_on_the_first_frame() {
+        let impact = sc_world::projectiles::align_matrix(Vec3::Y, Vec3::NEG_Y);
+        let item = sc_world::pickables::Pickables::default().create(
+            sc_world::item_damage::damage(116, 1),
+            1,
+            [0., 1.1, 0.],
+            Some([0.; 3]),
+            Some(impact),
+            1.,
+        );
+        let pose = transform(&item, item.creation_time, Vec3::ZERO);
+        assert!(pose.rotation.is_finite());
+        assert!(pose.to_matrix().abs_diff_eq(Mat4::from_cols_array(&impact), 1e-6));
+    }
 
     #[test]
     fn dropped_material_uses_model_fog_blending() {
