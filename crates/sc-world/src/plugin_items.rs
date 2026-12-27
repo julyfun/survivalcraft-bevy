@@ -206,6 +206,10 @@ pub fn attachment_wear(host_value: u32) -> Option<(u32, u32)> {
     (rem > 0).then_some((u32::from(rem), u32::from(att.max_uses)))
 }
 
+pub fn has_attachment(host_value: u32) -> bool {
+    attachment_wear(host_value).is_some()
+}
+
 /// Consumes one use of the mounted attachment (leaving `0` = broken/removed when depleted).
 pub fn consume_attachment_use(host_value: u32) -> u32 {
     if let Some((_, att)) = host_attachment(host_value) {

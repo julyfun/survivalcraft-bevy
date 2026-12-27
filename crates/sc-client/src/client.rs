@@ -101,6 +101,7 @@ pub struct Client {
     pub can_mount: bool,
     pub riding: Option<sc_world::riding::RidingView>,
     pub aim: Option<sc_world::weapon_aim::View>,
+    pub scope: Option<sc_world::weapon_aim::ScopeView>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub pause_statistics: Option<Box<sc_world::player_statistics::Summary>>,
     pub pause_deaths: Vec<sc_world::player_statistics::Death>,
@@ -179,6 +180,7 @@ impl Welcome {
                 can_mount: false,
                 riding: None,
                 aim: None,
+                scope: None,
                 ranged: None,
                 id: 0,
                 name: String::new(),
@@ -278,6 +280,7 @@ impl Client {
             can_mount: false,
             riding: None,
             aim: None,
+            scope: None,
             ranged: None,
             pause_statistics: None,
             pause_deaths: Vec::new(),
@@ -980,6 +983,7 @@ impl Client {
         client.can_mount = you.can_mount;
         client.riding = you.riding;
         client.aim = you.aim.clone();
+        client.scope = you.scope;
         client.ranged = you.ranged.clone();
         client.avatar = Some(AvatarTarget::from(&you));
         client.incoming = incoming;
@@ -1015,6 +1019,7 @@ impl Client {
         self.io = None;
         self.clear_pause_statistics();
         self.input = Input::default();
+        self.scope = None;
         self.dig_pressed = false;
         self.incoming.clear();
         self.extensions.clear();
@@ -1893,6 +1898,7 @@ pub fn receive(
                 }
                 client.riding = you.riding;
                 client.aim = you.aim;
+                client.scope = you.scope;
                 client.ranged = you.ranged;
                 client.others = others;
             }
@@ -2248,6 +2254,8 @@ pub fn send_input(
     })();
     client.input.aim_started = false;
     client.input.cancel_aim = false;
+    client.input.zoom_steps = 0;
+    client.input.fire_weapon = false;
     client.input.jump = false;
     client.input.toggle_flight = false;
     client.input.toggle_crouch = false;

@@ -140,6 +140,13 @@ fn prepare(
         if pending.is_some() || life.health <= 0. || conditions.sleep_blocked() {
             return Ok(());
         }
+        let item = equipment
+            .inventory
+            .item(usize::from(values.selected))
+            .unwrap_or(0);
+        if sc_world::plugin_items::has_attachment(item) {
+            return Ok(());
+        }
         active.selected_body = true;
         actions.miner.cell = None;
         let miner = actions
@@ -151,10 +158,6 @@ fn prepare(
         }
         let data = context.combat.data();
         let profile = &context.catalog.creatures.combat["Player"];
-        let item = equipment
-            .inventory
-            .item(usize::from(values.selected))
-            .unwrap_or(0);
         let sufficient = context.mining.sufficient(
             (item & 1023) as u16,
             values.level,

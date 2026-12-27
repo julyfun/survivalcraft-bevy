@@ -456,6 +456,9 @@ pub fn validate_input(input: &Input, survival: bool) -> Result<(), String> {
     }) {
         return Err("Invalid action direction".into());
     }
+    if input.zoom_steps >= 3 {
+        return Err("Invalid zoom steps".into());
+    }
     if input.toggle_flight && survival {
         return Err("Flight is not allowed in survival".into());
     }
@@ -465,6 +468,8 @@ pub fn validate_input(input: &Input, survival: bool) -> Result<(), String> {
 pub fn merge_edges(next: &mut Input, previous: &Input) {
     next.aim_started |= previous.aim_started;
     next.cancel_aim |= previous.cancel_aim;
+    next.zoom_steps = next.zoom_steps.saturating_add(previous.zoom_steps) % 3;
+    next.fire_weapon |= previous.fire_weapon;
     next.jump |= previous.jump;
     if previous.use_item && !next.use_item && !next.dig && previous.action_direction.is_some() {
         next.action_direction = previous.action_direction;
@@ -996,6 +1001,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
         view.position = physical.body.eye_with_yaw(values.yaw).to_array();
         view.crouch = physical.body.crouch;
         view.aim.clone_from(&actions.weapon.view);
+        view.scope = actions.weapon.scope;
         view.ranged.clone_from(&actions.ranged);
         view.sickness = conditions
             .sickness
@@ -1024,6 +1030,8 @@ fn consume_edges(mut players: Query<&mut Controller, With<Simulated>>) {
 fn clear_input_edges(input: &mut Input) {
     input.aim_started = false;
     input.cancel_aim = false;
+    input.zoom_steps = 0;
+    input.fire_weapon = false;
     input.jump = false;
     input.use_item = false;
     input.toggle_flight = false;

@@ -68,7 +68,9 @@ fn prepare(
     let (mut actions, controller, equipment, values, life, mut projection) = players
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
-    if !controller.input.dig || life.health <= 0. {
+    let held = equipment.inventory.item(usize::from(values.selected));
+    let dig = controller.input.dig && !held.is_some_and(sc_world::plugin_items::has_attachment);
+    if !dig || life.health <= 0. {
         actions.dig_target = None;
     }
     if actions.weapon.last_action > 0.
@@ -78,25 +80,25 @@ fn prepare(
         projection.0.mining = None;
         return Ok(None);
     }
-    if !controller.input.dig
+    if !dig
         && let Some(combat) = actions.combat.as_mut()
     {
         combat.dig_blocked = false;
     }
-    if life.health <= 0. || (!controller.input.dig && !controller.input.use_item) {
+    if life.health <= 0. || (!dig && !controller.input.use_item) {
         projection.0.mining = None;
         return Ok(None);
     }
     Ok(Some(Context {
         player: id,
-        held: equipment.inventory.item(usize::from(values.selected)),
+        held,
         eye: Vec3::from_array(projection.0.position),
         direction: controller.input.action_direction.map_or_else(
             || eye_forward(values.yaw, values.pitch),
             Vec3::from_array,
         ),
         touch: controller.input.action_direction.is_some(),
-        dig: controller.input.dig,
+        dig,
         use_item: controller.input.use_item,
         dig_blocked: actions.combat.as_ref().is_some_and(|c| c.dig_blocked),
         target: controller.input.target.clone(),

@@ -60,18 +60,18 @@ fn prepare(
     actions
         .miner
         .update(frame.dt, frame.tick, !rules.survival, 0.2);
-    let aimable = equipment
-        .inventory
-        .item(usize::from(values.selected))
-        .is_some_and(|value| sc_world::weapon_aim::supported(value, &profiles));
+    let held = equipment.inventory.item(usize::from(values.selected));
+    let scoped = held.is_some_and(sc_world::plugin_items::has_attachment);
+    let aimable = held.is_some_and(|value| sc_world::weapon_aim::supported(value, &profiles));
     let priority = aimable
         && controller.input.use_item
         && controller.input.active
         && !controller.input.cancel_aim
         && !conditions.sleep_blocked()
         && life.health > 0.
+        && (!scoped || actions.weapon.zoom_level == 0)
         && frame.game_time - actions.weapon.last_action > 0.33000001311302185;
-    let dig = controller.input.dig;
+    let dig = controller.input.dig && !scoped;
     if priority {
         controller.input.dig = false;
     }

@@ -21,9 +21,19 @@ pub struct Session {
     pub binding: Option<(usize, u32)>,
     pub state: State,
     pub view: Option<View>,
+    pub scope: Option<ScopeView>,
+    pub zoom_level: u8,
+    pub zoom_since: f64,
+    pub zoom_slot: u8,
     pub direction: Vec3,
     pub blocked: bool,
     pub last_action: f64,
+}
+impl Session {
+    pub fn clear_zoom(&mut self) {
+        self.zoom_level = 0;
+        self.scope = None;
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -61,6 +71,155 @@ pub struct Statistics {
     pub hits: u64,
     pub kills: u64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeView {
+    pub slot: u8,
+    pub level: u8,
+    pub blur: f32,
+}
+pub const SCOPE_SETTLE_SECS: f32 = 0.30;
+pub const ACCURATE_SPEED_RATIO: f32 = 0.72;
+
+/// Returns `(spread, blur)` for a scoped musket shot based on zoom state, settle time, speed, and stance.
+pub fn scope_inaccuracy(
+    zoom_level: u8,
+    elapsed_since_zoom: f32,
+    horiz_speed: f32,
+    base_walk_speed: f32,
+    standing: bool,
+    crouch: f32,
+) -> (f32, f32) {
+    let speed_ratio = horiz_speed / base_walk_speed.max(0.01);
+    let move_penalty = ((speed_ratio - ACCURATE_SPEED_RATIO).max(0.0)
+        / (1.0 - ACCURATE_SPEED_RATIO))
+        .min(1.5)
+        * 0.11;
+    let air_penalty = if standing { 0.0 } else { 0.18 };
+    if zoom_level == 0 {
+        let base = if crouch > 0.0 { 0.09 } else { 0.14 };
+        return (base + move_penalty + air_penalty, 1.0);
+    }
+    let settle_t = (elapsed_since_zoom.max(0.0) / SCOPE_SETTLE_SECS).clamp(0.0, 1.0);
+    let settle_penalty = 0.09 * (1.0 - settle_t).powi(2);
+    let spread = settle_penalty + move_penalty + air_penalty;
+    let blur = (spread / 0.09).clamp(0.0, 1.0);
+    (spread, blur)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn discharge_musket(
+    random: &mut Random,
+    c: &Context,
+    mut data: u32,
+    position: Vec3,
+    forward: Vec3,
+    aim_spread: f32,
+    consume_scope: bool,
+    out: &mut Output,
+    mut fire: impl FnMut(Shot) -> bool,
+) {
+    let load = data & 3;
+    let bullet = (data >> 3) & 7;
+    let fired = load > 0;
+    if load == 0 {
+        out.notice = Some(Notice::LoadPowder);
+    } else if load < 3 {
+        out.notice = Some(Notice::BlindShot);
+    }
+    let mut launched = false;
+    if fired {
+        if c.immersion > 0.4 {
+            sound(
+                out,
+                random,
+                "Audio/MusketMisfire",
+                Some(c.eye),
+                3.,
+                None,
+            );
+        } else {
+            let (count, speed, scatter, ammo) = if load != 3 || bullet == 0 {
+                (0, 0., Vec3::ZERO, 0)
+            } else {
+                match bullet - 1 {
+                    1 => (
+                        8,
+                        80.,
+                        Vec3::new(0.04 + aim_spread, 0.04 + aim_spread, 0.25),
+                        2,
+                    ),
+                    2 => (1, 60., Vec3::new(0.06 + aim_spread, 0.06 + aim_spread, 0.), 2),
+                    n => (1, 120., Vec3::new(aim_spread, aim_spread, 0.), n),
+                }
+            };
+            let x = normalized(forward.cross(Vec3::Y));
+            let y = normalized(forward.cross(x));
+            for _ in 0..count {
+                let spread = float(random, -scatter.x, scatter.x) * x
+                    + float(random, -scatter.y, scatter.y) * y
+                    + float(random, -scatter.z, scatter.z) * forward;
+                if fire(Shot {
+                    angular: Vec3::ZERO,
+                    value: 214 | (ammo << 14),
+                    position,
+                    velocity: c.velocity + speed * (forward + spread),
+                    disappear: true,
+                }) {
+                    launched = true;
+                }
+            }
+            sound(out, random, "Audio/MusketFire", Some(c.eye), 10., None);
+            out.smoke = Some((position + 0.3 * forward, forward));
+            out.noise = Some((position, 1., 40.));
+            out.impulse = -4. * forward;
+        }
+        data &= !3;
+        out.value = set(c.value, data);
+        out.wear = Some(1);
+    }
+    data &= !4;
+    out.value = set(c.value, data);
+    if consume_scope && launched {
+        out.value = crate::plugin_items::consume_attachment_use(out.value);
+    }
+    sound(out, random, "Audio/HammerRelease", None, 0., Some(0.));
+}
+
+/// Immediate left-click firing for a musket with an attached scope (skips hammer-cock hold and hand wobble).
+pub fn fire_scoped_musket(
+    random: &mut Random,
+    c: &Context,
+    zoom_level: u8,
+    aim_spread: f32,
+    consume_scope: bool,
+    fire: impl FnMut(Shot) -> bool,
+) -> Output {
+    let mut out = Output {
+        value: c.value,
+        ..Default::default()
+    };
+    let direction = normalized(c.direction);
+    let (position, forward) = if zoom_level > 0 {
+        (c.eye, direction)
+    } else {
+        let pos = c.eye + c.right * 0.3 - c.up * 0.2;
+        (pos, normalized(pos + direction * 10. - pos))
+    };
+    discharge_musket(
+        random,
+        c,
+        c.value >> 14,
+        position,
+        forward,
+        aim_spread,
+        consume_scope,
+        &mut out,
+        fire,
+    );
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub slot: u8,
@@ -294,61 +453,18 @@ impl State {
                         );
                     }
                 } else {
-                    let load = data & 3;
-                    let bullet = (data >> 3) & 7;
                     if data & 4 != 0 {
-                        let fired = load > 0;
-                        if load == 0 {
-                            out.notice = Some(Notice::LoadPowder);
-                        } else if load < 3 {
-                            out.notice = Some(Notice::BlindShot);
-                        }
-                        if fired {
-                            if c.immersion > 0.4 {
-                                sound(
-                                    &mut out,
-                                    random,
-                                    "Audio/MusketMisfire",
-                                    Some(c.eye),
-                                    3.,
-                                    None,
-                                );
-                            } else {
-                                let (count, speed, scatter, ammo) = if load != 3 || bullet == 0 {
-                                    (0, 0., Vec3::ZERO, 0)
-                                } else {
-                                    match bullet - 1 {
-                                        1 => (8, 80., Vec3::new(0.04, 0.04, 0.25), 2),
-                                        2 => (1, 60., Vec3::new(0.06, 0.06, 0.), 2),
-                                        n => (1, 120., Vec3::ZERO, n),
-                                    }
-                                };
-                                let x = normalized(forward.cross(Vec3::Y));
-                                let y = normalized(forward.cross(x));
-                                for _ in 0..count {
-                                    let spread = float(random, -scatter.x, scatter.x) * x
-                                        + float(random, -scatter.y, scatter.y) * y
-                                        + float(random, -scatter.z, scatter.z) * forward;
-                                    fire(Shot {
-                                        angular: Vec3::ZERO,
-                                        value: 214 | (ammo << 14),
-                                        position,
-                                        velocity: c.velocity + speed * (forward + spread),
-                                        disappear: true,
-                                    });
-                                }
-                                sound(&mut out, random, "Audio/MusketFire", Some(c.eye), 10., None);
-                                out.smoke = Some((position + 0.3 * forward, forward));
-                                out.noise = Some((position, 1., 40.));
-                                out.impulse = -4. * forward;
-                            }
-                            data &= !3;
-                            out.value = set(c.value, data);
-                            out.wear = Some(1);
-                        }
-                        data &= !4;
-                        out.value = set(c.value, data);
-                        sound(&mut out, random, "Audio/HammerRelease", None, 0., Some(0.));
+                        discharge_musket(
+                            random,
+                            c,
+                            data,
+                            position,
+                            forward,
+                            0.,
+                            false,
+                            &mut out,
+                            &mut fire,
+                        );
                     }
                 }
                 self.start = None;

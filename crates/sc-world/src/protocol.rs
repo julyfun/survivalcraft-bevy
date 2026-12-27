@@ -83,6 +83,10 @@ pub struct Input {
     pub aim_started: bool,
     #[serde(default)]
     pub cancel_aim: bool,
+    #[serde(default, skip_serializing_if = "crate::riding::idle")]
+    pub zoom_steps: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fire_weapon: bool,
     pub selected: u8,
     pub active: bool,
 }
@@ -290,6 +294,8 @@ pub struct PlayerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aim: Option<crate::weapon_aim::View>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::weapon_aim::ScopeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranged: Option<crate::weapon_aim::Statistics>,
     pub id: PlayerId,
     pub name: String,
@@ -365,6 +371,8 @@ pub struct PlayerMotion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aim: Option<crate::weapon_aim::View>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::weapon_aim::ScopeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranged: Option<crate::weapon_aim::Statistics>,
 }
 
@@ -388,6 +396,7 @@ impl From<&PlayerView> for PlayerMotion {
             dig_time: v.dig_time,
             acknowledged: v.acknowledged,
             aim: v.aim.clone(),
+            scope: v.scope,
             ranged: v.ranged.clone(),
         }
     }

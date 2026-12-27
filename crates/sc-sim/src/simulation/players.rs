@@ -217,6 +217,7 @@ impl Read<'_> {
     pub fn network_view(&self, tick: u64, include_inventory: bool) -> PlayerView {
         let mut view = self.view.assemble(include_inventory);
         view.aim = self.weapon.view.clone();
+        view.scope = self.weapon.scope;
         view.ranged = self.ranged.clone();
         view.sickness = self.sickness.as_ref().map(sc_world::sickness::State::view);
         view.life = self.life.as_ref().map(|state| {

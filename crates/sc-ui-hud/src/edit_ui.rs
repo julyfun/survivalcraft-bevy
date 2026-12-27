@@ -421,6 +421,8 @@ pub fn navigation(
     client.input.aim = false;
     client.input.aim_started = false;
     client.input.cancel_aim = true;
+    client.input.zoom_steps = 0;
+    client.input.fire_weapon = false;
 }
 #[expect(
     clippy::too_many_arguments,

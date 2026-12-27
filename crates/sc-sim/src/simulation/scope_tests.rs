@@ -278,3 +278,235 @@ fn detach_attachment_slot_world_drop_creative_and_break_salvage() {
     );
     assert_eq!(prob_salvaged.unwrap().0, scope);
 }
+
+fn loaded_scoped_musket(scope_remaining: u8, bullet_kind: u32) -> u32 {
+    let scope = item_damage::set(
+        u32::from(SCOPE_ID),
+        u32::from(MAX_SHOTS - scope_remaining),
+    );
+    let gun = item_processing::replacement(Slot { value: 212, count: 1 }, scope).unwrap();
+    let g = item_processing::replacement(Slot { value: gun, count: 1 }, 109).unwrap();
+    let g = item_processing::replacement(Slot { value: g, count: 1 }, 205).unwrap();
+    item_processing::replacement(Slot { value: g, count: 1 }, 214 | (bullet_kind << 14)).unwrap()
+}
+
+fn scoped_app(value: u32, creative: bool) -> (App, Entity) {
+    register_test_scope();
+    let (mut app, mut actor) = fixture();
+    actor.view.level = 20.;
+    actor.view.inventory.slots.fill(Default::default());
+    actor.view.inventory.creative = creative;
+    assert!(actor.view.inventory.add_slot(0, value, 1));
+    actor.input.active = true;
+    actor.view.selected = 0;
+    actor.input.selected = 0;
+    actor.view.yaw = 0.;
+    actor.view.pitch = 0.;
+    actor.body.as_mut().unwrap().standing = Some(0);
+    actor.body.as_mut().unwrap().profile.walk = 4.5;
+    app.world_mut().insert_resource(Frame {
+        game_time: 10.,
+        age: 10.,
+        dt: DT,
+        tick: 1,
+        ..Default::default()
+    });
+    app.world_mut().insert_resource(weapons::Randoms {
+        weapons: [
+            sc_core::noise::Random::new(11),
+            sc_core::noise::Random::new(12),
+            sc_core::noise::Random::new(13),
+        ],
+        throwing: None,
+    });
+    let entity = spawn_player(app.world_mut(), actor, true).unwrap();
+    (app, entity)
+}
+
+fn run_weapon(app: &mut App, entity: Entity, zoom_steps: u8, fire_weapon: bool, game_time: f64) {
+    app.world_mut().resource_mut::<Frame>().game_time = game_time;
+    {
+        let mut c = app.world_mut().get_mut::<Controller>(entity).unwrap();
+        c.input.zoom_steps = zoom_steps;
+        c.input.fire_weapon = fire_weapon;
+    }
+    app.world_mut().resource_mut::<weapons::Requests>().0 = vec![weapons::Request {
+        player: 1,
+        operation: weapons::Operation::Update,
+    }];
+    app.world_mut().run_schedule(weapons::WeaponStep);
+}
+
+#[test]
+fn zoom_cycle_spatial_sound_slot_reset_and_dig_melee_suppression() {
+    let gun = loaded_scoped_musket(20, 0);
+    let (mut app, entity) = scoped_app(gun, false);
+
+    // 0 -> 1
+    run_weapon(&mut app, entity, 1, false, 10.);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 1);
+    assert_eq!(app.world().get::<PlayerProjection>(entity).unwrap().0.scope.unwrap().level, 1);
+    let effects = &app.world().resource::<weapons::Events>().effects;
+    assert!(matches!(
+        effects.as_slice(),
+        [weapons::Effect::Sound { cue, .. }] if cue.position.is_some() && cue.name == "Audio/HammerCock"
+    ));
+
+    // 1 -> 2
+    run_weapon(&mut app, entity, 1, false, 10.1);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 2);
+    let effects = &app.world().resource::<weapons::Events>().effects;
+    assert!(matches!(
+        effects.as_slice(),
+        [weapons::Effect::Sound { cue, .. }] if cue.position.is_some() && cue.name == "Audio/HammerCock" && cue.pitch > 0.2
+    ));
+
+    // 2 -> 0
+    run_weapon(&mut app, entity, 1, false, 10.2);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 0);
+    assert!(app.world().get::<PlayerProjection>(entity).unwrap().0.scope.is_none());
+    let effects = &app.world().resource::<weapons::Events>().effects;
+    assert!(matches!(
+        effects.as_slice(),
+        [weapons::Effect::Sound { cue, .. }] if cue.position.is_some() && cue.name == "Audio/HammerUncock"
+    ));
+
+    // Slot switch resets zoom
+    run_weapon(&mut app, entity, 1, false, 10.3);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 1);
+    app.world_mut().get_mut::<CharacterValues>(entity).unwrap().selected = 1;
+    run_weapon(&mut app, entity, 0, false, 10.4);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 0);
+    assert!(app.world().get::<PlayerProjection>(entity).unwrap().0.scope.is_none());
+
+    // Suppresses digging and melee
+    app.world_mut().get_mut::<CharacterValues>(entity).unwrap().selected = 0;
+    app.world_mut().get_mut::<Controller>(entity).unwrap().input.dig = true;
+    app.world_mut().get_mut::<Actions>(entity).unwrap().weapon.last_action = 0.;
+    app.world_mut().resource_mut::<Frame>().game_time = 20.;
+    interactions::run_action(app.world_mut(), 1, false, true).unwrap();
+    assert!(app.world().get::<PlayerProjection>(entity).unwrap().0.mining.is_none());
+
+    let (_, mut target) = fixture();
+    target.view.id = 2;
+    target.view.position = [0., 66.6, -1.];
+    let target_eye = Vec3::from_array(target.view.position);
+    spawn_player(app.world_mut(), target, false).unwrap();
+    app.world_mut().resource_mut::<melee::Requests>().0 = vec![melee::Request {
+        player: 1,
+        target: BodyId::Player(2),
+        point: target_eye,
+        direction: Vec3::NEG_Z,
+    }];
+    app.world_mut().run_schedule(melee::MeleeStep);
+    let melee_report = app.world().resource::<melee::Events>().results[0].as_ref().unwrap();
+    assert!(melee_report.attempt.is_none());
+}
+
+#[test]
+fn scope_wear_only_consumes_on_valid_launch_and_salvages_post_shot_durability() {
+    // 1. Valid shot at t=0.0 succeeds immediately (no initial cooldown trap), consumes 1, auto-unscopes.
+    let gun = loaded_scoped_musket(2, 0);
+    let (mut app, entity) = scoped_app(gun, false);
+    run_weapon(&mut app, entity, 1, false, 0.0);
+    run_weapon(&mut app, entity, 0, true, 0.5);
+    assert_eq!(app.world().get::<Actions>(entity).unwrap().weapon.zoom_level, 0);
+    let after = app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value;
+    assert_eq!(plugin_items::attachment_wear(after), Some((1, 20)));
+    assert_eq!(app.world_mut().query::<&weapons::ProjectileBody>().iter(app.world()).count(), 1);
+
+    // Cooldown blocks immediate second shot.
+    run_weapon(&mut app, entity, 0, true, 1.0);
+    assert_eq!(plugin_items::attachment_wear(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value), Some((1, 20)));
+
+    // 2. Unloaded dry-fire consumes 0.
+    let dry = item_processing::replacement(Slot { value: 212, count: 1 }, u32::from(SCOPE_ID)).unwrap();
+    let (mut app, entity) = scoped_app(dry, false);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(plugin_items::attachment_wear(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value), Some((20, 20)));
+
+    // 3. Powder+wad blind shot (load == 2) consumes 0.
+    let blind = item_processing::replacement(
+        Slot { value: item_processing::replacement(Slot { value: dry, count: 1 }, 109).unwrap(), count: 1 },
+        205,
+    ).unwrap();
+    let (mut app, entity) = scoped_app(blind, false);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(plugin_items::attachment_wear(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value), Some((20, 20)));
+
+    // 4. Underwater misfire consumes 0.
+    let (mut app, entity) = scoped_app(loaded_scoped_musket(20, 0), false);
+    app.world_mut().get_mut::<PhysicalBody>(entity).unwrap().body.immersion_factor = 0.8;
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(plugin_items::attachment_wear(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value), Some((20, 20)));
+
+    // 5. Creative mode consumes 0.
+    let (mut app, entity) = scoped_app(loaded_scoped_musket(20, 0), true);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(plugin_items::attachment_wear(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).value), Some((20, 20)));
+
+    // 6. Gun breaking on shot with remaining scope salvages post-shot remaining (2 -> 1).
+    let near_break = item_damage::set(loaded_scoped_musket(2, 0), 100);
+    let (mut app, entity) = scoped_app(near_break, false);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).count, 0);
+    let salvage = app.world().resource::<weapons::Events>().effects.iter().find_map(|e| match e {
+        weapons::Effect::Salvage { value, .. } => Some(*value),
+        _ => None,
+    });
+    assert_eq!(salvage, Some(item_damage::set(u32::from(SCOPE_ID), 19)));
+
+    // 7. Gun breaking on 20th scope shot (1 -> 0) drops nothing.
+    let last_shot = item_damage::set(loaded_scoped_musket(1, 0), 100);
+    let (mut app, entity) = scoped_app(last_shot, false);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    assert_eq!(app.world().get::<Equipment>(entity).unwrap().inventory.slot(0).count, 0);
+    assert!(!app.world().resource::<weapons::Events>().effects.iter().any(|e| matches!(e, weapons::Effect::Salvage { .. })));
+}
+
+#[test]
+fn cs2_spread_blur_and_ammo_rules() {
+    use sc_world::weapon_aim::{SCOPE_SETTLE_SECS, scope_inaccuracy};
+
+    // Unscoped blind-fire is highly inaccurate.
+    let (blind_stand, _) = scope_inaccuracy(0, 1.0, 0.0, 4.5, true, 0.0);
+    let (blind_crouch, _) = scope_inaccuracy(0, 1.0, 0.0, 4.5, true, 1.0);
+    assert!(blind_stand > 0.1);
+    assert!(blind_crouch > 0.05);
+
+    // Newly scoped blurs and scatters.
+    let (fresh_spread, fresh_blur) = scope_inaccuracy(1, 0.0, 0.0, 4.5, true, 0.0);
+    assert!(fresh_spread > 0.05);
+    assert_eq!(fresh_blur, 1.0);
+
+    // Settled standing still & crouch-walking (0.66x walk) are exact zero.
+    assert_eq!(scope_inaccuracy(1, SCOPE_SETTLE_SECS, 0.0, 4.5, true, 0.0), (0.0, 0.0));
+    assert_eq!(scope_inaccuracy(2, SCOPE_SETTLE_SECS, 0.66 * 4.5, 4.5, true, 1.0), (0.0, 0.0));
+
+    // Full walk (1.0x) and airborne incur inaccuracy and blur.
+    let (run_spread, run_blur) = scope_inaccuracy(1, SCOPE_SETTLE_SECS, 4.5, 4.5, true, 0.0);
+    assert!(run_spread > 0.05 && run_blur == 1.0);
+    let (air_spread, air_blur) = scope_inaccuracy(1, SCOPE_SETTLE_SECS, 0.0, 4.5, false, 0.0);
+    assert!(air_spread > 0.1 && air_blur == 1.0);
+
+    // Actual projectile check: settled slug hits dead-center along -Z; buckshot retains scatter.
+    let (mut app, entity) = scoped_app(loaded_scoped_musket(20, 0), false);
+    run_weapon(&mut app, entity, 1, false, 10.);
+    run_weapon(&mut app, entity, 0, true, 10.5);
+    let proj = app.world_mut().query::<&weapons::ProjectileBody>().single(app.world()).unwrap().state.clone();
+    assert!((proj.velocity[0]).abs() < 1e-5 && (proj.velocity[1]).abs() < 1e-5 && proj.velocity[2] < -119.);
+
+    // Unscoped slug scatters off-axis across shots.
+    let (mut app, entity) = scoped_app(loaded_scoped_musket(20, 0), false);
+    run_weapon(&mut app, entity, 0, true, 10.);
+    let blind_proj = app.world_mut().query::<&weapons::ProjectileBody>().single(app.world()).unwrap().state.clone();
+    assert!(blind_proj.velocity[0].abs() > 1e-3 || blind_proj.velocity[1].abs() > 1e-3);
+
+    // Buckshot retains innate scatter even when fully settled & scoped.
+    let (mut app, entity) = scoped_app(loaded_scoped_musket(20, 1), false);
+    run_weapon(&mut app, entity, 1, false, 10.);
+    run_weapon(&mut app, entity, 0, true, 10.5);
+    let pellets: Vec<_> = app.world_mut().query::<&weapons::ProjectileBody>().iter(app.world()).map(|p| p.state.clone()).collect();
+    assert_eq!(pellets.len(), 8);
+    assert!(pellets.iter().any(|p| p.velocity[0].abs() > 1e-3 || p.velocity[1].abs() > 1e-3));
+}

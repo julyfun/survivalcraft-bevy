@@ -217,6 +217,7 @@ fn process(
                 }
             };
             projection.0.aim.clone_from(&pawn.actions.weapon.view);
+            projection.0.scope = pawn.actions.weapon.scope;
             projection.0.ranged.clone_from(&pawn.actions.ranged);
             projection.0.poking = pawn.actions.miner.phase;
             projection.0.dig_time = pawn.actions.miner.visible_time(context.frame.game_time);
@@ -327,114 +328,15 @@ fn launch(
     runtime.shots.push(state);
     true
 }
-fn call(
+fn apply_output(
     pawn: &mut Pawn<'_>,
-    phase: Phase,
-    direction: Vec3,
+    slot: usize,
+    value: u32,
+    eye: Vec3,
+    completed: bool,
+    out: weapon_aim::Output,
     runtime: &mut Runtime<'_>,
 ) -> Result<bool, String> {
-    let Some((slot, value)) = pawn.actions.weapon.binding else {
-        return Ok(false);
-    };
-    if pawn.pending {
-        return Ok(false);
-    }
-    let c = weapon_aim::Context {
-        value,
-        phase,
-        direction,
-        time: runtime.frame.game_time,
-        dt: runtime.frame.dt,
-        eye: pawn.body.eye_with_yaw(pawn.values.yaw),
-        right: Quat::from_rotation_y(pawn.values.yaw) * Vec3::X,
-        up: Vec3::Y,
-        velocity: Vec3::from_array(pawn.body.velocity),
-        crouch: pawn.body.crouch,
-        immersion: pawn.body.immersion_factor,
-        strength: pawn
-            .conditions
-            .level_factors(
-                pawn.values,
-                pawn.equipment,
-                pawn.metabolism,
-                runtime.rules.mode,
-            )
-            .strength,
-    };
-    let bounds = pawn.body.bounds();
-    let index = match value & 1023 {
-        191 => 0,
-        200 => 1,
-        _ => 2,
-    };
-    let throwing = runtime.throwing.supported(value);
-    let had_throw_random = runtime.randoms.throwing.is_some();
-    let random = if throwing {
-        runtime
-            .randoms
-            .throwing
-            .get_or_insert_with(|| Random::new(runtime.rules.seed ^ 0x54485257))
-    } else {
-        &mut runtime.randoms.weapons[index]
-    };
-    let before = random.state();
-    let mut launch_context = Launch {
-        frame: runtime.frame,
-        terrain: runtime.terrain,
-        projectiles: runtime.projectiles,
-        launcher: runtime.launcher,
-        shots: runtime.shots,
-    };
-    let throw_profiles = runtime.throwing;
-    let count = pawn.equipment.inventory.slot(slot).count;
-    let Actions { weapon, ranged, .. } = &mut *pawn.actions;
-    let mut fire = |shot: weapon_aim::Shot| {
-        let shot_value = shot.value;
-        let shot_pos = shot.position;
-        if launch(shot, bounds, pawn.id, &mut launch_context) {
-            if sc_world::fireworks::supported(shot_value) {
-                let pitch = -0.2
-                    + 0.4 * ((runtime.frame.tick.wrapping_mul(2654435761) & 1023) as f32 / 1023.);
-                runtime.events.effects.push(Effect::Moan {
-                    directory: "Audio/FireworksWhoosh",
-                    position: shot_pos,
-                    pitch,
-                    minimum: 8.,
-                });
-                runtime.events.effects.push(Effect::Noise {
-                    position: shot_pos,
-                    loudness: 1.,
-                    range: 10.,
-                });
-            }
-            ranged.get_or_insert_default().attacks += 1;
-            true
-        } else {
-            false
-        }
-    };
-    let out = if throwing {
-        throw_profiles.step(
-            &mut weapon.state,
-            random,
-            &c,
-            sc_world::throwable::Thrower {
-                count,
-                inventory: true,
-                player: true,
-            },
-            &mut fire,
-        )
-    } else {
-        weapon.state.step(random, &c, &mut fire)
-    };
-    if throwing {
-        if had_throw_random || before != random.state() {
-            runtime.events.save_requested = true;
-        } else {
-            runtime.randoms.throwing = None;
-        }
-    }
     if out.remove > 0 {
         pawn.equipment.inventory.remove_slot(slot, out.remove);
         runtime.events.save_requested = true;
@@ -468,26 +370,11 @@ fn call(
             velocity,
         });
     }
-    let current = pawn.equipment.inventory.slot(slot);
-    pawn.actions.weapon.binding = (current.count > 0).then_some((slot, current.value));
-    pawn.actions.weapon.view = out
-        .sights
-        .zip(out.first)
-        .zip(pawn.actions.weapon.state.pose)
-        .map(|((direction, (offset, rotation)), pose)| weapon_aim::View {
-            slot: slot as u8,
-            direction: direction.to_array(),
-            offset: offset.to_array(),
-            rotation: rotation.to_array(),
-            hand: pose.hand,
-            hand_offset: pose.offset.to_array(),
-            hand_rotation: pose.rotation.to_array(),
-        });
     for cue in out.sounds {
         runtime.events.effects.push(Effect::Sound {
             player: pawn.id,
             cue,
-            eye: c.eye,
+            eye,
         });
     }
     if let Some(notice) = out.notice {
@@ -511,10 +398,167 @@ fn call(
             direction,
         });
     }
-    if out.value != value || out.wear.is_some() || matches!(phase, Phase::Completed) {
+    if out.value != value || out.wear.is_some() || completed {
         runtime.events.save_requested = true;
     }
     Ok(out.abort)
+}
+fn weapon_context(pawn: &Pawn<'_>, value: u32, phase: Phase, direction: Vec3, runtime: &Runtime<'_>) -> weapon_aim::Context {
+    weapon_aim::Context {
+        value,
+        phase,
+        direction,
+        time: runtime.frame.game_time,
+        dt: runtime.frame.dt,
+        eye: pawn.body.eye_with_yaw(pawn.values.yaw),
+        right: Quat::from_rotation_y(pawn.values.yaw) * Vec3::X,
+        up: Vec3::Y,
+        velocity: Vec3::from_array(pawn.body.velocity),
+        crouch: pawn.body.crouch,
+        immersion: pawn.body.immersion_factor,
+        strength: pawn
+            .conditions
+            .level_factors(
+                pawn.values,
+                pawn.equipment,
+                pawn.metabolism,
+                runtime.rules.mode,
+            )
+            .strength,
+    }
+}
+fn make_fire_closure<'a>(
+    bounds: (Vec3, Vec3),
+    player: PlayerId,
+    tick: u64,
+    ranged: &'a mut Option<weapon_aim::Statistics>,
+    launch_context: &'a mut Launch<'_>,
+    effects: &'a mut Vec<Effect>,
+) -> impl FnMut(weapon_aim::Shot) -> bool + 'a {
+    move |shot: weapon_aim::Shot| {
+        let shot_value = shot.value;
+        let shot_pos = shot.position;
+        if launch(shot, bounds, player, launch_context) {
+            if sc_world::fireworks::supported(shot_value) {
+                let pitch = -0.2
+                    + 0.4 * ((tick.wrapping_mul(2654435761) & 1023) as f32 / 1023.);
+                effects.push(Effect::Moan {
+                    directory: "Audio/FireworksWhoosh",
+                    position: shot_pos,
+                    pitch,
+                    minimum: 8.,
+                });
+                effects.push(Effect::Noise {
+                    position: shot_pos,
+                    loudness: 1.,
+                    range: 10.,
+                });
+            }
+            ranged.get_or_insert_default().attacks += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+fn call(
+    pawn: &mut Pawn<'_>,
+    phase: Phase,
+    direction: Vec3,
+    runtime: &mut Runtime<'_>,
+) -> Result<bool, String> {
+    let Some((slot, value)) = pawn.actions.weapon.binding else {
+        return Ok(false);
+    };
+    if pawn.pending {
+        return Ok(false);
+    }
+    let c = weapon_context(pawn, value, phase, direction, runtime);
+    let bounds = pawn.body.bounds();
+    let index = match value & 1023 {
+        191 => 0,
+        200 => 1,
+        _ => 2,
+    };
+    let throwing = runtime.throwing.supported(value);
+    let had_throw_random = runtime.randoms.throwing.is_some();
+    let random = if throwing {
+        runtime
+            .randoms
+            .throwing
+            .get_or_insert_with(|| Random::new(runtime.rules.seed ^ 0x54485257))
+    } else {
+        &mut runtime.randoms.weapons[index]
+    };
+    let before = random.state();
+    let out = {
+        let mut launch_context = Launch {
+            frame: runtime.frame,
+            terrain: runtime.terrain,
+            projectiles: runtime.projectiles,
+            launcher: runtime.launcher,
+            shots: runtime.shots,
+        };
+        let throw_profiles = runtime.throwing;
+        let count = pawn.equipment.inventory.slot(slot).count;
+        let Actions { weapon, ranged, .. } = &mut *pawn.actions;
+        let mut fire = make_fire_closure(
+            bounds,
+            pawn.id,
+            runtime.frame.tick,
+            ranged,
+            &mut launch_context,
+            &mut runtime.events.effects,
+        );
+        if throwing {
+            throw_profiles.step(
+                &mut weapon.state,
+                random,
+                &c,
+                sc_world::throwable::Thrower {
+                    count,
+                    inventory: true,
+                    player: true,
+                },
+                &mut fire,
+            )
+        } else {
+            weapon.state.step(random, &c, &mut fire)
+        }
+    };
+    if throwing {
+        if had_throw_random || before != random.state() {
+            runtime.events.save_requested = true;
+        } else {
+            runtime.randoms.throwing = None;
+        }
+    }
+    let sights = out.sights;
+    let first = out.first;
+    let abort = apply_output(
+        pawn,
+        slot,
+        value,
+        c.eye,
+        matches!(phase, Phase::Completed),
+        out,
+        runtime,
+    )?;
+    let current = pawn.equipment.inventory.slot(slot);
+    pawn.actions.weapon.binding = (current.count > 0).then_some((slot, current.value));
+    pawn.actions.weapon.view = sights
+        .zip(first)
+        .zip(pawn.actions.weapon.state.pose)
+        .map(|((direction, (offset, rotation)), pose)| weapon_aim::View {
+            slot: slot as u8,
+            direction: direction.to_array(),
+            offset: offset.to_array(),
+            rotation: rotation.to_array(),
+            hand: pose.hand,
+            hand_offset: pose.offset.to_array(),
+            hand_rotation: pose.rotation.to_array(),
+        });
+    Ok(abort)
 }
 fn cancel(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<(), String> {
     if let Some((slot, value)) = pawn.actions.weapon.binding
@@ -530,9 +574,176 @@ fn cancel(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<(), String> 
     }
     pawn.actions.weapon.binding = None;
     pawn.actions.weapon.view = None;
+    pawn.actions.weapon.clear_zoom();
     pawn.actions.weapon.state = State::default();
     pawn.actions.weapon.blocked = true;
     Ok(())
+}
+fn require_weapon_level(pawn: &mut Pawn<'_>, item: u32, runtime: &mut Runtime<'_>) -> bool {
+    if runtime.mining.sufficient(
+        (item & 1023) as u16,
+        pawn.values.level,
+        !runtime.rules.survival,
+        runtime.rules.mechanics,
+    ) {
+        return true;
+    }
+    let level = runtime
+        .mining
+        .all()
+        .get(&((item & 1023) as u16))
+        .map_or(1, |p| p.level);
+    runtime.events.effects.push(Effect::Notice {
+        player: pawn.id,
+        notice: weapon_aim::Notice::RequiresLevel { item, level },
+    });
+    pawn.actions.miner.poke(false);
+    pawn.actions.weapon.blocked = true;
+    false
+}
+fn update_scoped(
+    pawn: &mut Pawn<'_>,
+    slot: usize,
+    item: u32,
+    runtime: &mut Runtime<'_>,
+) -> Result<bool, String> {
+    if pawn.actions.weapon.binding.is_some() {
+        cancel(pawn, runtime)?;
+    }
+    let selected = slot as u8;
+    if pawn.actions.weapon.zoom_level > 0 && pawn.actions.weapon.zoom_slot != selected {
+        pawn.actions.weapon.clear_zoom();
+    }
+    let eye = pawn.body.eye_with_yaw(pawn.values.yaw);
+    let factors = pawn.conditions.level_factors(
+        pawn.values,
+        pawn.equipment,
+        pawn.metabolism,
+        runtime.rules.mode,
+    );
+    let walk = if pawn.body.profile.walk > 0. {
+        pawn.body.profile.walk
+    } else {
+        4.5
+    } * factors.speed;
+    let horiz_speed = Vec2::new(pawn.body.velocity[0], pawn.body.velocity[2]).length();
+    let standing = pawn.body.standing.is_some() || pawn.values.flying;
+    let zoom_steps = pawn.controller.input.zoom_steps % 3;
+    let fire_weapon = pawn.controller.input.fire_weapon;
+    if zoom_steps > 0 {
+        if !require_weapon_level(pawn, item, runtime) {
+            pawn.actions.weapon.clear_zoom();
+            return Ok(true);
+        }
+        let next = (pawn.actions.weapon.zoom_level + zoom_steps) % 3;
+        if next != pawn.actions.weapon.zoom_level {
+            pawn.actions.weapon.zoom_level = next;
+            pawn.actions.weapon.zoom_slot = selected;
+            pawn.actions.weapon.zoom_since = runtime.frame.game_time;
+            let (name, pitch) = match next {
+                1 => ("Audio/HammerCock", 0.15),
+                2 => ("Audio/HammerCock", 0.30),
+                _ => ("Audio/HammerUncock", 0.15),
+            };
+            runtime.events.effects.push(Effect::Sound {
+                player: pawn.id,
+                cue: weapon_aim::Sound {
+                    name,
+                    volume: 1.,
+                    pitch,
+                    position: Some(eye),
+                    minimum: 4.,
+                    delay: None,
+                },
+                eye,
+            });
+        }
+    }
+    if fire_weapon {
+        let wait = if runtime.rules.survival {
+            1.4f32
+        } else {
+            0.1f32
+        };
+        if pawn.actions.weapon.last_action <= 0.
+            || runtime.frame.game_time - pawn.actions.weapon.last_action > f64::from(wait)
+        {
+            if !require_weapon_level(pawn, item, runtime) {
+                pawn.actions.weapon.clear_zoom();
+                return Ok(true);
+            }
+            if !pawn.pending {
+                let elapsed = (runtime.frame.game_time - pawn.actions.weapon.zoom_since) as f32;
+                let (aim_spread, _) = weapon_aim::scope_inaccuracy(
+                    pawn.actions.weapon.zoom_level,
+                    elapsed,
+                    horiz_speed,
+                    walk,
+                    standing,
+                    pawn.body.crouch,
+                );
+                let direction = Quat::from_euler(
+                    EulerRot::YXZ,
+                    pawn.values.yaw,
+                    pawn.values.pitch,
+                    0.,
+                ) * Vec3::NEG_Z;
+                let c = weapon_context(pawn, item, Phase::Completed, direction, runtime);
+                let bounds = pawn.body.bounds();
+                let mut launch_context = Launch {
+                    frame: runtime.frame,
+                    terrain: runtime.terrain,
+                    projectiles: runtime.projectiles,
+                    launcher: runtime.launcher,
+                    shots: runtime.shots,
+                };
+                let consume_scope = !pawn.equipment.inventory.creative;
+                let out = {
+                    let ranged = &mut pawn.actions.ranged;
+                    let mut fire = make_fire_closure(
+                        bounds,
+                        pawn.id,
+                        runtime.frame.tick,
+                        ranged,
+                        &mut launch_context,
+                        &mut runtime.events.effects,
+                    );
+                    weapon_aim::fire_scoped_musket(
+                        &mut runtime.randoms.weapons[2],
+                        &c,
+                        pawn.actions.weapon.zoom_level,
+                        aim_spread,
+                        consume_scope,
+                        &mut fire,
+                    )
+                };
+                apply_output(pawn, slot, item, c.eye, true, out, runtime)?;
+                pawn.actions.weapon.last_action = runtime.frame.game_time;
+                pawn.actions.weapon.clear_zoom();
+                pawn.actions.miner.cell = None;
+                return Ok(true);
+            }
+        }
+    }
+    if pawn.actions.weapon.zoom_level > 0 {
+        let elapsed = (runtime.frame.game_time - pawn.actions.weapon.zoom_since) as f32;
+        let (_, blur) = weapon_aim::scope_inaccuracy(
+            pawn.actions.weapon.zoom_level,
+            elapsed,
+            horiz_speed,
+            walk,
+            standing,
+            pawn.body.crouch,
+        );
+        pawn.actions.weapon.scope = Some(weapon_aim::ScopeView {
+            slot: selected,
+            level: pawn.actions.weapon.zoom_level,
+            blur,
+        });
+    } else {
+        pawn.actions.weapon.scope = None;
+    }
+    Ok(zoom_steps > 0 || fire_weapon)
 }
 fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String> {
     let aim = pawn.controller.input.aim;
@@ -552,8 +763,16 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
         cancel(pawn, runtime)?;
         return Ok(false);
     }
+    let selected = usize::from(pawn.values.selected);
+    let selected_item = pawn.equipment.inventory.item(selected);
+    if let Some(item) = selected_item.filter(|v| sc_world::plugin_items::has_attachment(*v)) {
+        return update_scoped(pawn, selected, item, runtime);
+    }
+    if pawn.actions.weapon.zoom_level > 0 {
+        pawn.actions.weapon.clear_zoom();
+    }
     if let Some((slot, value)) = pawn.actions.weapon.binding
-        && (slot != usize::from(pawn.values.selected)
+        && (slot != selected
             || pawn.equipment.inventory.slot(slot).count == 0
             || pawn.equipment.inventory.slot(slot).value != value)
     {
@@ -579,12 +798,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
     if pawn.actions.weapon.blocked {
         return Ok(false);
     }
-    let Some(item) = pawn
-        .equipment
-        .inventory
-        .item(usize::from(pawn.values.selected))
-        .filter(|v| weapon_aim::supported(*v, runtime.throwing))
-    else {
+    let Some(item) = selected_item.filter(|v| weapon_aim::supported(*v, runtime.throwing)) else {
         return Ok(false);
     };
     let wait = if runtime.rules.survival {
@@ -595,26 +809,10 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
     if runtime.frame.game_time - pawn.actions.weapon.last_action <= f64::from(wait) {
         return Ok(false);
     }
-    if !runtime.mining.sufficient(
-        (item & 1023) as u16,
-        pawn.values.level,
-        !runtime.rules.survival,
-        runtime.rules.mechanics,
-    ) {
-        let level = runtime
-            .mining
-            .all()
-            .get(&((item & 1023) as u16))
-            .map_or(1, |p| p.level);
-        runtime.events.effects.push(Effect::Notice {
-            player: pawn.id,
-            notice: weapon_aim::Notice::RequiresLevel { item, level },
-        });
-        pawn.actions.miner.poke(false);
-        pawn.actions.weapon.blocked = true;
+    if !require_weapon_level(pawn, item, runtime) {
         return Ok(true);
     }
-    pawn.actions.weapon.binding = Some((usize::from(pawn.values.selected), item));
+    pawn.actions.weapon.binding = Some((selected, item));
     let direction =
         Quat::from_euler(EulerRot::YXZ, pawn.values.yaw, pawn.values.pitch, 0.) * Vec3::NEG_Z;
     pawn.actions.weapon.direction = direction;
