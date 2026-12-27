@@ -96,7 +96,7 @@ pub struct MiningOverlay {
     hand_skin: String,
     held_material: Handle<crate::air_fog_view::FogMaterial>,
     #[cfg(not(target_arch = "wasm32"))]
-    warmup: Option<[Entity; 3]>,
+    warmup: Option<[Entity; 4]>,
 }
 fn spawn_camera_attachments(
     commands: &mut Commands,
@@ -324,10 +324,17 @@ pub fn setup(
     #[cfg(not(target_arch = "wasm32"))]
     let warmup = {
         // Degenerate meshes queue the exact world-view variants without painting
-        // anything. These three layouts match a crack, a held block and a drop.
+        // anything. Moving terrain needs both UV sets and vertex colors before
+        // its first frame, when it takes over from the static terrain mesh.
         let mut crack = crate::block_debris_view::warmup_mesh();
-        crack.remove_attribute(Mesh::ATTRIBUTE_COLOR);
         crack.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.; 2]; 4]);
+        let moving = commands.spawn((
+            Mesh3d(meshes.add(crack.clone())),
+            MeshMaterial3d(fog_materials.add(crate::moving_view::material(atlas.clone()))),
+            NoFrustumCulling,
+            Visibility::Hidden,
+        )).id();
+        crack.remove_attribute(Mesh::ATTRIBUTE_COLOR);
         let crack = commands
             .spawn((
                 Mesh3d(meshes.add(crack)),
@@ -354,7 +361,7 @@ pub fn setup(
                 Visibility::Hidden,
             ))
             .id();
-        [crack, held, drop]
+        [crack, held, drop, moving]
     };
     commands.insert_resource(MiningOverlay {
         entity,
@@ -690,7 +697,7 @@ pub fn clear(world: &mut World) {
         #[cfg(not(target_arch = "wasm32"))]
         let warmup = overlay.warmup.take();
         #[cfg(target_arch = "wasm32")]
-        let warmup: Option<[Entity; 3]> = None;
+        let warmup: Option<[Entity; 4]> = None;
         (overlay.entity, warmup)
     }) else {
         return;

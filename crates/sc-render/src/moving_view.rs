@@ -116,6 +116,16 @@ fn signature(world: &Terrain, set: &Set) -> Vec<(IVec2, u64)> {
     }
     keys
 }
+pub(crate) fn material(atlas: Handle<Image>) -> crate::air_fog_view::FogMaterial {
+    crate::air_fog_view::material(StandardMaterial {
+        base_color_texture: Some(atlas),
+        unlit: true,
+        cull_mode: None,
+        alpha_mode: AlphaMode::Mask(0.35),
+        ..default()
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "replica mesh lifecycle and renderer assets"
@@ -142,20 +152,9 @@ pub fn update(
             return;
         }
     }
-    if display.material.is_none() {
-        display.material = Some(
-            materials.add(crate::air_fog_view::material(StandardMaterial {
-                base_color_texture: Some(atlas.image.clone()),
-                unlit: true,
-                cull_mode: None,
-                alpha_mode: AlphaMode::Mask(0.35),
-                ..default()
-            })),
-        );
-    }
-    let Some(particle_material) = display.material.clone() else {
-        return;
-    };
+    let moving_material = display.material
+        .get_or_insert_with(|| materials.add(material(atlas.image.clone())))
+        .clone();
     let now = Instant::now();
     let new_tick = display.tick != Some(client.moving_tick);
     display.tick = Some(client.moving_tick);
@@ -248,7 +247,7 @@ pub fn update(
             .spawn((
                 Moving(set.id),
                 Mesh3d(handle.clone()),
-                MeshMaterial3d(particle_material.clone()),
+                MeshMaterial3d(moving_material.clone()),
                 Transform::from_translation(position),
                 Visibility::Visible,
             ))
