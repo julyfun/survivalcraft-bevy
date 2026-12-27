@@ -304,7 +304,7 @@ pub struct Terrain {
     pub chunks: HashMap<IVec2, Chunk>,
     /// Player-placed magnets must remain discoverable after chunk eviction.
     pub magnets: BTreeSet<[i32; 3]>,
-    pub signs: std::collections::BTreeMap<[i32; 3], String>,
+    pub signs: std::collections::BTreeMap<[i32; 3], crate::sign::SignData>,
     pub storage: std::sync::Mutex<crate::region_store::Store>,
     pub storage_error: Option<String>,
     pub dirty: HashSet<IVec2>,
@@ -743,7 +743,7 @@ impl Terrain {
     pub fn value(&self, p: IVec3) -> u32 {
         self.loaded_value(p).unwrap_or(0)
     }
-    pub fn nearby_signs(&self, eye: Vec3) -> Vec<([i32; 3], String)> {
+    pub fn nearby_signs(&self, eye: Vec3) -> Vec<([i32; 3], crate::sign::SignData)> {
         let x = eye.x.floor() as i32;
         let mut nearby = self.signs.range([x.saturating_sub(7), i32::MIN, i32::MIN]
             ..=[x.saturating_add(7), i32::MAX, i32::MAX])

@@ -81,12 +81,6 @@ pub fn sign(value: u32) -> bool {
     matches!(value & 1023, 97 | 98 | 210 | 211)
 }
 
-pub fn valid_sign(text: &str) -> bool {
-    text.split('\n').count() <= 4 && text.split('\n').all(|line| {
-        line.chars().count() <= 24 && !line.chars().any(char::is_control)
-    })
-}
-
 impl Parameter {
     pub fn read(value: u32) -> Option<Self> {
         use sc_core::piston;

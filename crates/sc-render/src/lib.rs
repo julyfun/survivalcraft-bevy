@@ -52,6 +52,7 @@ pub mod reflection;
 pub mod render;
 pub mod screen_overlays;
 pub mod shapeshift;
+pub mod sign_view;
 pub mod sky;
 pub mod sky_material;
 pub mod sky_parity;

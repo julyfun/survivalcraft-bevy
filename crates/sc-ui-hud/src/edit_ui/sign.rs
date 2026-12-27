@@ -1,191 +1,346 @@
+//! Four independent native text inputs and an optional, inert URL.
 use super::*;
-use sc_world::electric_parameter::{sign, valid_sign};
+use crate::inventory_skin::Skin;
+use bevy::{
+    input_focus::{
+        FocusCause, InputFocus,
+        tab_navigation::{TabGroup, TabIndex},
+    },
+    text::{EditableText, EditableTextFilter, TextCursorStyle, TextEdit},
+    ui_widgets::TextInput,
+};
+use sc_world::sign::{LINE_LEN, SignData, URL_LEN};
+
+const URL: usize = 4;
+const COLORS: [[u8; 3]; 8] = [
+    [0, 0, 0],
+    [140, 0, 0],
+    [0, 112, 0],
+    [0, 0, 96],
+    [160, 0, 128],
+    [0, 112, 112],
+    [160, 112, 0],
+    [180, 180, 180],
+];
 
 #[derive(Default)]
 pub(super) struct DraftText {
-    pub original: String,
-    pub text: String,
-    pub opening: bool,
+    pub original: SignData,
+    pub text: SignData,
+    pub url: bool,
+    opening: bool,
+    submit: bool,
 }
 
 impl DraftText {
     pub fn new(client: &Client, cell: [i32; 3]) -> Self {
-        let text = client
+        let original = client
             .signs
             .iter()
             .find(|(p, _)| *p == cell)
-            .map(|(_, text)| text.clone())
+            .map(|(_, data)| data.clone())
             .unwrap_or_default();
         Self {
-            original: text.clone(),
-            text,
+            text: original.clone(),
+            original,
             opening: true,
+            ..default()
         }
     }
 
-    pub fn input(&mut self, event: &WindowEvent) {
-        if self.opening {
-            return;
-        }
-        let value = match event {
-            WindowEvent::Ime(bevy::window::Ime::Commit { value, .. }) => value.as_str(),
-            WindowEvent::KeyboardInput(key) if key.state == ButtonState::Pressed => {
-                match key.key_code {
-                    KeyCode::Enter | KeyCode::NumpadEnter => "\n",
-                    KeyCode::Backspace => {
-                        self.text.pop();
-                        return;
-                    }
-                    KeyCode::Delete => {
-                        self.text.clear();
-                        return;
-                    }
-                    _ => key.text.as_deref().unwrap_or_default(),
-                }
-            }
-            _ => return,
-        };
-        for ch in value.chars() {
-            self.text.push(ch);
-            if !valid_sign(&self.text) {
-                self.text.pop();
-            }
+    fn field(&mut self, i: usize) -> &mut String {
+        if i == URL {
+            &mut self.text.url
+        } else {
+            &mut self.text.lines[i]
         }
     }
 }
 
 #[derive(Component)]
-pub(super) enum Label {
-    Editor,
-    Hint,
-    World(usize),
+pub struct Entry(pub usize);
+#[derive(Component)]
+pub enum Button {
+    Color(usize),
+    Switch,
+    Copy,
+}
+#[derive(Component)]
+pub(super) enum Page {
+    Lines,
+    Url,
+    Switch,
+}
+#[derive(Component)]
+pub(super) struct Swatch(usize);
+#[derive(Component)]
+pub(super) struct SwitchLabel;
+
+fn entry(parent: &mut ChildSpawnerCommands, index: usize, node: Node) {
+    parent.spawn((
+        Entry(index),
+        TabIndex(index as i32),
+        TextInput,
+        EditableText {
+            max_characters: Some(if index == URL { URL_LEN } else { LINE_LEN }),
+            ..default()
+        },
+        EditableTextFilter::new(sc_world::sign::field_character),
+        TextCursorStyle::default(),
+        TextFont::from_font_size(24.),
+        TextColor(Color::WHITE),
+        TextLayout::no_wrap(),
+        Node {
+            padding: UiRect::axes(Val::Px(10.), Val::Px(9.)),
+            border: UiRect::all(Val::Px(2.)),
+            overflow: Overflow::clip(),
+            align_items: AlignItems::Center,
+            ..node
+        },
+        BackgroundColor(Color::srgba_u8(0, 0, 0, 192)),
+        BorderColor::all(Color::srgb_u8(128, 128, 128)),
+    ));
 }
 
 pub(super) fn editor(parent: &mut ChildSpawnerCommands) {
-    parent.spawn((
-        Label::Editor,
-        crate::ui::centered_text("", 21., 32.),
-        TextColor(Color::WHITE),
-        BackgroundColor(Color::srgb_u8(42, 39, 34)),
-        rect(25., 75., 570., 132.),
-        Pickable::IGNORE,
-    ));
-    parent.spawn((
-        Label::Hint,
-        sc_i18n::i18n::Localized("ui-sign-hint"),
-        crate::ui::centered_text("", 16., 22.),
-        TextColor(Color::WHITE),
-        rect(10., 218., 600., 22.),
-        Pickable::IGNORE,
-    ));
+    let hidden = |x, y, w, h| Node {
+        display: Display::None,
+        ..rect(x, y, w, h)
+    };
+    parent
+        .spawn((Page::Lines, TabGroup::modal(), hidden(30., 72., 540., 256.)))
+        .with_children(|lines| {
+            for i in 0..4 {
+                let y = i as f32 * 64.;
+                lines.spawn((
+                    sc_i18n::i18n::Localized(
+                        ["ui-sign-1", "ui-sign-2", "ui-sign-3", "ui-sign-4"][i],
+                    ),
+                    crate::ui::text("", 18.),
+                    bevy::text::LineHeight::Px(50.),
+                    TextColor(Color::srgb_u8(150, 150, 150)),
+                    rect(0., y + 5., 70., 50.),
+                    Pickable::IGNORE,
+                ));
+                entry(lines, i, rect(70., y + 5., 360., 50.));
+                lines
+                    .spawn((Button::Color(i), rect(450., y, 70., 60.), Pickable::IGNORE))
+                    .with_children(|b| {
+                        b.spawn((Skin("vital-button"), Pickable::IGNORE));
+                        b.spawn((
+                            Swatch(i),
+                            rect(19., 14., 32., 32.),
+                            BackgroundColor(Color::BLACK),
+                            Pickable::IGNORE,
+                        ));
+                    });
+            }
+        });
+    parent
+        .spawn((Page::Url, TabGroup::modal(), hidden(0., 70., 600., 260.)))
+        .with_children(|url| {
+            url.spawn((
+                sc_i18n::i18n::Localized("ui-sign-hint"),
+                crate::ui::centered_text("", 18., 25.),
+                TextColor(Color::srgb_u8(160, 160, 160)),
+                rect(20., 5., 560., 56.),
+                Pickable::IGNORE,
+            ));
+            entry(url, URL, rect(60., 83., 480., 50.));
+            url.spawn((Button::Copy, rect(220., 160., 160., 60.), Pickable::IGNORE))
+                .with_children(|b| {
+                    b.spawn((Skin("vital-ok"), Pickable::IGNORE));
+                    b.spawn((
+                        sc_i18n::i18n::Localized("ui-sign-copy"),
+                        crate::ui::centered_text("", 24., 60.),
+                        TextColor(Color::WHITE),
+                        rect(0., 0., 160., 60.),
+                        Pickable::IGNORE,
+                    ));
+                });
+        });
+    parent
+        .spawn((
+            Page::Switch,
+            Button::Switch,
+            hidden(220., 345., 160., 60.),
+            Pickable::IGNORE,
+        ))
+        .with_children(|b| {
+            b.spawn((Skin("vital-ok"), Pickable::IGNORE));
+            b.spawn((
+                SwitchLabel,
+                crate::ui::centered_text("", 24., 60.),
+                TextColor(Color::WHITE),
+                rect(0., 0., 160., 60.),
+                Pickable::IGNORE,
+            ));
+        });
 }
 
-pub(super) fn setup(commands: &mut Commands) {
-    for i in 0..sc_world::terrain::VISIBLE_SIGNS {
-        commands.spawn((
-            Label::World(i),
-            sc_client::bridge::WorldScoped,
-            crate::ui::centered_text("", 16., 19.),
-            TextColor(Color::WHITE),
-            BackgroundColor(Color::srgba(0.08, 0.06, 0.04, 0.78)),
-            UiTransform::from_translation(Val2::percent(-50., -50.)),
-            Node {
-                display: Display::None,
-                position_type: PositionType::Absolute,
-                padding: UiRect::axes(Val::Px(6.), Val::Px(2.)),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ));
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Form<'w, 's> {
+    focus: ResMut<'w, InputFocus>,
+    inputs: Query<'w, 's, (Entity, &'static Entry, &'static mut EditableText)>,
+    buttons: Query<
+        'w,
+        's,
+        (
+            &'static Button,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+}
+
+impl Form<'_, '_> {
+    fn focus(&mut self, index: usize) {
+        if let Some((entity, _, _)) = self.inputs.iter().find(|(_, entry, _)| entry.0 == index) {
+            self.focus.set(entity, FocusCause::Navigated);
+        }
+    }
+
+    pub(super) fn press(&mut self, draft: &mut DraftText, point: Vec2) {
+        let Some((button, _, _)) = self
+            .buttons
+            .iter()
+            .find(|(_, n, t)| n.size().min_element() > 0. && n.contains_point(**t, point))
+        else {
+            return;
+        };
+        match *button {
+            Button::Color(i) => {
+                if self
+                    .inputs
+                    .iter()
+                    .any(|(_, entry, text)| entry.0 == URL && !text.value().to_string().is_empty())
+                {
+                    return;
+                }
+                let color = &mut draft.text.colors[i];
+                let index = COLORS.iter().position(|c| c == color).unwrap_or(0);
+                *color = COLORS[(index + 1) % COLORS.len()];
+                self.focus(i);
+            }
+            Button::Switch => {
+                draft.url = !draft.url;
+                self.focus(if draft.url { URL } else { 0 });
+            }
+            Button::Copy => {
+                self.focus(URL);
+                if let Some((_, _, mut text)) =
+                    self.inputs.iter_mut().find(|(_, entry, _)| entry.0 == URL)
+                {
+                    text.queue_edit(TextEdit::SelectAll);
+                    text.queue_edit(TextEdit::Copy);
+                }
+            }
+        }
+    }
+
+    pub(super) fn input(
+        &mut self,
+        draft: &mut DraftText,
+        keys: &mut ButtonInput<KeyCode>,
+        accept: bool,
+    ) -> bool {
+        if draft.opening {
+            for (_, entry, mut text) in &mut self.inputs {
+                // Keep the editor's configured font stack and layout styles across opens.
+                text.clear();
+                text.editor_mut().set_text(draft.field(entry.0).as_str());
+                text.queue_edit(TextEdit::TextEnd(false));
+            }
+            self.focus(0);
+            draft.opening = false;
+            return false;
+        }
+        // Clicking a non-input button can clear focus after the page switch.
+        // Keep keyboard and IME events directed at a visible field.
+        let focused = self
+            .focus
+            .get()
+            .and_then(|id| self.inputs.get(id).ok())
+            .map(|(_, entry, _)| entry.0);
+        if !focused.is_some_and(|i| (i == URL) == draft.url) {
+            self.focus(if draft.url { URL } else { 0 });
+        }
+        if self.inputs.iter().any(|(_, _, text)| text.is_composing()) {
+            keys.clear_just_pressed(KeyCode::Escape);
+            return false;
+        }
+        if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+            keys.clear_just_pressed(KeyCode::Enter);
+            keys.clear_just_pressed(KeyCode::NumpadEnter);
+            if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+                draft.submit = true;
+            } else if !draft.url {
+                self.focus(focused.map_or(0, |i| (i + 1) % 4));
+            }
+        }
+        draft.submit |= accept;
+        // Native text input applies queued edits and IME commits during PostUpdate.
+        if !draft.submit
+            || self
+                .inputs
+                .iter()
+                .any(|(_, _, t)| !t.pending_edits.is_empty() || t.pending_paste.is_some())
+        {
+            return false;
+        }
+        for (_, entry, text) in &self.inputs {
+            *draft.field(entry.0) = text.value().to_string();
+        }
+        true
     }
 }
 
 pub(super) fn update(
     state: Res<State>,
-    client: Res<Client>,
-    terrain: Res<sc_world::terrain::Terrain>,
-    game: Res<Session>,
-    camera: Single<(&Camera, &GlobalTransform), With<sc_client::Player>>,
-    mut window: Single<&mut Window, With<PrimaryWindow>>,
-    mut labels: Query<(
-        &Label,
-        &mut Node,
-        &mut Text,
-        &mut UiTransform,
-        &ComputedNode,
-    )>,
+    locale: Res<I18n>,
+    mut focus: ResMut<InputFocus>,
+    mut pages: Query<(&Page, &mut Node)>,
+    mut fields: Query<(Entity, &mut BorderColor), With<Entry>>,
+    mut colors: Query<(&Swatch, &mut BackgroundColor)>,
+    mut labels: Query<&mut Text, With<SwitchLabel>>,
 ) {
     let writing = state.writing();
-    if window.ime_enabled != writing {
-        window.ime_enabled = writing;
-        if writing {
-            window.ime_position = window.size() / 2.;
-        }
-    }
-    for (label, mut node, mut text, mut transform, computed) in &mut labels {
-        let show = match label {
-            Label::Hint => writing,
-            Label::Editor => {
-                if writing {
-                    sc_i18n::native_fonts::set_text(&mut text, &format!("{}|", state.sign.text));
-                }
-                writing
-            }
-            Label::World(i) => {
-                let position = client.signs.get(*i).and_then(|(cell, value)| {
-                    if state.open() || !game.playing || !crate::survival_hud::visible(&game) {
-                        return None;
-                    }
-                    let p = IVec3::from_array(*cell);
-                    let block = terrain.value(p);
-                    if !sign(block) {
-                        return None;
-                    }
-                    let center = p.as_vec3() + Vec3::splat(0.5);
-                    let pos = if matches!(block & 1023, 98 | 211) {
-                        center
-                            - sc_world::block_updates::NORMALS[((block >> 14) & 3) as usize]
-                                .as_vec3()
-                                * 0.43
-                    } else {
-                        center + Vec3::Y * if block & (8 << 14) != 0 { -0.20 } else { 0.20 }
-                    };
-                    let screen = camera.0.world_to_viewport(camera.1, pos).ok()?;
-                    let eye = camera.1.translation();
-                    let delta = pos - eye;
-                    if sc_world::raycast::cast(
-                        &terrain,
-                        eye,
-                        delta.normalize_or_zero(),
-                        sc_world::raycast::Mode::Digging,
-                        delta.length(),
-                    )
-                    .is_some_and(|hit| hit.cell != p)
-                    {
-                        return None;
-                    }
-                    sc_i18n::native_fonts::set_text(&mut text, value);
-                    if let Ok(edge) = camera
-                        .0
-                        .world_to_viewport(camera.1, pos + *camera.1.right())
-                    {
-                        let pixels = screen.distance(edge) * window.scale_factor();
-                        let fit = (Vec2::new(0.90, 0.43) * pixels / computed.size().max(Vec2::ONE))
-                            .min_element();
-                        transform.scale = Vec2::splat(fit.clamp(0.5, 1.7));
-                    }
-                    Some(screen / window.size() * 100.)
-                });
-                if let Some(screen) = position {
-                    node.left = Val::Percent(screen.x);
-                    node.top = Val::Percent(screen.y);
-                }
-                position.is_some()
-            }
-        };
+    for (page, mut node) in &mut pages {
+        let show = writing
+            && match page {
+                Page::Lines => !state.sign.url,
+                Page::Url => state.sign.url,
+                Page::Switch => true,
+            };
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
+    }
+    if !writing {
+        if focus.get().is_some_and(|entity| fields.contains(entity)) {
+            focus.clear();
+        }
+        return;
+    }
+    for (entity, mut border) in &mut fields {
+        let color = if focus.get() == Some(entity) {
+            Color::WHITE
+        } else {
+            Color::srgb_u8(128, 128, 128)
+        };
+        border.set_if_neq(BorderColor::all(color));
+    }
+    for (i, mut bg) in &mut colors {
+        let [r, g, b] = state.sign.text.colors[i.0];
+        bg.set_if_neq(BackgroundColor(Color::srgb_u8(r, g, b)));
+    }
+    for mut label in &mut labels {
+        let name = if state.sign.url {
+            "ui-sign-lines"
+        } else {
+            "ui-sign-url"
+        };
+        sc_i18n::native_fonts::set_text(&mut label, &locale.text(name));
     }
 }

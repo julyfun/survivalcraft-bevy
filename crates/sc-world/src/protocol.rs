@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 91;
+pub const VERSION: u32 = 92;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -100,7 +100,11 @@ pub enum DetachTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
-    EditSign { target: Target, expected: String, text: String },
+    EditSign {
+        target: Target,
+        expected: Box<crate::sign::SignData>,
+        text: Box<crate::sign::SignData>,
+    },
     ReadProgram { target: EditTarget },
     EditProgram {
         target: EditTarget,
@@ -558,7 +562,7 @@ pub enum ServerMessage {
         resets: u32,
     },
     Welcome {
-        signs: Vec<([i32; 3], String)>,
+        signs: Vec<([i32; 3], crate::sign::SignData)>,
         compass_target: [f32; 2],
         resets: u32,
         world_id: [u8; 16],
@@ -633,7 +637,7 @@ pub enum ServerMessage {
         more: bool,
     },
     PlayerStatus {
-        signs: Vec<([i32; 3], String)>,
+        signs: Vec<([i32; 3], crate::sign::SignData)>,
         compass_target: [f32; 2],
         name: String,
         #[serde(default)]

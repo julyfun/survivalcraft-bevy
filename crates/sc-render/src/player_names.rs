@@ -50,10 +50,21 @@ pub struct Glyphs<'w> {
 }
 
 impl Glyphs<'_> {
-    fn meshes(&mut self, entity: Entity, name: &str) -> Result<Vec<(Handle<Image>, Mesh)>, TextError> {
+    pub(crate) fn layout(
+        &mut self,
+        entity: Entity,
+        text: &str,
+        justify: Justify,
+    ) -> Result<TextLayoutInfo, TextError> {
+        // A font list can silently use a partial fallback while assets are loading.
+        if let bevy::text::FontSource::List(sources) = &self.family.0
+            && sources.iter().any(|s| matches!(s, bevy::text::FontSource::Handle(h) if !self.fonts.contains(h)))
+        {
+            return Err(TextError::NoSuchFont);
+        }
         let font = TextFont { font: self.family.0.clone(), ..TextFont::from_font_size(FONT_PX) };
         let span = TextElement::Text {
-            text: name,
+            text,
             font: &font,
             color: Color::WHITE,
             line_height: default(),
@@ -64,7 +75,7 @@ impl Glyphs<'_> {
             &self.fonts,
             std::iter::once((entity, 0, span)),
             LineBreak::NoWrap,
-            Justify::Left,
+            justify,
             TextBounds::UNBOUNDED,
             1.,
             &mut block,
@@ -81,13 +92,27 @@ impl Glyphs<'_> {
             &mut block,
             &mut self.scale_cx,
             TextBounds::UNBOUNDED,
-            Justify::Left,
+            justify,
             FontHinting::default(),
         )?;
+        Ok(layout)
+    }
+
+    fn meshes(&mut self, entity: Entity, name: &str) -> Result<Vec<(Handle<Image>, Mesh)>, TextError> {
+        let layout = self.layout(entity, name, Justify::Left)?;
         // Keep the whole line centered, even when fallback glyphs use another texture.
         let bottom =
             layout.glyphs.iter().map(|g| g.position.y + g.atlas_info.rect.height() * 0.5).fold(0., f32::max);
         let origin = Vec2::new(layout.size.x * 0.5, bottom);
+        self.runs(layout, origin, |_| [255; 3])
+    }
+
+    pub(crate) fn runs(
+        &mut self,
+        mut layout: TextLayoutInfo,
+        origin: Vec2,
+        line_color: impl Fn(usize) -> [u8; 3],
+    ) -> Result<Vec<(Handle<Image>, Mesh)>, TextError> {
         layout.glyphs.sort_unstable_by_key(|g| g.atlas_info.texture);
         let mut parts = Vec::new();
         for run in layout.glyphs.chunk_by(|a, b| a.atlas_info.texture == b.atlas_info.texture) {
@@ -97,13 +122,14 @@ impl Glyphs<'_> {
             let mut vertices = Vec::with_capacity(run.len() * 4);
             for glyph in run {
                 let rect = glyph.atlas_info.rect;
+                let [r, g, b] = line_color(glyph.line_index as usize);
                 for corner in [Vec2::ZERO, Vec2::Y, Vec2::ONE, Vec2::X] {
                     let offset = corner * rect.size();
                     let p = glyph.position + offset - rect.size() * 0.5 - origin;
                     vertices.push(sc_core::Vertex {
                         p: [p.x, -p.y, 0.],
                         uv: ((rect.min + offset) / size).to_array(),
-                        color: [255; 4],
+                        color: [r, g, b, 255],
                     });
                 }
             }

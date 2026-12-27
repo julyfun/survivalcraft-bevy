@@ -250,7 +250,7 @@ struct Stored {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     magnets: BTreeSet<[i32; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    signs: Vec<([i32; 3], String)>,
+    signs: Vec<([i32; 3], sc_world::sign::SignData)>,
     players: BTreeMap<PlayerId, Actor>,
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -661,7 +661,7 @@ impl Core {
             core.simulation.set_spawn_point(saved.spawn);
             core.simulation.terrain_mut().magnets = saved.magnets;
             for (cell, text) in saved.signs {
-                if !sc_world::electric_parameter::valid_sign(&text) {
+                if !text.valid() {
                     return Err("Invalid saved sign".into());
                 }
                 core.simulation.terrain_mut().signs.insert(cell, text);
@@ -1542,22 +1542,20 @@ impl Core {
             Intent::Input(_) => unreachable!("input is applied by ECS admission"),
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::EditSign { target, expected, text } => {
-                if !sc_world::electric_parameter::sign(target.value)
-                    || !sc_world::electric_parameter::valid_sign(&text)
-                {
+                if !sc_world::electric_parameter::sign(target.value) || !text.valid() {
                     return Err("sign:invalid".into());
                 }
                 self.simulation.check_block_parameter(&crate::simulation::interactions::ParameterEdit {
                     player: id, target: &target, parameter: Parameter::Sign,
                 })?;
                 let terrain = self.simulation.terrain_mut();
-                if terrain.signs.get(&target.cell).map_or("", String::as_str) != expected {
+                if terrain.signs.get(&target.cell).unwrap_or(&Default::default()) != expected.as_ref() {
                     return Err("sign:changed".into());
                 }
-                if text.trim().is_empty() {
+                if text.is_empty() {
                     terrain.signs.remove(&target.cell);
                 } else {
-                    terrain.signs.insert(target.cell, text);
+                    terrain.signs.insert(target.cell, *text);
                 }
                 self.simulation.request_save(true);
             }

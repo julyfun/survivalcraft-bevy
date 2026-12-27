@@ -1,6 +1,6 @@
 //! Shared target selection, input and dialog lifecycle.
 pub mod device;
-mod sign;
+pub mod sign;
 use crate::{
     piston_ui::{self, Field},
     ui::frontend::{self, SLIDER_THUMB_SIZE},
@@ -36,6 +36,7 @@ impl Plugin for EditUiPlugin {
                     .chain()
                     .run_if(sc_client::bridge::world_active)
                     .after(sc_client::client::receive)
+                    .after(crate::messages_ui::input)
                     .before(crate::vital_stats_ui::navigation)
                     .before(crate::creative_ui::input)
                     .before(crate::weapon_ui::navigation)
@@ -162,7 +163,6 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
-    sign::setup(&mut c);
     c.spawn((
         sc_client::bridge::WorldScoped,
         Panel,
@@ -384,6 +384,7 @@ pub fn navigation(
     camera: Single<&Transform, With<sc_client::Player>>,
     dialog: Res<crate::creative_ui::CategoryDialog>,
     stats: Res<crate::vital_stats_ui::DialogState>,
+    chat: Res<sc_client::bridge::ChatInputState>,
 ) {
     state.closed = false;
     if let Some(seq) = state.pending
@@ -416,7 +417,6 @@ pub fn navigation(
     }
     if state.open() {
         if state.writing() {
-            state.sign.opening = false;
             return;
         }
         // C and E are hexadecimal digits while a program is open.
@@ -435,7 +435,7 @@ pub fn navigation(
         }
         return;
     }
-    if dialog.open || stats.open() {
+    if dialog.open || stats.open() || chat.blocks() {
         return;
     }
     let Some(target) = resolve(&world, &catalog, &camera, &client, &game) else {
@@ -483,7 +483,8 @@ pub fn navigation(
 pub fn controls(
     mut state: ResMut<State>,
     mut events: MessageReader<WindowEvent>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut sign_form: sign::Form,
     window: Single<&Window, With<PrimaryWindow>>,
     geometry: Query<(&Part, Option<&Slider>, &ComputedNode, &UiGlobalTransform)>,
     tiles: Query<(&device::Tile, &ComputedNode, &UiGlobalTransform)>,
@@ -514,9 +515,6 @@ pub fn controls(
                     && n.contains_point(**t, cursor * window.scale_factor())
             })
         };
-        if state.writing() {
-            state.sign.input(e);
-        }
         if let WindowEvent::KeyboardInput(e) = e
             && e.state == ButtonState::Pressed
             && state.programming()
@@ -527,6 +525,9 @@ pub fn controls(
             && e.button == MouseButton::Left
         {
             if e.state == ButtonState::Pressed {
+                if state.writing() {
+                    sign_form.press(&mut state.sign, cursor * window.scale_factor());
+                }
                 if let Some((tile, _, _)) = tiles
                     .iter()
                     .find(|(_, n, t)| n.contains_point(**t, cursor * window.scale_factor()))
@@ -589,6 +590,9 @@ pub fn controls(
     {
         *level = kind.adjusted(*level, minus, plus);
     }
+    if state.writing() {
+        accept = sign_form.input(&mut state.sign, &mut keys, accept);
+    }
     if cancel || keys.just_pressed(KeyCode::Escape) || !window.focused && !capture.0 {
         if state.open() {
             state.close();
@@ -615,7 +619,11 @@ pub fn controls(
             Parameter::Sign => {
                 let EditTarget::Block(target) = target else { return };
                 let sign = std::mem::take(&mut state.sign);
-                Intent::EditSign { target, expected: sign.original, text: sign.text }
+                Intent::EditSign {
+                    target,
+                    expected: Box::new(sign.original),
+                    text: Box::new(sign.text),
+                }
             }
             Parameter::Program(_) => {
                 let program = std::mem::take(&mut state.program);
@@ -669,7 +677,7 @@ fn update(
             },
         ),
         Parameter::Dispenser { .. } => (500., 300., "ui-dispenser-title"),
-        Parameter::Sign => (620., 330., "ui-sign-title"),
+        Parameter::Sign => (600., 420., if state.sign.url { "ui-sign-url-title" } else { "ui-sign-title" }),
         Parameter::Scalar(Kind::Voltage, _) => (500., 300., "ui-voltage-title"),
         Parameter::Scalar(Kind::Delay, _) => (600., 360., "ui-delay-title"),
         Parameter::Piston(_) => {
@@ -704,6 +712,8 @@ fn update(
                     rect(0., 20., w, 45.)
                 }
             }
+            Part::Ok if state.writing() => rect(40., 345., 160., 60.),
+            Part::Cancel if state.writing() => rect(400., 345., 160., 60.),
             Part::Ok => rect(w / 2. - 180., h - 75., 160., 60.),
             Part::Cancel => rect(w / 2. + 20., h - 75., 160., 60.),
             Part::Minus | Part::Plus if delay => rect(

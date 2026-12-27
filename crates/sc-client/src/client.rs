@@ -104,7 +104,7 @@ pub struct Client {
     pub aim: Option<sc_world::weapon_aim::View>,
     pub scope: Option<sc_world::weapon_aim::ScopeView>,
     pub program: Option<(sc_world::protocol::EditTarget, Vec<u8>)>,
-    pub signs: Vec<([i32; 3], String)>,
+    pub signs: Vec<([i32; 3], sc_world::sign::SignData)>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub pause_statistics: Option<Box<sc_world::player_statistics::Summary>>,
     pub pause_deaths: Vec<sc_world::player_statistics::Death>,

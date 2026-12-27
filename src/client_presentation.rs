@@ -789,7 +789,7 @@ pub(super) fn install(
                 .before(TransformSystems::Propagate)
                 .before(bevy::camera::CameraUpdateSystems),
             first_person::sync_overlay_camera.before(bevy::camera::CameraUpdateSystems),
-            player_names::update
+            (player_names::update, sign_view::update)
                 .run_if(world_active)
                 .after(bevy::text::load_font_assets_into_font_collection)
                 .before(TransformSystems::Propagate),

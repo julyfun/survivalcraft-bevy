@@ -159,7 +159,7 @@ mod tests {
         let cell = IVec3::new(0, 80, -2);
         core.edit(cell - IVec3::Z, 3);
         core.edit(cell, 98);
-        let edit = |core: &mut Core, seq, text: &str| {
+        let edit = |core: &mut Core, seq, text| {
             core.command(
                 id,
                 seq,
@@ -170,23 +170,27 @@ mod tests {
                         value: 98,
                         revision: core.simulation.chunk_revisions()[&key(cell)],
                     },
-                    expected: String::new(),
-                    text: text.into(),
+                    expected: Default::default(),
+                    text: Box::new(text),
                 },
             )
         };
-        assert_eq!(
-            edit(&mut core, 1, "a\nb\nc\nd\ne").unwrap_err(),
-            "sign:invalid"
-        );
-        edit(&mut core, 2, "向前\nNorth").unwrap();
-        assert_eq!(edit(&mut core, 3, "overwrite").unwrap_err(), "sign:changed");
+        let mut text = sc_world::sign::SignData {
+            lines: ["向前".into(), String::new(), "North".into(), "北".into()],
+            colors: [[0, 0, 0], [0, 0, 0], [0, 0, 128], [128, 0, 0]],
+            url: "https://example.org/".into(),
+        };
+        text.lines[1] = "过".repeat(17);
+        assert_eq!(edit(&mut core, 1, text.clone()).unwrap_err(), "sign:invalid");
+        text.lines[1].clear();
+        edit(&mut core, 2, text.clone()).unwrap();
+        assert_eq!(edit(&mut core, 3, Default::default()).unwrap_err(), "sign:changed");
         core.save().unwrap();
         drop(core);
         let mut core = open(&directory);
         assert_eq!(
             core.simulation.terrain().nearby_signs(cell.as_vec3()),
-            vec![(cell.to_array(), "向前\nNorth".to_owned())]
+            vec![(cell.to_array(), text)]
         );
         core.destroy(cell, 0);
         assert!(core.simulation.terrain().signs.is_empty());
