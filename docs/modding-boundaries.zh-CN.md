@@ -2,7 +2,7 @@
 
 ## 装配与依赖
 
-根包在 `src/plugins.rs` 按 Cargo feature 选择下游插件。`plugins/` 可依赖 `crates/` 的公开接口，反向依赖禁止。客户端依赖由插件的 `client` feature 单独启用，独立服务器只装配权威逻辑。
+根包在 `src/plugins.rs` 按 Cargo feature 选择下游插件 crate。插件 crate 可依赖上游基础 crate 的公开接口，仅允许根包依赖插件 crate，反向与横向依赖禁止。客户端依赖由插件的 `client` feature 单独启用，独立服务器只装配权威逻辑。
 
 进程注册世界选项和权威安装函数。每次创建或重新打开世界，安装函数都在新的模拟世界中运行。活动状态归当前世界所有，退出或切换世界时释放。
 

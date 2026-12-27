@@ -9,8 +9,8 @@ bevy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sc-mod-api.workspace = true
-sc-world = { path = "../../crates/sc-world" }
-sc-sim = { path = "../../crates/sc-sim" }
+sc-world = { path = "../sc-world" }
+sc-sim = { path = "../sc-sim" }
 wasmi.workspace = true
 
 [dev-dependencies]

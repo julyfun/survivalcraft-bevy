@@ -64,7 +64,15 @@ pub(super) fn locale(
 
 #[test]
 fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{path::Path, process::Command};
+    use std::process::Command;
+
+    const PLUGINS: &[&str] = &[
+        "sc-complex",
+        "sc-dawnlight",
+        "sc-modhost",
+        "sc-wind",
+        "sc-worldmap",
+    ];
 
     // Cargo resolves workspace inheritance and renames, including optional and target-specific deps.
     let output = Command::new(env!("CARGO"))
@@ -78,32 +86,26 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
         .output()?;
     assert!(output.status.success(), "cargo metadata failed");
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    let root = Path::new(
-        metadata["workspace_root"]
-            .as_str()
-            .ok_or("missing workspace")?,
-    );
     let packages = metadata["packages"].as_array().ok_or("missing packages")?;
-    let under = |package: &serde_json::Value, dir: &str| {
-        package["manifest_path"]
-            .as_str()
-            .is_some_and(|p| Path::new(p).starts_with(root.join(dir)))
-    };
-    for package in packages.iter().filter(|p| under(p, "crates")) {
+    for plugin in PLUGINS {
+        assert!(
+            packages.iter().any(|p| p["name"].as_str() == Some(plugin)),
+            "missing plugin crate {plugin}"
+        );
+    }
+    for package in packages
+        .iter()
+        .filter(|p| p["name"].as_str() != Some("survivalcraft-bevy"))
+    {
         for dep in package["dependencies"]
             .as_array()
             .ok_or("missing dependencies")?
         {
+            let name = dep["name"].as_str().ok_or("missing dependency name")?;
             assert!(
-                !dep["path"]
-                    .as_str()
-                    .is_some_and(|p| Path::new(p).starts_with(root.join("plugins")))
-                    && !packages
-                        .iter()
-                        .any(|p| p["name"] == dep["name"] && under(p, "plugins")),
-                "{} depends on downstream plugin {}",
-                package["name"],
-                dep["name"]
+                !PLUGINS.contains(&name),
+                "{} depends on downstream plugin {name}",
+                package["name"]
             );
         }
     }

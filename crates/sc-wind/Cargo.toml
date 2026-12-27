@@ -13,16 +13,16 @@ bevy.workspace = true
 hound = { version = "3.5", optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sc-audio = { path = "../../crates/sc-audio", optional = true }
-sc-client = { path = "../../crates/sc-client", optional = true }
-sc-core = { path = "../../crates/sc-core" }
-sc-render = { path = "../../crates/sc-render", optional = true }
-sc-sim = { path = "../../crates/sc-sim" }
-sc-ui-hud = { path = "../../crates/sc-ui-hud", optional = true }
-sc-world = { path = "../../crates/sc-world" }
+sc-audio = { path = "../sc-audio", optional = true }
+sc-client = { path = "../sc-client", optional = true }
+sc-core = { path = "../sc-core" }
+sc-render = { path = "../sc-render", optional = true }
+sc-sim = { path = "../sc-sim" }
+sc-ui-hud = { path = "../sc-ui-hud", optional = true }
+sc-world = { path = "../sc-world" }
 
 [dev-dependencies]
-sc-server = { path = "../../crates/sc-server" }
+sc-server = { path = "../sc-server" }
 tempfile.workspace = true
 
 [lints]
