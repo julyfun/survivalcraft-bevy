@@ -94,7 +94,7 @@ fn placed(x: f32, y: f32, w: f32, h: f32) -> Node {
         ..default()
     }
 }
-pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+pub fn setup(mut commands: Commands) {
     commands.init_resource::<Controls>();
     commands
         .spawn((
@@ -160,16 +160,12 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                             placed(0., 264.512, 230., 21.488),
                             Pickable::IGNORE,
                         ));
-                        for (attachment, x) in [(false, 4.), (true, 214.)] {
+                        for attachment in [false, true] {
                             for row in 0..3 {
                                 p.spawn((
                                     Wear { row, attachment },
-                                    ImageNode {
-                                        image: assets.load("imported/Atlases/AtlasTexture.png"),
-                                        rect: Some(Rect::new(567., 51., 583., 83.)),
-                                        ..default()
-                                    },
-                                    placed(x, 248. + 12. * f32::from(row), 12., 12.),
+                                    Node::default(),
+                                    BorderColor::all(Color::srgba(0., 0., 0., 0.75)),
                                     Pickable::IGNORE,
                                 ));
                             }
@@ -387,15 +383,16 @@ pub fn update(
     icons: Res<sc_render::item_models::Icons>,
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
     mut panel: Single<&mut crate::ui::panel_motion::Motion, With<Panel>>,
-    mut target: Single<&mut Cell, With<ProcessingOnly>>,
+    target: Single<(&mut Cell, &ComputedNode), With<ProcessingOnly>>,
     mut title: Single<&mut Text, (With<Title>, Without<Instruction>)>,
     mut instruction: Single<&mut Text, (With<Instruction>, Without<Title>)>,
     preview: Single<&mut ImageNode, With<Preview>>,
-    mut wear: Query<(&Wear, &mut ImageNode, &mut Node), Without<Preview>>,
+    mut wear: Query<(&Wear, &mut BackgroundColor, &mut Node)>,
 ) {
     panel.open = game.weapon_edit.is_some() && game.world_ui_page() == Page::Craft;
     if let Some(binding) = game.weapon_edit {
-        target.0 = binding.slot;
+        let (mut cell, preview_slot) = target.into_inner();
+        cell.0 = binding.slot;
         let value = gesture
             .as_deref()
             .and_then(|g| g.display_host_value(binding.slot, game.inventory.slot(binding.slot)))
@@ -411,18 +408,31 @@ pub fn update(
         sc_i18n::native_fonts::set_text(&mut instruction, &next_instruction);
         crate::inventory_ui::set_icon(preview.into_inner(), icons.editor_image(value), Color::WHITE);
         let durability = sc_world::item_damage::properties(value).durability;
-        let gun_ratio = (game.survival && durability > 0)
+        let weapon_ratio = (game.survival && durability > 0)
             .then(|| 1. - sc_world::item_damage::get(value) as f32 / durability as f32);
-        let att_ratio =
+        let attachment_ratio =
             sc_world::plugin_items::attachment_wear(value).map(|(rem, max)| rem as f32 / max as f32);
-        for (bar, mut image, mut node) in &mut wear {
-            let ratio = if bar.attachment { att_ratio } else { gun_ratio };
-            if let Some(ratio) = ratio {
-                node.display = Display::Flex;
-                let c = sc_render::weapon_presentation::bar_color(ratio, bar.row);
-                image.color = Color::srgba_u8(c[0], c[1], c[2], c[3]);
+        // Snap dimensions once so independently rounded edges cannot lose a pixel.
+        let pixel = preview_slot.inverse_scale_factor();
+        let snap = |size: f32| (size / pixel).round().max(1.) * pixel;
+        let side = snap(9.);
+        let border = UiRect::all(Val::Px(snap(1.)));
+        for (bar, mut fill, mut node) in &mut wear {
+            let (x, y, ratio) = if bar.attachment {
+                (73., 115., attachment_ratio)
             } else {
-                node.display = Display::None;
+                (10., 254., weapon_ratio)
+            };
+            if let Some(ratio) = ratio {
+                let top = y + 12. * f32::from(bar.row) - side / 2.;
+                node.set_if_neq(Node {
+                    border,
+                    ..placed(x - side / 2., top, side, side)
+                });
+                let [r, g, b, a] = sc_render::weapon_presentation::bar_color(ratio, bar.row);
+                fill.set_if_neq(BackgroundColor(Color::srgba_u8(r, g, b, a)));
+            } else {
+                node.map_unchanged(|n| &mut n.display).set_if_neq(Display::None);
             }
         }
     }
