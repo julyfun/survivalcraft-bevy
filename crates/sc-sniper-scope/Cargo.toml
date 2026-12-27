@@ -9,9 +9,12 @@ test = false
 doctest = false
 
 [features]
-client = []
+client = ["dep:bevy", "dep:sc-client", "dep:sc-render"]
 
 [dependencies]
+bevy = { workspace = true, optional = true }
+sc-client = { path = "../sc-client", optional = true }
+sc-render = { path = "../sc-render", optional = true }
 sc-world = { path = "../sc-world" }
 
 [lints]

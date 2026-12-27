@@ -43,6 +43,8 @@ pub(super) fn install_client(_app: &mut bevy::app::App) {
     _app.add_plugins(sc_worldmap::client);
     #[cfg(feature = "wind")]
     _app.add_plugins(sc_wind::client);
+    #[cfg(feature = "sniper-scope")]
+    _app.add_plugins(sc_sniper_scope::client);
 }
 
 #[cfg(feature = "client")]

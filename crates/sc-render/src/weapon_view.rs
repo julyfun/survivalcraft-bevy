@@ -51,12 +51,18 @@ pub fn update(
     mut sights: Single<(&mut Node, &mut Visibility), With<Sights>>,
     mut crosshair: Query<&mut Visibility, (With<sc_client::bridge::Crosshair>, Without<Sights>)>,
 ) {
-    let active = client
-        .aim
-        .as_ref()
-        .filter(|a| game.playing && game.health > 0. && a.slot as usize == game.selected);
+    let scoped = client.active_scope(&game).is_some();
+    let active = if scoped {
+        None
+    } else {
+        client
+            .aim
+            .as_ref()
+            .filter(|a| game.playing && game.health > 0. && a.slot as usize == game.selected)
+    };
     for mut c in &mut crosshair {
         *c = if options.controls == sc_client::options::Controls::Mouse
+            && !scoped
             && active.is_none()
             && game.world_hud_visible()
         {

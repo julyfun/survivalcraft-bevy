@@ -60,7 +60,10 @@ pub struct Instruction;
 #[derive(Component)]
 pub struct Preview;
 #[derive(Component)]
-pub struct Wear(u8);
+pub struct Wear {
+    row: u8,
+    attachment: bool,
+}
 #[derive(Component)]
 pub struct ProcessingOnly;
 #[derive(Resource, Default)]
@@ -157,17 +160,19 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                             placed(0., 264.512, 230., 21.488),
                             Pickable::IGNORE,
                         ));
-                        for row in 0..3 {
-                            p.spawn((
-                                Wear(row),
-                                ImageNode {
-                                    image: assets.load("imported/Atlases/AtlasTexture.png"),
-                                    rect: Some(Rect::new(567., 51., 583., 83.)),
-                                    ..default()
-                                },
-                                placed(4., 248. + 12. * f32::from(row), 12., 12.),
-                                Pickable::IGNORE,
-                            ));
+                        for (attachment, x) in [(false, 4.), (true, 214.)] {
+                            for row in 0..3 {
+                                p.spawn((
+                                    Wear { row, attachment },
+                                    ImageNode {
+                                        image: assets.load("imported/Atlases/AtlasTexture.png"),
+                                        rect: Some(Rect::new(567., 51., 583., 83.)),
+                                        ..default()
+                                    },
+                                    placed(x, 248. + 12. * f32::from(row), 12., 12.),
+                                    Pickable::IGNORE,
+                                ));
+                            }
                         }
                     });
             });
@@ -380,6 +385,7 @@ pub fn update(
     game: Res<Session>,
     locale: Res<sc_i18n::i18n::I18n>,
     icons: Res<sc_render::item_models::Icons>,
+    gesture: Option<Res<crate::inventory_ui::Gesture>>,
     mut panel: Single<&mut crate::ui::panel_motion::Motion, With<Panel>>,
     mut target: Single<&mut Cell, With<ProcessingOnly>>,
     mut title: Single<&mut Text, (With<Title>, Without<Instruction>)>,
@@ -390,7 +396,10 @@ pub fn update(
     panel.open = game.weapon_edit.is_some() && game.world_ui_page() == Page::Craft;
     if let Some(binding) = game.weapon_edit {
         target.0 = binding.slot;
-        let value = game.inventory.slot(binding.slot).value;
+        let value = gesture
+            .as_deref()
+            .and_then(|g| g.display_host_value(binding.slot, game.inventory.slot(binding.slot)))
+            .unwrap_or_else(|| game.inventory.slot(binding.slot).value);
         let next_title = locale.text(match binding.contents {
             191 => "ui-weapon-bow-title",
             200 => "ui-weapon-crossbow-title",
@@ -402,18 +411,18 @@ pub fn update(
         sc_i18n::native_fonts::set_text(&mut instruction, &next_instruction);
         crate::inventory_ui::set_icon(preview.into_inner(), icons.editor_image(value), Color::WHITE);
         let durability = sc_world::item_damage::properties(value).durability;
-        for (row, mut image, mut node) in &mut wear {
-            node.display = if game.survival && durability > 0 {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if durability > 0 {
-                let c = sc_render::weapon_presentation::bar_color(
-                    1. - sc_world::item_damage::get(value) as f32 / durability as f32,
-                    row.0,
-                );
+        let gun_ratio = (game.survival && durability > 0)
+            .then(|| 1. - sc_world::item_damage::get(value) as f32 / durability as f32);
+        let att_ratio =
+            sc_world::plugin_items::attachment_wear(value).map(|(rem, max)| rem as f32 / max as f32);
+        for (bar, mut image, mut node) in &mut wear {
+            let ratio = if bar.attachment { att_ratio } else { gun_ratio };
+            if let Some(ratio) = ratio {
+                node.display = Display::Flex;
+                let c = sc_render::weapon_presentation::bar_color(ratio, bar.row);
                 image.color = Color::srgba_u8(c[0], c[1], c[2], c[3]);
+            } else {
+                node.display = Display::None;
             }
         }
     }

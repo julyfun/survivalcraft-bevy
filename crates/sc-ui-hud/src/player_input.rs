@@ -159,7 +159,7 @@ pub fn move_player(
             motion.delta * sc_client::sensitivity::mouse_look_scale(options.look_sensitivity)
         } else {
             Vec2::ZERO
-        };
+        } / client.zoom_factor(&game);
         p.yaw = (p.yaw - look.x).rem_euclid(std::f32::consts::TAU);
         p.pitch = (p.pitch - look.y).clamp(-1.553, 1.553);
         for (i, slot) in action::HOTBAR.into_iter().enumerate() {
@@ -224,28 +224,33 @@ pub fn move_player(
             .map(|ray| *ray.direction)
     });
     let touch_dig = touch.dig.is_some() && touch_direction.is_some();
-    client.input.dig = (mouse_control && mouse.pressed(MouseButton::Left)) || touch_dig;
-    client.dig_pressed = control
-        && (client.dig_pressed
-            || (touch_dig && touch.dig_pressed)
-            || (mouse_control && mouse.just_pressed(MouseButton::Left)));
+    let held = game.held();
+    let scoped = held.is_some_and(sc_world::plugin_items::has_attachment);
+    let left_down = (mouse_control && mouse.pressed(MouseButton::Left)) || touch_dig;
+    let left_pressed =
+        (touch_dig && touch.dig_pressed) || (mouse_control && mouse.just_pressed(MouseButton::Left));
+    let right_pressed = (mouse_control && mouse.just_pressed(MouseButton::Right))
+        || (touch.place.is_some() && touch_direction.is_some());
+    client.input.dig = !scoped && left_down;
+    client.dig_pressed = !scoped && control && (client.dig_pressed || left_pressed);
+    client.input.fire_weapon |= scoped && control && left_pressed;
     client.input.jump |= (control && tapped(action::JUMP)) || touch.jump;
     client.input.view_directed_flight =
         client.view_directed_flight && keyboard_z == 0. && touch.movement.y != 0.;
     client.input.toggle_flight |= control && !game.survival && tapped(action::FLIGHT);
     client.input.toggle_mount |= control && tapped(action::MOUNT);
     client.input.toggle_crouch |= control && tapped(action::CROUCH);
-    let weapon = game
-        .held()
-        .is_some_and(|v| sc_world::weapon_aim::supported(v, &throwables));
+    let weapon = !scoped && held.is_some_and(|v| sc_world::weapon_aim::supported(v, &throwables));
     client.input.aim =
         weapon && (touch_dig || (mouse_control && mouse.pressed(MouseButton::Right)));
     client.input.aim_started |= weapon
         && ((touch_dig && touch.dig_pressed)
             || (mouse_control && mouse.just_pressed(MouseButton::Right)));
+    if scoped && right_pressed {
+        client.input.zoom_steps = (client.input.zoom_steps + 1) % 3;
+    }
     client.input.cancel_aim |= !control;
-    client.input.use_item |= (mouse_control && mouse.just_pressed(MouseButton::Right))
-        || (touch.place.is_some() && touch_direction.is_some());
+    client.input.use_item |= right_pressed && !scoped;
     if !touch_mode || touch_direction.is_some() {
         client.input.action_direction = touch_direction.map(|ray| ray.to_array());
         client.input.target = sc_world::raycast::action(

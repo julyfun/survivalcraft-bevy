@@ -77,7 +77,8 @@ pub fn apply(
     }
     let (transform, player) = &mut *camera;
     let bob = &mut player.bob;
-    let external = game.external_camera();
+    let scoped = client.active_scope(&game).is_some();
+    let external = game.external_camera() && !scoped;
     let animate = game.world_view_animating();
     let sleep = game.sleep.as_ref();
     let sleeping = sleep.is_some_and(|s| s.sleeping);
@@ -103,7 +104,7 @@ pub fn apply(
         if animate {
             bob.advance(motion);
         }
-        if !external {
+        if !external && !scoped {
             bob.offset = 2. * bob.height;
             transform.translation.y += bob.offset;
         }

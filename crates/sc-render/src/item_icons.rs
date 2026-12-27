@@ -199,9 +199,13 @@ pub fn request(game: Res<Session>, mut icons: ResMut<Icons>, mut targets: Target
     let items = slots.chain(page.iter().filter_map(|&i| inv.item(i)));
     targets.cache_items(&mut icons, items);
     if let Some(binding) = game.weapon_edit {
-        let model = draw_models::editor_model(game.inventory.slot(binding.slot).value);
+        let held = game.inventory.slot(binding.slot).value;
+        let model = draw_models::editor_model(held);
         let icons = &mut *icons;
         targets.cache(&mut icons.editors, &mut icons.sources, model.into_iter(), ICON * 2);
+        if let Some((_, detached)) = sc_world::plugin_items::detach_attachment(held) {
+            targets.cache_items(icons, std::iter::once(detached));
+        }
     }
 }
 

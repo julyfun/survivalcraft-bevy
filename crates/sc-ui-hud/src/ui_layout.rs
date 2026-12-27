@@ -48,7 +48,13 @@ pub fn update(
         return;
     }
     let (physical, available) = root(width as f32, height as f32, settings.scale);
-    let fov = sc_render::perspective::fov(width as f32 / height as f32, 1.);
+    let base_fov = sc_render::perspective::fov(width as f32 / height as f32, 1.);
+    let zoom = client.zoom_factor(&game);
+    let fov = if zoom > 1. {
+        2. * ((base_fov * 0.5).tan() / zoom).atan()
+    } else {
+        base_fov
+    };
     for mut projection in &mut cameras {
         if let Projection::Perspective(p) = &*projection
             && p.fov != fov

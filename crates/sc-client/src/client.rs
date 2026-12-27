@@ -2390,9 +2390,31 @@ impl Client {
         }
     }
 
+    pub fn active_scope(&self, game: &Session) -> Option<sc_world::weapon_aim::ScopeView> {
+        let scope = self.scope?;
+        (self.connected
+            && game.playing
+            && game.health > 0.
+            && game.intro.is_none()
+            && !game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked)
+            && scope.level > 0
+            && usize::from(scope.slot) == game.selected
+            && game.held().is_some_and(sc_world::plugin_items::has_attachment))
+        .then_some(scope)
+    }
+
+    pub fn zoom_factor(&self, game: &Session) -> f32 {
+        match self.active_scope(game).map(|s| s.level) {
+            Some(1) => 2.25,
+            Some(2..) => 6.0,
+            _ => 1.0,
+        }
+    }
+
     fn visible_own_avatar(&self, game: &Session) -> Option<AvatarTarget> {
+        let external = game.external_camera() && self.active_scope(game).is_none();
         self.avatar
-            .filter(|v| v.dead || game.intro.is_some() || game.external_camera())
+            .filter(|v| v.dead || game.intro.is_some() || external)
     }
 
     pub fn avatar_layers<'a>(
@@ -2670,6 +2692,7 @@ pub fn avatars(
     if let Some(mut own) = client.visible_own_avatar(&game) {
         own.held = game.held().unwrap_or(0);
         if game.external_camera()
+            && client.active_scope(&game).is_none()
             && let Ok(eye) = eyes.single()
         {
             own.eye = eye.translation;

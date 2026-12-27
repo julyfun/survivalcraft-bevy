@@ -5156,6 +5156,9 @@ dependencies = [
 name = "sc-sniper-scope"
 version = "0.1.0"
 dependencies = [
+ "bevy",
+ "sc-client",
+ "sc-render",
  "sc-world",
 ]
 

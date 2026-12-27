@@ -82,6 +82,7 @@ struct GeometryStore {
     source: &'static [u8],
     gzipped: bool,
     meta: Vec<GeometryMeta>,
+    preloaded: Vec<Arc<Geometry>>,
     cache: Mutex<GeometryCache>,
 }
 
@@ -99,6 +100,9 @@ impl GeometryStore {
     }
 
     fn get(&self, index: usize) -> Arc<Geometry> {
+        if let Some(geometry) = self.preloaded.get(index) {
+            return Arc::clone(geometry);
+        }
         let mut cache = self
             .cache
             .lock()
@@ -123,7 +127,17 @@ impl GeometryStore {
         if slots.is_empty() {
             return out;
         }
-        let mut sorted: Vec<usize> = slots.to_vec();
+        let mut sorted: Vec<usize> = Vec::with_capacity(slots.len());
+        for &index in slots {
+            if let Some(geom) = self.preloaded.get(index) {
+                out.insert(index, Arc::clone(geom));
+            } else {
+                sorted.push(index);
+            }
+        }
+        if sorted.is_empty() {
+            return out;
+        }
         sorted.sort_unstable_by_key(|&i| self.meta.get(i).map_or(u64::MAX, |m| m.data_offset));
         sorted.dedup();
         if !self.gzipped {
@@ -342,8 +356,98 @@ fn editor_data() -> Result<&'static Data, &'static String> {
     })
 }
 
+pub struct PluginModelSpec {
+    pub value: u32,
+    pub geometry: [usize; 6],
+    pub billboard: bool,
+    pub icon_view: [f32; 3],
+    pub icon_offset: [f32; 3],
+    pub icon_scale: f32,
+    pub first_person_scale: f32,
+    pub first_person_rotation: [f32; 3],
+    pub first_person_offset: [f32; 3],
+}
+
+pub struct PluginModels {
+    pub canonical: fn(u32) -> Option<u32>,
+    pub items: Data,
+    pub editors: Data,
+}
+
+impl PluginModels {
+    pub fn from_geometries(
+        canonical: fn(u32) -> Option<u32>,
+        geometries: Vec<Geometry>,
+        items: Vec<PluginModelSpec>,
+        editors: Vec<PluginModelSpec>,
+    ) -> Self {
+        let meta = geometries
+            .iter()
+            .map(|g| GeometryMeta {
+                texture: g.texture.clone(),
+                data_offset: 0,
+                vertex_count: g.vertices.len() as u32,
+                index_count: g.indices.len() as u32,
+            })
+            .collect();
+        let store = Arc::new(GeometryStore {
+            source: &[],
+            gzipped: false,
+            meta,
+            preloaded: geometries.into_iter().map(Arc::new).collect(),
+            cache: Mutex::new(GeometryCache::default()),
+        });
+        let build = |specs: Vec<PluginModelSpec>| {
+            let mut lookup = BTreeMap::new();
+            let mut models = Vec::with_capacity(specs.len());
+            for spec in specs {
+                lookup.insert(spec.value, models.len());
+                models.push(Model {
+                    value: spec.value,
+                    store: Arc::clone(&store),
+                    geometry: spec.geometry,
+                    billboard: spec.billboard,
+                    icon_view: spec.icon_view,
+                    icon_offset: spec.icon_offset,
+                    icon_scale: spec.icon_scale,
+                    first_person_scale: spec.first_person_scale,
+                    first_person_rotation: spec.first_person_rotation,
+                    first_person_offset: spec.first_person_offset,
+                });
+            }
+            Data {
+                store: Arc::clone(&store),
+                models,
+                lookup,
+            }
+        };
+        Self {
+            canonical,
+            items: build(items),
+            editors: build(editors),
+        }
+    }
+}
+
+static PLUGIN_FACTORY: OnceLock<fn() -> Option<PluginModels>> = OnceLock::new();
+
+pub fn register_plugin_models(factory: fn() -> Option<PluginModels>) {
+    let _ = PLUGIN_FACTORY.set(factory);
+}
+
+fn plugin_data() -> Option<&'static PluginModels> {
+    static CACHE: OnceLock<Option<PluginModels>> = OnceLock::new();
+    let factory = PLUGIN_FACTORY.get()?;
+    CACHE.get_or_init(factory).as_ref()
+}
+
 pub fn editor_model(value: u32) -> Option<&'static Model> {
     let canonical = model(value)?;
+    if let Some(plugin) = plugin_data()
+        && let Some(&index) = plugin.editors.lookup.get(&canonical.value)
+    {
+        return plugin.editors.models.get(index);
+    }
     let data = editor_data().ok()?;
     data.lookup
         .get(&canonical.value)
@@ -453,6 +557,7 @@ fn scan_stream(input: &mut impl Read, source: &'static [u8], gzipped: bool) -> i
         source,
         gzipped,
         meta,
+        preloaded: Vec::new(),
         cache: Mutex::new(GeometryCache::default()),
     });
     let models = models
@@ -466,6 +571,17 @@ fn scan_stream(input: &mut impl Read, source: &'static [u8], gzipped: bool) -> i
     })
 }
 pub fn model(value: u32) -> Option<&'static Model> {
+    let value = value & !0x3c00;
+    if let Some(plugin) = plugin_data()
+        && let Some(key) = (plugin.canonical)(value)
+        && let Some(&index) = plugin.items.lookup.get(&key)
+    {
+        return plugin.items.models.get(index);
+    }
+    vanilla_model(value)
+}
+
+pub fn vanilla_model(value: u32) -> Option<&'static Model> {
     let d = data().ok()?;
     let value = value & !0x3c00;
     let mut clean = if sc_world::item_damage::properties(value).durability >= 0 {

@@ -10,6 +10,11 @@ pub const SCOPE_ID: u16 = 264;
 pub const MUSKET_ID: u16 = 212;
 pub const MAX_SHOTS: u8 = 20;
 
+#[cfg(feature = "client")]
+mod client;
+#[cfg(feature = "client")]
+pub use client::client;
+
 /// Data bits `13..18` in Musket's `value >> 14` hold `0` (detached) or `1..=20` remaining shots.
 pub const ATTACHMENT: AttachmentDef = AttachmentDef {
     host_id: MUSKET_ID,

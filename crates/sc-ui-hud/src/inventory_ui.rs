@@ -54,6 +54,7 @@ pub struct Press {
     pointer: SlotPointer,
     pub dragging: bool,
     held: bool,
+    attachment_host: Option<(Slot, u32)>,
 }
 
 impl Press {
@@ -95,6 +96,12 @@ impl Gesture {
 
     pub fn mouse_active(&self) -> bool {
         self.mouse_consumed || self.mouse_pressed()
+    }
+
+    pub(crate) fn display_host_value(&self, slot: usize, current: Slot) -> Option<u32> {
+        let press = self.pressed.as_ref().filter(|p| p.dragging && p.from == slot)?;
+        let (expected, stripped) = press.attachment_host?;
+        (current == expected).then_some(stripped)
     }
 
     fn pending_move(&self, from: usize) -> Option<&PendingMove> {
@@ -765,7 +772,21 @@ pub fn input(
         if let Some((pointer, state)) = button {
             if state == ButtonState::Pressed {
                 if processing_only(gesture.cursor) {
-                    gesture.pressed = None;
+                    gesture.pressed = hit(gesture.cursor).and_then(|from| {
+                        let host = game.inventory_slot(from);
+                        let (stripped, detached) = (host.count > 0)
+                            .then(|| sc_world::plugin_items::detach_attachment(host.value))??;
+                        Some(Press {
+                            from,
+                            source: Slot { value: detached, count: 1 },
+                            point: gesture.cursor,
+                            since: time.elapsed_secs_f64(),
+                            pointer,
+                            dragging: false,
+                            held: false,
+                            attachment_host: Some((host, stripped)),
+                        })
+                    });
                     continue;
                 }
                 gesture.pressed = hit(gesture.cursor)
@@ -778,6 +799,7 @@ pub fn input(
                         pointer,
                         dragging: false,
                         held: false,
+                        attachment_host: None,
                     });
             } else if gesture
                 .pressed
@@ -785,30 +807,56 @@ pub fn input(
                 .is_some_and(|press| pointer == press.pointer)
                 && let Some(press) = gesture.pressed.take()
             {
+                let drop_direction = |cursor: Vec2| {
+                    let camera = cameras.single().ok()?;
+                    let (w, h) = (window.physical_width(), window.physical_height());
+                    if w == 0 || h == 0 {
+                        return None;
+                    }
+                    let viewport = Vec2::new(w as f32, h as f32);
+                    let point = (cursor * window.scale_factor()).clamp(Vec2::ZERO, viewport - Vec2::ONE);
+                    Some(sc_render::perspective::ray(
+                        camera.translation.to_array(),
+                        camera.forward().to_array(),
+                        camera.up().to_array(),
+                        viewport.to_array(),
+                        point.to_array(),
+                        1.,
+                    ))
+                };
+                if let Some((expected, _)) = press.attachment_host {
+                    if press.dragging {
+                        let target = match hit(gesture.cursor) {
+                            None => drop_direction(gesture.cursor)
+                                .map(|direction| sc_world::protocol::DetachTarget::WorldDrop { direction }),
+                            Some(to)
+                                if !processing_only(gesture.cursor)
+                                    && to < 26
+                                    && to != press.from
+                                    && game.inventory_slot(to).count == 0 =>
+                            {
+                                Some(sc_world::protocol::DetachTarget::Slot { to: to as u8 })
+                            }
+                            _ => None,
+                        };
+                        if let Some(target) = target {
+                            client.queue(Intent::DetachAttachment {
+                                slot: press.from as u8,
+                                expected,
+                                target,
+                            });
+                        }
+                    }
+                    continue;
+                }
                 let origin = (press.from, press.source);
                 let single = press.single(gesture.split);
                 let Some(to) = hit(gesture.cursor) else {
                     if press.dragging
                         && press.source.count > 0
                         && let Some((inventory, slot)) = game.world_drop_source(press.from)
-                        && let Ok(camera) = cameras.single()
-                        && window.physical_width() > 0
-                        && window.physical_height() > 0
+                        && let Some(direction) = drop_direction(gesture.cursor)
                     {
-                        let viewport = Vec2::new(
-                            window.physical_width() as f32,
-                            window.physical_height() as f32,
-                        );
-                        let point = (gesture.cursor * window.scale_factor())
-                            .clamp(Vec2::ZERO, viewport - Vec2::ONE);
-                        let direction = sc_render::perspective::ray(
-                            camera.translation.to_array(),
-                            camera.forward().to_array(),
-                            camera.up().to_array(),
-                            viewport.to_array(),
-                            point.to_array(),
-                            1.,
-                        );
                         client.queue(Intent::WorldDrop {
                             inventory,
                             slot,
@@ -879,6 +927,7 @@ pub fn input(
         .filter(|p| {
             inventory_open
                 && !p.dragging
+                && p.attachment_host.is_none()
                 && p.source.count > 0
                 && time.elapsed_secs_f64() - p.since > 0.5
         })
@@ -901,10 +950,14 @@ pub fn input(
 }
 fn visible_slot(game: &Session, gesture: &Gesture, index: usize) -> Slot {
     let mut slot = game.inventory_slot(index);
+    if let Some(stripped) = gesture.display_host_value(index, slot) {
+        slot.value = stripped;
+        return slot;
+    }
     let drag = gesture
         .pressed
         .as_ref()
-        .filter(|p| p.dragging && p.from == index)
+        .filter(|p| p.dragging && p.from == index && p.attachment_host.is_none())
         .map(|p| (p.source, p.single(gesture.split)))
         .or_else(|| gesture.pending_move(index).map(|m| (m.source, m.single)));
     if !game.inventory.creative && let Some((source, single)) = drag
