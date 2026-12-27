@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<!-- Run: python -c "import pathlib,subprocess,webbrowser;p=pathlib.Path('target/crates-meta.js');p.parent.mkdir(exist_ok=True);p.write_bytes(b'window.META='+subprocess.check_output(['cargo','metadata','--format-version=1','--no-deps']));webbrowser.open(pathlib.Path('docs/crates.html').resolve().as_uri())" -->
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace Crates</title>
+<style>
+:root{--bg:#f8fafc;--card:#fff;--fg:#0f172a;--muted:#64748b;--line:#e2e8f0;--root:#7c3aed;--core:#2563eb;--client:#059669;--plugin:#d97706;--mod:#db2777}
+@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--card:#1e293b;--fg:#f1f5f9;--muted:#94a3b8;--line:#334155;--root:#a78bfa;--core:#60a5fa;--client:#34d399;--plugin:#fbbf24;--mod:#f472b6}}
+*{box-sizing:border-box}body{margin:0;padding:12px 16px;font:12px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.row,.leg{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;color:var(--muted)}
+button{font:inherit;font-weight:600;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--muted);cursor:pointer}
+button.on{background:var(--root);border-color:var(--root);color:#fff}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.wrap{overflow-x:auto;padding:10px 0}svg{display:block;width:100%;height:auto;user-select:none}
+.nd{cursor:pointer}.nd,.ed{transition:opacity .15s}.st{padding-top:8px;border-top:1px solid var(--line);color:var(--muted);font-family:ui-monospace,monospace}
+.st b{color:var(--fg)}code{display:block;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);user-select:all;word-break:break-all}
+</style></head><body>
+<div id="app"></div>
+<script src="../target/crates-meta.js"></script>
+<script>
+const CMD=`python -c "import pathlib,subprocess,webbrowser;p=pathlib.Path('target/crates-meta.js');p.parent.mkdir(exist_ok=True);p.write_bytes(b'window.META='+subprocess.check_output(['cargo','metadata','--format-version=1','--no-deps']));webbrowser.open(pathlib.Path('docs/crates.html').resolve().as_uri())"`;
+const app=document.getElementById('app');
+if(!window.META){app.innerHTML=`<b>未找到 <code>target/crates-meta.js</code></b>，在仓库根目录运行后刷新：<code>${CMD}</code>`;}else{
+const M=window.META,NS='http://www.w3.org/2000/svg',H=28,GAP=16,ROW_Y=64,COL={root:'var(--root)',core:'var(--core)',client:'var(--client)',plugin:'var(--plugin)',mod:'var(--mod)'};
+const rootPath=M.workspace_root.replace(/\\/g,'/').replace(/\/$/,'')+'/',byName=new Map(M.packages.map(p=>[p.name,p]));
+const roots=new Set(M.workspace_default_members||[]),rootPkg=M.packages.find(p=>roots.has(p.id))||M.packages[0];
+const rootDev=new Set((rootPkg.dependencies||[]).filter(d=>d.kind==='dev').map(d=>d.name));
+const nodes=M.packages.map(p=>{
+  const featOf={};
+  for(const[f,vs]of Object.entries(p.features||{}))for(const v of vs)if(v.startsWith('dep:'))featOf[v.slice(4)]??=f;
+  const dm=new Map();
+  for(const d of p.dependencies||[])if(d.kind===null&&byName.has(d.name)){
+    const prev=dm.get(d.name),opt=!!d.optional,feat=opt?(featOf[d.name]||d.name):'';
+    if(!prev||(prev.opt&&!opt))dm.set(d.name,{to:d.name,opt,feat});
+  }
+  const hasBevy=(p.dependencies||[]).some(d=>d.kind===null&&d.name==='bevy');
+  const rel=p.manifest_path.replace(/\\/g,'/').replace(rootPath,'').replace(/\/Cargo\.toml$/,'');
+  return{id:p.name,path:rel,isRoot:p.id===rootPkg.id,hasBevy,deps:[...dm.values()],rev:[],w:Math.max(96,Math.round(p.name.length*7.4+24)),x:0,y:0,row:0,group:'client'};
+});
+const nmap=new Map(nodes.map(n=>[n.id,n])),edges=[];
+for(const n of nodes)for(const d of n.deps){edges.push({from:n.id,to:d.to,opt:d.opt,feat:d.feat,red:true});nmap.get(d.to).rev.push({from:n.id,opt:d.opt,feat:d.feat});}
+const coreSet=new Set();(function dfs(id){for(const d of nmap.get(id).deps)if(!d.opt&&!coreSet.has(d.to)){coreSet.add(d.to);dfs(d.to);}})(rootPkg.name);
+for(const n of nodes){
+  const inNonRoot=n.rev.some(r=>r.from!==rootPkg.name);
+  n.group=n.isRoot?'root':!n.hasBevy?'mod':coreSet.has(n.id)?'core':(!inNonRoot&&!rootDev.has(n.id))?'plugin':'client';
+}
+const reach=(id,reqOnly,seen=new Set())=>{for(const d of nmap.get(id).deps)if((!reqOnly||!d.opt)&&!seen.has(d.to)){seen.add(d.to);reach(d.to,reqOnly,seen);}return seen;};
+const rAll=new Map(nodes.map(n=>[n.id,reach(n.id,false)])),rReq=new Map(nodes.map(n=>[n.id,reach(n.id,true)]));
+for(const e of edges)e.red=!nmap.get(e.from).deps.some(d=>d.to!==e.to&&(e.opt?((!d.opt||d.feat===e.feat)&&rAll.get(d.to).has(e.to)):(!d.opt&&rReq.get(d.to).has(e.to))));
+const rankMemo=new Map(),rank=id=>rankMemo.has(id)?rankMemo.get(id):(rankMemo.set(id,0),rankMemo.set(id,1+Math.max(-1,...nmap.get(id).deps.map(d=>rank(d.to)))),rankMemo.get(id));
+const maxR=Math.max(1,...nodes.map(n=>rank(n.id)));
+const rawRows=new Map();for(const n of nodes){
+  const leafTop=!n.isRoot&&n.rev.length>0&&n.rev.every(r=>r.from===rootPkg.name);
+  const k=n.isRoot?0:leafTop?1:(2+maxR-rank(n.id));
+  if(!rawRows.has(k))rawRows.set(k,[]);rawRows.get(k).push(n);
+}
+const rows=[...rawRows.keys()].sort((a,b)=>a-b).map(k=>rawRows.get(k));
+const rowW=r=>r.reduce((s,n)=>s+n.w,0)+GAP*Math.max(0,r.length-1);
+const W=Math.max(660,...rows.map(rowW))+24,VH=rows.length*ROW_Y-20;
+const cx=n=>n.x+n.w/2;
+rows.forEach((r,i)=>{let x=(W-rowW(r))/2;for(const n of r){n.row=i;n.y=8+i*ROW_Y;n.x=x;x+=n.w+GAP;}});
+for(let it=0;it<4;it++)for(const r of rows){
+  const b=n=>{const nb=[...n.deps.map(d=>nmap.get(d.to)),...n.rev.map(v=>nmap.get(v.from))].filter(m=>m.row!==n.row);return nb.length?nb.reduce((s,m)=>s+cx(m),0)/nb.length:cx(n);};
+  const bm=new Map(r.map(n=>[n.id,b(n)]));r.sort((a,c)=>bm.get(a.id)-bm.get(c.id));
+  const tw=rowW(r),avg=r.reduce((s,n)=>s+bm.get(n.id),0)/r.length;
+  let x=Math.max(12,Math.min(W-12-tw,r.length>=3?(W-tw)/2:avg-tw/2));
+  for(const n of r){n.x=x;x+=n.w+GAP;}
+}
+const redN=edges.filter(e=>e.red).length;
+app.innerHTML=`<div class="bar"><div class="row"><button id="bR" class="on">分层主干 (${redN})</button><button id="bF">全部直接依赖 (${edges.length})</button></div>`
++`<div class="leg">${[['root','根包'],['core','核心/权威端'],['client','客户端/UI'],['plugin','可选叶包'],['mod','Mod ABI/SDK']].map(([k,t])=>`<span><i class="sw" style="background:${COL[k]}"></i>${t}</span>`).join('')}`
++`<span><svg width="18" height="8" style="display:inline;width:18px;vertical-align:0"><line x1="0" y1="4" x2="18" y2="4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3"/></svg> optional</span><b style="color:var(--fg)">A → B 表示 A 依赖 B</b></div></div>`
++`<div class="wrap"><svg id="svg" viewBox="0 0 ${W} ${VH}" style="min-width:${Math.min(W,640)}px"><defs>`
++`<marker id="am" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,1.2L7,4L0,6.8Z" fill="var(--muted)"/></marker>`
++`<marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0,1.2L7,4L0,6.8Z" fill="var(--core)"/></marker>`
++`<marker id="ai" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0,1.2L7,4L0,6.8Z" fill="var(--plugin)"/></marker>`
++`</defs><g id="ge"></g><g id="gn"></g></svg></div><div id="st" class="st"></div>`;
+const mk=(t,a,p)=>{const e=document.createElementNS(NS,t);for(const[k,v]of Object.entries(a))e.setAttribute(k,v);p.appendChild(e);return e;};
+const ge=document.getElementById('ge'),gn=document.getElementById('gn'),st=document.getElementById('st');
+const pathD=(a,b)=>{
+  if(a.row===b.row){const y=a.y+H/2,r=b.x>a.x,sx=r?a.x+a.w:a.x,ex=r?b.x:b.x+b.w;return Math.abs(ex-sx)<=60?`M${sx},${y}L${ex},${y}`:`M${sx},${y}C${sx+(ex-sx)*.25},${y-20} ${ex-(ex-sx)*.25},${y-20} ${ex},${y}`;}
+  const fx=cx(a),tx=cx(b),dn=b.y>a.y,fy=dn?a.y+H:a.y,ty=dn?b.y:b.y+H,c=Math.max(18,Math.min(54,Math.abs(ty-fy)*.45))*(dn?1:-1);
+  return`M${fx},${fy}C${fx},${fy+c} ${tx},${ty-c} ${tx},${ty}`;
+};
+const eEls=edges.map(e=>({e,p:mk('path',{class:'ed',d:pathD(nmap.get(e.from),nmap.get(e.to)),fill:'none',stroke:'var(--muted)','stroke-dasharray':e.opt?'4 3':'none','marker-end':'url(#am)'},ge)}));
+const nEls=new Map();
+for(const n of nodes){
+  const g=mk('g',{class:'nd',tabindex:'0'},gn),rc=mk('rect',{x:n.x,y:n.y,width:n.w,height:H,rx:6,fill:'var(--card)',stroke:COL[n.group],'stroke-width':n.isRoot?2:1.5},g);
+  mk('rect',{x:n.x+1,y:n.y+4,width:4,height:H-8,rx:2,fill:COL[n.group]},g);
+  mk('text',{x:cx(n)+2,y:n.y+H/2+4.2,'text-anchor':'middle','font-size':12,'font-weight':n.isRoot||n.group==='plugin'?600:500,fill:'var(--fg)'},g).textContent=n.id;
+  g.onmouseenter=()=>{hov=n.id;draw();};g.onmouseleave=()=>{hov=null;draw();};
+  g.onclick=ev=>{ev.stopPropagation();pin=pin===n.id?null:n.id;draw();};
+  nEls.set(n.id,{g,rc,n});
+}
+document.getElementById('svg').onclick=()=>{pin=null;draw();};
+let mode='red',hov=null,pin=null;
+function draw(){
+  const act=hov||pin,rel=new Set(act?[act]:[]),top=[];
+  if(act)for(const e of edges)if(e.from===act||e.to===act){rel.add(e.from);rel.add(e.to);}
+  for(const{e,p}of eEls){
+    const out=e.from===act,inn=e.to===act,show=act?(out||inn||mode==='full'||e.red):(mode==='full'||e.red);
+    p.style.display=show?'':'none';
+    p.setAttribute('stroke',out?'var(--core)':inn?'var(--plugin)':'var(--muted)');
+    p.setAttribute('stroke-width',out||inn?1.9:mode==='full'?1.1:1.4);
+    p.setAttribute('marker-end',out?'url(#ao)':inn?'url(#ai)':'url(#am)');
+    p.setAttribute('opacity',act?(out||inn?1:.1):(mode==='full'?.38:.78));
+    if(out||inn)top.push(p);
+  }
+  top.forEach(p=>ge.appendChild(p));
+  for(const[id,{g,rc,n}]of nEls){
+    g.setAttribute('opacity',!act||rel.has(id)?1:.26);
+    rc.setAttribute('stroke',!act||rel.has(id)?COL[n.group]:'var(--line)');
+    rc.setAttribute('stroke-width',id===act?2.6:rel.has(id)?1.8:n.isRoot?2:1.5);
+  }
+  if(!act)st.textContent='悬停或点击任意包查看其完整直接依赖（蓝）与上游依赖方（橙）；点空白取消锁定。';
+  else{const n=nmap.get(act),fmt=(id,o,f)=>o?`${id}[opt:${f}]`:id;
+    st.innerHTML=`<b>${n.id}${pin===act?'（已锁定）':''}</b> (${n.path}) — <span style="color:var(--core)">依赖: ${n.deps.length?n.deps.map(d=>fmt(d.to,d.opt,d.feat)).join(', '):'无'}</span> | <span style="color:var(--plugin)">被依赖: ${n.rev.length?n.rev.map(r=>fmt(r.from,r.opt,r.feat)).join(', '):'无'}</span>`;}
+}
+document.getElementById('bR').onclick=e=>{mode='red';e.target.className='on';document.getElementById('bF').className='';draw();};
+document.getElementById('bF').onclick=e=>{mode='full';e.target.className='on';document.getElementById('bR').className='';draw();};
+draw();}
+</script></body></html>
