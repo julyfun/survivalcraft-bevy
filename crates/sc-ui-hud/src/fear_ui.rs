@@ -1,61 +1,10 @@
 //! Open reaction course: only initial conditions precede Runtime ownership.
 use sc_client::Session;
-use sc_sim::authority::{Core, Creature};
-use sc_world::protocol::{CreatureView, Input, Intent};
+use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -30..=32 {
-        for z in -30..=32 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    for (id, x, model) in [(900, 0.5, "Cow"), (901, 12.5, "Horse")] {
-        core.import_creature(Creature {
-            constant_spawn: false,
-            udder: None,
-            navigation: None,
-            model_state: None,
-            loot: None,
-            life: None,
-            body: None,
-            home: [x, 0.],
-            view: CreatureView {
-                pose: None,
-                id,
-                model: model.into(),
-                position: [x, 65., 0.],
-                yaw: 0.,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-            },
-        });
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 2.5]);
-    let course_spawn = core.simulation.spawn_point();
-    let (owner, _) = core.join("Player".into(), None)?;
-    core.disconnect(owner);
-    core.local_owner = Some(owner);
-    for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 8.5)] {
-        core.disconnect(id);
-        core.simulation.configure_player(id, |a| {
-            a.view.position = [x, course_spawn[1], 2.5];
-            a.view.yaw = 0.;
-            a.view.pitch = -0.23;
-            a.body = None;
-            a.view.inventory = sc_world::inventory::Inventory::default();
-            a.view.selected = 0;
-        })?;
-    }
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

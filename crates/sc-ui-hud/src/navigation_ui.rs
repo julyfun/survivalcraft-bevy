@@ -1,77 +1,10 @@
 //! Initial geometry only; native acceptance observes autonomous authority movement.
 use sc_client::Session;
-use sc_sim::authority::{Core, Creature};
-use sc_world::protocol::{CreatureView, Input, Intent};
+use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -1..=1 {
-        for z in -1..=1 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    for x in -14..=14 {
-        for z in -12..=12 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    for x in -12..=-1 {
-        core.edit(IVec3::new(x, 65, -2), 3);
-    }
-    for x in 2..=12 {
-        for y in 65..=66 {
-            core.edit(IVec3::new(x, y, -2), 3);
-        }
-    }
-    for x in -1..=1 {
-        for y in 65..=66 {
-            core.edit(IVec3::new(x, y, -2), 127);
-        }
-    }
-    for (id, x) in [(910, -5.5), (938, 5.5), (997, std::f32::consts::FRAC_PI_2)] {
-        core.import_creature(Creature {
-            constant_spawn: false,
-            udder: None,
-            navigation: None,
-            model_state: None,
-            loot: None,
-            life: None,
-            body: None,
-            home: [x, -8.5],
-            view: CreatureView {
-                pose: None,
-                id,
-                model: "Cow".into(),
-                position: [x, 65., 1.5],
-                yaw: 0.,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-            },
-        });
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 6.5]);
-    let course_spawn = core.simulation.spawn_point();
-    let (owner, _) = core.join("Player".into(), None)?;
-    core.disconnect(owner);
-    core.local_owner = Some(owner);
-    for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 3.5)] {
-        core.disconnect(id);
-        core.simulation.configure_player(id, |a| {
-            a.view.position = [x, course_spawn[1], course_spawn[2]];
-            a.view.yaw = 0.;
-            a.view.pitch = -0.12;
-            a.body = None;
-        })?;
-    }
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

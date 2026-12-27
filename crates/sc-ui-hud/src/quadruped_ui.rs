@@ -1,79 +1,10 @@
 //! Declared initial animal course; after Runtime only ordinary Input and Save.
 use sc_client::Session;
-use sc_sim::authority::{Core, Creature};
-use sc_world::protocol::{CreatureView, Input, Intent};
+use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    crate::death_ui::prepare_course(core)?;
-    for x in -14..=14 {
-        for z in -14..=14 {
-            core.edit(IVec3::new(x, 70, z), 3);
-        }
-    }
-    let ids: Vec<_> = core.creatures().map(|animal| animal.view.id).collect();
-    for id in ids {
-        core.simulation
-            .configure_creature(id, |animal| animal.view.position[1] = 101.)?;
-    }
-    for (id, model, x) in [(904, "Cow_Brown", -5.5), (905, "Horse_Bay", 6.5)] {
-        core.import_creature(Creature {
-            constant_spawn: false,
-            udder: None,
-            navigation: None,
-            model_state: None,
-            loot: None,
-            life: None,
-            // Declared momentum exercises real canter->trot->walk transitions;
-            // the existing grazing controller and Body handle all deceleration.
-            body: Some(sc_world::locomotion::Body {
-                profile: core.simulation.catalog().creatures.bodies[model],
-                position: [x, 71., 2.5],
-                velocity: [0., 0., -8.],
-                ..default()
-            }),
-            home: [x, 2.5],
-            view: CreatureView {
-                pose: None,
-                id,
-                model: model.into(),
-                position: [x, 71., 2.5],
-                yaw: 0.,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-            },
-        });
-    }
-    let seed = core.simulation.seed();
-    let ids: Vec<_> = core.creatures().map(|animal| animal.view.id).collect();
-    for id in ids {
-        core.simulation.configure_creature(id, |animal| {
-            let state = sc_world::quadruped::State::new(seed ^ id as u32 ^ 0x51475044, 0.);
-            animal.view.pose = Some(state.view.clone());
-            animal.model_state = Some(state);
-        })?;
-    }
-    core.simulation
-        .set_spawn_point([0.5, 71. + sc_world::locomotion::EYE, -8.5]);
-    let course_spawn = core.simulation.spawn_point();
-    let player_ids: Vec<_> = core.simulation.player_ids().collect();
-    for id in player_ids {
-        core.simulation.configure_player(id, |actor| {
-            actor.view.position = [
-                if id == 1 { 0.5 } else { 2.5 },
-                course_spawn[1],
-                course_spawn[2],
-            ];
-            actor.view.yaw = std::f32::consts::PI;
-            actor.view.pitch = -0.08;
-            actor.body = None;
-        })?;
-    }
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

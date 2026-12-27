@@ -6819,7 +6819,7 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
         let mut c = core(dir.path(), true)?;
         c.simulation
             .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
-        sc_ui_hud::block_debris_ui::prepare_course(&mut c)?;
+        sc_validation::hud_courses::block_debris(&mut c)?;
         let target = IVec3::new(0, 66, 1);
         let mut tokens = Vec::new();
         for (i, x) in [0.5, 3.5].into_iter().enumerate() {
@@ -7032,7 +7032,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
             c.simulation.set_catalog(
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             );
-            sc_ui_hud::block_debris_ui::prepare_course(&mut c)?;
+            sc_validation::hud_courses::block_debris(&mut c)?;
             let listeners = [
                 [0.5, 65. + sc_world::locomotion::EYE, 4.5],
                 [x, 65. + sc_world::locomotion::EYE, 4.5],
@@ -7182,7 +7182,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             },
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        sc_ui_hud::footsteps_ui::prepare_course(&mut c)?;
+        sc_validation::hud_courses::footsteps(&mut c)?;
         let mut tokens = Vec::new();
         for (i, x) in [0.5, 3.5].into_iter().enumerate() {
             let (id, token) = c.join(format!("Footsteps {i}"), None)?;
@@ -7393,7 +7393,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 },
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
-            sc_ui_hud::level_ui::prepare_course(&mut c)?;
+            sc_validation::hud_courses::level(&mut c)?;
             if water {
                 c.simulation.set_naked_spawn(true);
                 for x in 0..=12 {
@@ -7715,7 +7715,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     },
                     Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
                 )?;
-                sc_ui_hud::level_ui::prepare_course(&mut c)?;
+                sc_validation::hud_courses::level(&mut c)?;
                 let (id, token) = c.join("Level owner".into(), None)?;
                 let mut a = c.player(id).unwrap().saved();
                 a.view.level = trace["level"].as_f64().unwrap() as f32;
@@ -7858,7 +7858,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 },
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
-            sc_ui_hud::level_ui::prepare_course(&mut c)?;
+            sc_validation::hud_courses::level(&mut c)?;
             let (id, token) = c.join("Level miner".into(), None)?;
             c.simulation
                 .configure_player(id, |actor| {
@@ -7972,7 +7972,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             // Original numeric course uses SpeedFactor=1 and no garments.
             // This initial state is prepared before Runtime takes ownership.
             c.simulation.set_naked_spawn(true);
-            sc_ui_hud::ladder_ui::prepare_course(&mut c)?;
+            sc_validation::hud_courses::ladder(&mut c)?;
             let x = if material == 59 { 0.5 } else { 3.5 };
             let mut tokens = Vec::new();
             for (i, p) in [
@@ -8141,7 +8141,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             },
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        sc_ui_hud::ladder_ui::prepare_course(&mut c)?;
+        sc_validation::hud_courses::ladder(&mut c)?;
         let (id, token) = c.join("Ladder builder".into(), None)?;
         let p = [7.5, 65. + sc_world::locomotion::EYE, 3.5];
         let mut a = c.player(id).unwrap().saved();

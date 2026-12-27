@@ -1,79 +1,10 @@
 //! Synthetic initial scene is complete before Runtime; replay uses Input/Save only.
 use sc_client::Session;
-use sc_sim::authority::{Core, Creature};
-use sc_world::{
-    locomotion::EYE,
-    protocol::{CreatureView, Input, Intent},
-};
+use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -1..=1 {
-        for z in -1..=1 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    for x in -12..=12 {
-        for z in -12..=12 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    core.simulation.set_spawn_point([0.5, 65. + EYE, -5.5]);
-    let course_spawn = core.simulation.spawn_point();
-    for (id, x) in [(900, -3.5), (901, 5.5), (902, 0.5)] {
-        core.import_creature(Creature {
-            constant_spawn: false,
-            udder: None,
-            navigation: None,
-            model_state: None,
-            loot: None,
-            life: None,
-            home: [x, if id == 902 { 7.5 } else { 4.5 }],
-            body: None,
-            view: CreatureView {
-                pose: None,
-                id,
-                model: "Cow".into(),
-                position: [x, 95., if id == 902 { 7.5 } else { 4.5 }],
-                yaw: 0.,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-            },
-        });
-    }
-    // A declared initial condition, analogous to loading a burning entity. No
-    // command can set fire duration; normal fall/health/loot run after transfer.
-    for (id, duration) in [(901, 15.), (902, 6.)] {
-        core.simulation
-            .run_body_fire_action(sc_sim::simulation::ignition::Operation::Set {
-                target: sc_world::locomotion::BodyId::Creature(id),
-                attacker: None,
-                duration,
-            })?;
-    }
-    let (owner, _) = core.join("Player".into(), None)?;
-    core.disconnect(owner);
-    core.local_owner = Some(owner);
-    core.simulation.configure_player(owner, |actor| {
-        actor.view.position = course_spawn;
-        actor.view.yaw = std::f32::consts::PI;
-        actor.view.pitch = -0.04;
-        actor.body = None;
-    })?;
-    let (observer, _) = core.join("Observer".into(), None)?;
-    core.disconnect(observer);
-    core.simulation.configure_player(observer, |actor| {
-        actor.view.position = [2.5, 65. + EYE, -5.5];
-        actor.body = None;
-    })?;
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

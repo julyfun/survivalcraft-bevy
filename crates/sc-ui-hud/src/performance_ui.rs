@@ -1,5 +1,5 @@
 //! Presentation-only telemetry. GPU time is never inferred from FPS or CPU time.
-use sc_server::wire::Traffic;
+use sc_client::client::Traffic;
 use sc_i18n::bitmap_ui::{Face, measure, quads};
 use bevy::platform::time::Instant;
 use bevy::{

@@ -109,5 +109,28 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
             );
         }
     }
+    const FORBIDDEN_NORMAL_DEPS: &[(&str, &[&str])] = &[
+        ("sc-render", &["sc-sim", "sc-server"]),
+        ("sc-ui-hud", &["sc-sim", "sc-server"]),
+    ];
+    for &(crate_name, forbidden) in FORBIDDEN_NORMAL_DEPS {
+        let package = packages
+            .iter()
+            .find(|p| p["name"].as_str() == Some(crate_name))
+            .ok_or("missing crate")?;
+        for dep in package["dependencies"]
+            .as_array()
+            .ok_or("missing dependencies")?
+        {
+            if !dep["kind"].is_null() {
+                continue;
+            }
+            let name = dep["name"].as_str().ok_or("missing dependency name")?;
+            assert!(
+                !forbidden.contains(&name),
+                "{crate_name} has forbidden normal dependency on {name}"
+            );
+        }
+    }
     Ok(())
 }

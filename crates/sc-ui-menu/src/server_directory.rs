@@ -394,13 +394,13 @@ impl Directory {
         self.compatible_online(address).is_some()
     }
 
-    pub fn compatible_online(&self, address: SocketAddr) -> Option<&sc_server::server_management::Status> {
+    pub fn compatible_online(&self, address: SocketAddr) -> Option<&sc_world::server_management::Status> {
         self.online.get(&address).and_then(Inspection::compatible)
     }
 
     pub(crate) fn selected_world_info(
         &self,
-    ) -> Option<(SocketAddr, &sc_server::server_management::WorldInfo)> {
+    ) -> Option<(SocketAddr, &sc_world::server_management::WorldInfo)> {
         let address = self.selected?;
         let world = self.compatible_online(address)?.world.as_ref()?;
         Some((address, world))
@@ -420,7 +420,7 @@ impl Directory {
         !self.online.is_empty()
     }
 
-    pub fn join_access(&self, address: SocketAddr) -> Option<sc_server::server_management::JoinAccess> {
+    pub fn join_access(&self, address: SocketAddr) -> Option<sc_world::server_management::JoinAccess> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(beacon) = self.lan.get(&address) {
             return (beacon.version == sc_world::protocol::VERSION).then_some(beacon.join_access);
@@ -837,7 +837,7 @@ mod tests {
     use sc_world::protocol::VERSION;
 
     fn dummy_status() -> Inspection {
-        Inspection::Compatible(Box::new(sc_server::server_management::Status {
+        Inspection::Compatible(Box::new(sc_world::server_management::Status {
             capabilities: Default::default(),
             version: VERSION,
             challenge: None,

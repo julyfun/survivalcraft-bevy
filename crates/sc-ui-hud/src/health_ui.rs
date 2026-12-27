@@ -1,39 +1,10 @@
 //! Isolated course is assembled before Runtime owns Core; audit only submits inputs.
 use sc_client::Session;
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    crate::level_ui::prepare_course(core)?;
-    for x in -5..=0 {
-        for z in -3..=3 {
-            core.edit(IVec3::new(x, 90, z), 3);
-        }
-    }
-    core.simulation
-        .set_spawn_point([-1.5, 91. + sc_world::locomotion::EYE, 0.5]);
-    let course_spawn = core.simulation.spawn_point();
-    let (owner, _) = core.join("Player".into(), None)?;
-    core.disconnect(owner);
-    core.local_owner = Some(owner);
-    core.simulation.configure_player(owner, |a| {
-        a.view.position = course_spawn;
-        a.body = None;
-        a.view.level = 10.;
-        a.view.inventory.add_slot(0, 9, 7);
-        a.view.inventory.add_slot(10, 3, 4);
-    })?;
-    let (observer, _) = core.join("Observer".into(), None)?;
-    core.disconnect(observer);
-    core.simulation.configure_player(observer, |observer| {
-        observer.view.position = [-3.5, 91. + sc_world::locomotion::EYE, 0.5];
-        observer.body = None;
-    })?;
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

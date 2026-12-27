@@ -3,41 +3,11 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.simulation.flat() {
-        return Err("Level course requires flat terrain".into());
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 0.5]);
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    core.simulation.set_naked_spawn(false);
-    for x in -1..=1 {
-        for z in -1..=1 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    for x in -8..=18 {
-        for z in -8..=14 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    for x in 2..=12 {
-        for z in 0..=2 {
-            core.edit(IVec3::new(x, 65, z), 3);
-        }
-    }
-    // An ordinary raycast/mining target for independent server probes.
-    core.edit(IVec3::new(0, 66, -2), 15);
-    Ok(())
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

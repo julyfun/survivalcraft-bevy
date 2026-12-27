@@ -1994,31 +1994,31 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if chase_course {
                 if !core.storage.save.exists() {
-                    chase_ui::prepare_course(&mut core)?;
+                    hud_courses::chase(&mut core)?;
                 }
             } else if fear_course {
                 if !core.storage.save.exists() {
-                    fear_ui::prepare_course(&mut core)?;
+                    hud_courses::fear(&mut core)?;
                 }
             } else if combat_course {
                 if !core.storage.save.exists() {
-                    combat_ui::prepare_course(&mut core)?;
+                    hud_courses::combat(&mut core)?;
                 }
             } else if behavior_course {
                 if !core.storage.save.exists() {
-                    behavior_ui::prepare_course(&mut core)?;
+                    hud_courses::behavior(&mut core)?;
                 }
             } else if navigation_course {
                 if !core.storage.save.exists() {
-                    navigation_ui::prepare_course(&mut core)?;
+                    hud_courses::navigation(&mut core)?;
                 }
             } else if quadruped_course {
                 if !core.storage.save.exists() {
-                    quadruped_ui::prepare_course(&mut core)?;
+                    hud_courses::quadruped(&mut core)?;
                 }
             } else if death_course {
                 if !core.storage.save.exists() {
-                    death_ui::prepare_course(&mut core)?;
+                    hud_courses::death(&mut core)?;
                 }
             } else if death_inventory_course {
                 death_inventory_course::prepare(&mut core)?;
@@ -2050,23 +2050,23 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if health_course {
                 if !core.storage.save.exists() {
-                    health_ui::prepare_course(&mut core)?;
+                    hud_courses::health(&mut core)?;
                 }
             } else if metabolism_course || levels_course {
                 if !core.storage.save.exists() {
-                    level_ui::prepare_course(&mut core)?;
+                    hud_courses::level(&mut core)?;
                 }
             } else if ladders_course {
                 if !core.storage.save.exists() {
-                    ladder_ui::prepare_course(&mut core)?;
+                    hud_courses::ladder(&mut core)?;
                 }
             } else if footsteps_course {
                 if !core.storage.save.exists() {
-                    footsteps_ui::prepare_course(&mut core)?;
+                    hud_courses::footsteps(&mut core)?;
                 }
             } else if material_audio_course || block_debris_course {
                 if !core.storage.save.exists() {
-                    block_debris_ui::prepare_course(&mut core)?;
+                    hud_courses::block_debris(&mut core)?;
                     if let Some(kind) = capture_mining_audio {
                         core.simulation.set_natural_spawning(false);
                         core.simulation.set_naked_spawn(true);

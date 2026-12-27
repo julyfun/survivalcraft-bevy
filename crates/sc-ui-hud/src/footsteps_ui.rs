@@ -3,45 +3,12 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 use std::collections::BTreeMap;
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.simulation.flat() {
-        return Err("Footsteps course requires flat terrain".into());
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 8.5]);
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -1..=1 {
-        for z in -3..=1 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    for x in -2..=2 {
-        for z in -30..=12 {
-            let ground = if z >= 4 || z <= -21 {
-                21
-            } else if z >= -4 {
-                7
-            } else {
-                3
-            };
-            core.edit(IVec3::new(x, 64, z), ground);
-            core.edit(
-                IVec3::new(x, 65, z),
-                if (-20..=-13).contains(&z) { 18 } else { 0 },
-            );
-        }
-    }
-    Ok(())
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

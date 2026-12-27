@@ -14,6 +14,7 @@ use sc_world::{
     terrain::{Chunk, Terrain},
 };
 use sc_server::server::{ClientIo, LocalHost};
+pub use sc_server::wire::Traffic;
 use bevy::{platform::time::Instant, prelude::*};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -239,7 +240,7 @@ impl Client {
         true
     }
 
-    pub fn traffic(&self) -> Option<sc_server::wire::Traffic> {
+    pub fn traffic(&self) -> Option<Traffic> {
         self.io.as_ref().and_then(ClientIo::traffic)
     }
 
@@ -876,7 +877,7 @@ impl Client {
         disabled_client_mods: &BTreeSet<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<JoinInspection, String> {
-        use sc_server::server_management::{JoinAccess, seal_join_password};
+        use sc_world::server_management::{JoinAccess, seal_join_password};
         io.send(&ClientMessage::InspectServer { version: VERSION })?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {

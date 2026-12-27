@@ -137,7 +137,7 @@ impl Join {
                         let (_, route, _) = self.server.as_ref().ok_or("ui-server-world-missing")?;
                         sc_server::web_socket::trust_key(route, &challenge)?;
                         let sealed = if !self.join_password.is_empty() {
-                            Some(sc_server::server_management::seal_join_password(
+                            Some(sc_world::server_management::seal_join_password(
                                 challenge,
                                 &self.join_password,
                             )?)

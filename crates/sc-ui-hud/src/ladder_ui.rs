@@ -3,50 +3,11 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.simulation.flat() {
-        return Err("Ladder course requires flat terrain".into());
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 1.1]);
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -1..=1 {
-        for z in -1..=1 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    for x in -8..=12 {
-        for z in -8..=8 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    // Supporting wall exists before placing ladders; subsequent changes use normal callbacks.
-    for x in -1..=4 {
-        for y in 65..=69 {
-            core.edit(IVec3::new(x, y, -1), 3);
-        }
-    }
-    for x in -1..=4 {
-        for z in -3..=-1 {
-            core.edit(IVec3::new(x, 69, z), 3);
-        }
-    }
-    for y in 65..=69 {
-        core.edit(IVec3::new(0, y, 0), 59);
-        core.edit(IVec3::new(3, y, 0), 213);
-    }
-    core.edit(IVec3::new(6, 66, 3), 2);
-    core.edit(IVec3::new(6, 66, 4), 59);
-    Ok(())
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

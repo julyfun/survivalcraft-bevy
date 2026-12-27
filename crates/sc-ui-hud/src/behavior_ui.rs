@@ -1,7 +1,6 @@
 //! Pre-runtime initial world; acceptance subsequently uses ordinary Input/Save.
 use sc_client::Session;
-use sc_sim::authority::{Core, Creature};
-use sc_world::protocol::{CreatureView, Input, Intent};
+use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
@@ -24,62 +23,6 @@ pub fn capture_input(
         keys.reset_all();
         mouse.reset_all();
     }
-}
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -20..=24 {
-        for z in -20..=24 {
-            core.edit(IVec3::new(x, 64, z), 3);
-        }
-    }
-    for (id, x, model) in [(910, -4., "Cow"), (911, 4., "Horse"), (912, 0., "Cow")] {
-        core.import_creature(Creature {
-            constant_spawn: false,
-            udder: None,
-            navigation: None,
-            model_state: None,
-            loot: None,
-            life: None,
-            body: None,
-            home: [x, 0.],
-            view: CreatureView {
-                pose: None,
-                id,
-                model: model.into(),
-                position: [x, 65., if id == 912 { -5. } else { 0. }],
-                yaw: 0.,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-            },
-        });
-    }
-    core.simulation
-        .set_spawn_point([0.5, 69. + sc_world::locomotion::EYE, 20.]);
-    let course_spawn = core.simulation.spawn_point();
-    let (owner, _) = core.join("Player".into(), None)?;
-    core.disconnect(owner);
-    core.local_owner = Some(owner);
-    for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 3.5)] {
-        core.disconnect(id);
-        core.simulation.configure_player(id, |a| {
-            a.view.position = [x, course_spawn[1], course_spawn[2]];
-            a.view.yaw = 0.;
-            a.view.pitch = -0.23;
-            a.body = None;
-        })?;
-    }
-    // Raised observer platform is ordinary static geometry, established before Runtime.
-    for x in -1..=4 {
-        for z in 19..=22 {
-            for y in 65..=68 {
-                core.edit(IVec3::new(x, y, z), 3);
-            }
-        }
-    }
-    core.save()
 }
 #[derive(Resource, Default)]
 pub struct Audit {

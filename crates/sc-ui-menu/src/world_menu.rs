@@ -18,7 +18,7 @@ use sc_world::{
     world_browser::{PlayerOption, Settings, TEXT_LIMIT, format_size},
     world_rules::Mode,
 };
-use sc_server::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
+use sc_world::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
 use sc_sim::authority::edit::PlayerEdit;
 use sc_world::protocol::PlayerId;
 use sc_server::world_library::{Draft, Entry, EntryError, Library};
@@ -4427,7 +4427,7 @@ mod loading_tests {
             directory.online.insert(
                 address,
                 sc_server::server_connection::Inspection::Compatible(Box::new(
-                    sc_server::server_management::Status::new(None, None),
+                    sc_world::server_management::Status::new(None, None),
                 )),
             );
         }

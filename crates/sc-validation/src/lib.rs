@@ -48,6 +48,7 @@ pub mod health_parity;
 pub mod health_presentation_parity;
 pub mod herding_capture;
 pub mod herding_course;
+pub mod hud_courses;
 pub mod hit_values_parity;
 pub mod hotbar_capture;
 pub mod hud_feedback_capture;

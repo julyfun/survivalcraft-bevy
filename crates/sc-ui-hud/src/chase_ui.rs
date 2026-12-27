@@ -1,26 +1,10 @@
 //! Declared initial course; after Runtime transfer only ordinary client intents.
 use sc_client::Session;
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    crate::fear_ui::prepare_course(core)?;
-    core.simulation
-        .configure_creature(900, |animal| animal.view.model = "Bull_Brown".into())?;
-    // A passive animal in another pen exercises independent normal behavior.
-    core.simulation
-        .configure_creature(901, |animal| animal.view.model = "Horse_Bay".into())?;
-    core.simulation.configure_player(1, |a| {
-        a.view.inventory.slots[0] = sc_world::inventory::Slot {
-            value: 21,
-            count: 3,
-        };
-    })?;
-    core.save()
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,

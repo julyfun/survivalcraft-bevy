@@ -3,31 +3,11 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_sim::authority::Core;
 use sc_world::protocol::{Input, Intent, Target};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.simulation.flat() {
-        return Err("Fragment course requires flat terrain".into());
-    }
-    core.simulation
-        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 4.5]);
-    core.simulation.clear_creatures();
-    core.simulation.time_mut().weather.enabled = false;
-    core.simulation.time_mut().calendar.mode = 1;
-    for x in -2..=2 {
-        for z in -2..=2 {
-            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
-        }
-    }
-    core.edit(IVec3::new(0, 66, 1), 15);
-    core.edit(IVec3::new(2, 66, 1), 21 | (17 << 14));
-    core.edit(IVec3::new(-2, 66, 1), 256 | (10 << 14));
-    Ok(())
-}
 #[derive(Resource, Default)]
 pub struct Audit {
     enabled: bool,
