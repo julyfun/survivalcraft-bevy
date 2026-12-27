@@ -48,6 +48,112 @@ fn load_bow(actor: &mut Actor) {
 }
 
 #[test]
+fn whistle_works_without_a_target_and_wears_only_in_survival() {
+    for survival in [true, false] {
+        let (mut world, mut actor) = fixture(160);
+        actor.input.use_item = true;
+        add_resident(&mut world, actor);
+        world
+            .run_player_action(
+                Rules {
+                    survival,
+                    ..default()
+                },
+                1,
+                true,
+                true,
+            )
+            .unwrap();
+        let held = world.player(1).unwrap().view.inventory.item(0);
+        assert_eq!(
+            held,
+            Some(sc_world::item_damage::set(160, u32::from(survival)))
+        );
+        assert!(world.outbox().iter().any(|(_, message)| matches!(
+            message, sc_world::protocol::ServerMessage::MaterialSound(sound)
+                if sound.name.starts_with("Audio/Whistle/Whistle")
+                    && (-0.2..=0.).contains(&sound.pitch)
+        )));
+    }
+}
+
+#[test]
+fn painting_preserves_geometry_and_color_zero_is_distinct_from_stripped() {
+    use sc_world::shapes::{paint, repaint};
+    for (index, item) in sc_world::creative::catalog()
+        .entries
+        .iter()
+        .filter(|item| item.category == "Painted")
+        .enumerate()
+    {
+        let bare = item.value & 1023;
+        assert_eq!(repaint(bare, Some((index % 16) as u32)), item.value, "{}", item.name);
+        assert_eq!(repaint(item.value, None), bare, "{}", item.name);
+    }
+    for (id, shift) in [
+        (3, 0),
+        (55, 1),
+        (98, 2),
+        (94, 4),
+        (166, 4),
+        (97, 4),
+        (49, 5),
+        (133, 6),
+        (139, 7),
+    ] {
+        let base = id | (((1 << shift) - 1) << 14);
+        let white = repaint(base, Some(0));
+        assert_eq!(white, base | (1 << (14 + shift)));
+        assert!(paint(white).is_some());
+        let painted = repaint(white, Some(14));
+        assert_eq!(painted, base | (29 << (14 + shift)));
+        assert_eq!(repaint(painted, None), base);
+    }
+}
+
+#[test]
+fn paint_and_stripper_only_wear_when_the_surface_changes_in_survival() {
+    use sc_world::item_damage::set;
+    let paint = 129 | (14 << 14);
+    let painted = 3 | (29 << 14);
+    for (bucket, before, after, survival, held) in [
+        (paint, 3, painted, true, set(paint, 1)),
+        (128, painted, 3, true, set(128, 1)),
+        (paint, painted, painted, true, paint),
+        (128, 3, 3, true, 128),
+        (paint, 2, 2, true, paint),
+        (paint, 3, painted, false, paint),
+        (set(paint, 60), 3, painted, true, 90),
+    ] {
+        let (mut world, mut actor) = fixture(bucket);
+        let cell = aim_at_block(&mut world, &mut actor);
+        world.terrain_mut().edit(cell, before);
+        actor.input.target.as_mut().unwrap().value = before;
+        actor.input.use_item = true;
+        add_resident(&mut world, actor);
+        world
+            .run_player_action(
+                Rules {
+                    survival,
+                    ..default()
+                },
+                1,
+                true,
+                true,
+            )
+            .unwrap();
+        assert_eq!(world.terrain().value(cell), after);
+        assert_eq!(world.player(1).unwrap().view.inventory.item(0), Some(held));
+        let splash = world.outbox().iter().any(|(_, message)| matches!(
+            message,
+            sc_world::protocol::ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(e))
+                if e.value == painted && e.spec.color[0] > e.spec.color[1]
+        ));
+        assert_eq!(splash, before != after);
+    }
+}
+
+#[test]
 fn rake_uses_the_top_surface_and_converts_grass_then_dirt() {
     for (before, after) in [(8, 2), (2, 168)] {
         let (mut world, mut actor) = fixture(169);

@@ -68,6 +68,64 @@ fn run(app: &mut App) {
 }
 
 #[test]
+fn whistle_calls_the_nearest_saddled_group_and_drives_cattle_away() {
+    use sc_world::herding::Signal;
+    let (mut app, actor) = fixture();
+    let position = Vec3::from_array(actor.body.as_ref().unwrap().position);
+    spawn_player(app.world_mut(), actor, true).unwrap();
+    let mut add = |id, name, distance: f32| {
+        let at = position + Vec3::X * distance;
+        let entity = creature(&mut app, id, name, at);
+        app.world_mut()
+            .resource_mut::<SpatialIndex>()
+            .0
+            .update(BodyId::Creature(id), at);
+        entity
+    };
+    let close = add(2, "Horse_Bay_Saddled", 4.);
+    let horse = add(3, "Horse_Bay_Saddled", 9.);
+    let donkey = add(4, "Donkey_Saddled", 12.);
+    let far = add(5, "Camel_Saddled", 13.);
+    let wild = add(6, "Horse_Bay", 6.);
+    let cow = add(7, "Cow_Brown", 8.);
+    let events = reactions::apply(
+        app.world_mut(),
+        reactions::Operation::Whistle {
+            player: 1,
+            position,
+        },
+    );
+    assert!(events.error.is_none());
+    let navigation = |app: &App, entity| {
+        app.world()
+            .get::<CreatureBehavior>(entity)
+            .unwrap()
+            .navigation
+            .clone()
+            .unwrap()
+    };
+    for entity in [close, far, wild] {
+        assert!(navigation(&app, entity).signal.is_none());
+    }
+    for entity in [horse, donkey] {
+        assert!(matches!(
+            navigation(&app, entity).signal,
+            Some(Signal::Summon { player: 1, .. })
+        ));
+    }
+    app.world_mut().resource_mut::<Frame>().game_time += 0.5;
+    run(&mut app);
+    let path = |entity| navigation(&app, entity).behavior.unwrap().path;
+    assert_eq!(path(horse).max_positions, 2000);
+    assert_eq!(path(donkey).target.range, 3.75);
+    assert!(path(horse).target.point.unwrap().distance(position) < 3.);
+    assert!(path(cow).target.point.unwrap().x > position.x + 8.);
+    app.world_mut().resource_mut::<Frame>().game_time += 31.;
+    run(&mut app);
+    assert!(navigation(&app, horse).signal.is_none());
+}
+
+#[test]
 fn ecs_brains_keep_resident_entities_and_initialize_aliases_and_loaded_motion_only_once() {
     let (mut app, _) = fixture();
     let bird = creature(&mut app, 9, "Duck", Vec3::new(3.5, 65., 3.5));

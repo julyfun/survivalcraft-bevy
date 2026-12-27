@@ -4,12 +4,14 @@ use sc_world::{
     creature_chase,
     creature_navigation,
     creatures::CreatureDefs,
+    herding::{Response, Signal},
     material_audio,
     pickables,
 };
 use crate::creature_reactions::{VoiceCall, select_voice};
 
 pub enum Operation {
+    Whistle { player: PlayerId, position: Vec3 },
     Noise {
         source: Option<BodyId>,
         position: Vec3,
@@ -289,11 +291,16 @@ fn noise(
             .escape
             .get(&kind.model)
             .is_some_and(|p| p.fly);
-        if !run && !fly {
+        let drive = loudness >= 0.5 && context.defs.whistle.get(&kind.model) == Some(&Response::Drive);
+        if !run && !fly && !drive {
             continue;
         }
         let seed = context.rules.seed ^ id as u32;
         let n = navigation(&mut behavior, seed, facing.0);
+        if drive {
+            let limit = 12. + 3. * n.pilot_random.unit();
+            n.signal = Some(Signal::drive(n.signal, delta, limit));
+        }
         if run {
             n.fear
                 .get_or_insert_with(|| sc_world::creature_fear::State::new(seed ^ 0x46454152))
@@ -303,6 +310,60 @@ fn noise(
             n.fly_escape
                 .get_or_insert_with(|| sc_world::creature_escape::Fly::new(seed ^ 0x464c5941))
                 .hear(life.health, loudness);
+        }
+    }
+}
+fn whistle(
+    creatures: &mut Creatures,
+    context: &Context,
+    player: PlayerId,
+    position: Vec3,
+    time: f64,
+) {
+    noise(
+        creatures,
+        context,
+        Some(BodyId::Player(player)),
+        position,
+        0.5,
+        30.,
+    );
+    let mut nearest = f32::INFINITY;
+    let mut candidates = Vec::new();
+    for id in context.spatial.around(position, 64.) {
+        let BodyId::Creature(id) = id else { continue };
+        let Some(&entity) = context.identities.creatures.get(&id) else {
+            continue;
+        };
+        let Ok((_, kind, body, life, _, behavior, _, None, _)) = creatures.get(entity) else {
+            continue;
+        };
+        if life.health <= 0.
+            || context.defs.whistle.get(&kind.model) != Some(&Response::Summon)
+            || behavior
+                .navigation
+                .as_ref()
+                .is_some_and(|n| n.signal.is_some())
+        {
+            continue;
+        }
+        let delta = Vec3::from_array(body.body.position) - position;
+        let distance = delta.length();
+        if distance > 4. && delta.xz().length_squared() <= 64. * 64. {
+            nearest = nearest.min(distance);
+            candidates.push((entity, id, distance));
+        }
+    }
+    for (entity, id, distance) in candidates {
+        if distance < nearest + 4.
+            && let Ok((_, _, _, _, facing, mut behavior, ..)) = creatures.get_mut(entity)
+        {
+            navigation(&mut behavior, context.rules.seed ^ id as u32, facing.0).signal =
+                Some(Signal::Summon {
+                    player,
+                    start: time + 0.5,
+                    rest: 0.,
+                });
         }
     }
 }
@@ -491,6 +552,9 @@ fn process(
     };
     for operation in requests.0.drain(..) {
         match operation {
+            Operation::Whistle { player, position } => {
+                whistle(&mut creatures, &context, player, position, frame.game_time);
+            }
             Operation::Noise {
                 source,
                 position,

@@ -79,6 +79,7 @@ pub struct CreatureDefs {
     pub chase: BTreeMap<String, creature_chase::Profile>,
     pub escape: BTreeMap<String, creature_escape::Profile>,
     pub fear: BTreeMap<String, creature_fear::Profile>,
+    pub whistle: BTreeMap<String, crate::herding::Response>,
     pub roaming: BTreeMap<String, creature_roaming::Profile>,
     pub eggs: BTreeMap<String, f32>,
     pub egg_types: Vec<eggs::Type>,
@@ -563,6 +564,7 @@ impl CreatureDefs {
             chase,
             escape,
             fear: raw_fear.profiles,
+            whistle: crate::herding::responses(&doc)?,
             roaming,
             eggs: raw_eggs.profiles,
             egg_types: raw_eggs.types,
@@ -714,6 +716,7 @@ impl CreatureDefs {
             copy_entry(&mut out.chase, parent, name);
             copy_entry(&mut out.escape, parent, name);
             copy_entry(&mut out.fear, parent, name);
+            copy_entry(&mut out.whistle, parent, name);
             copy_entry(&mut out.roaming, parent, name);
             copy_entry(&mut out.eggs, parent, name);
             copy_entry(&mut out.loot, parent, name);

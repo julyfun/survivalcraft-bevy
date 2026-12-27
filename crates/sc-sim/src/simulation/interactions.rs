@@ -216,6 +216,7 @@ pub struct Cursor {
 
 pub enum Resolution {
     Done,
+    Whistle(Vec3),
     Melee(melee::Request),
     Mine(RayHit),
     Saddle(BodyId),
@@ -345,6 +346,7 @@ fn resolve_interaction(
         && let Some(item) = a.held
     {
         match item & 1023 {
+            160 => return Ok(Resolution::Whistle(a.eye)),
             110 | 245 | 251 | 252 => {
                 return Ok(a
                     .touch
@@ -644,6 +646,33 @@ pub(super) fn run_action(
     loop {
         match resolution {
             Resolution::Done => return Ok(false),
+            Resolution::Whistle(eye) => {
+                let position = players::read(world, player)
+                    .and_then(|p| p.body.as_ref())
+                    .map_or(eye, |b| Vec3::from_array(b.position));
+                reactions::publish_resident(
+                    world,
+                    reactions::Operation::Whistle { player, position },
+                )?;
+                let seed = world.resource::<Rules>().seed;
+                let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+                let audio = effects::material_state(world, seed);
+                let pitch = -0.2 + 0.2 * audio.pitch.unit();
+                let clip = audio.clips.range(1, 3);
+                let sound = audio.fixed(
+                    format!("Audio/Whistle/Whistle{clip}"),
+                    1.,
+                    pitch,
+                    eye,
+                    4.,
+                    clock,
+                );
+                effects::publish_material(world, sound, true)?;
+                if survival {
+                    run_edit(world, player, Edit::DamageSelected)?;
+                }
+                return Ok(true);
+            }
             Resolution::Melee(request) => {
                 melee::run_action(world, request, strikes::Policy { friendly_fire })?;
                 return Ok(false);
@@ -710,6 +739,43 @@ fn use_block(
     loose_enabled: bool,
 ) -> Result<bool, String> {
     let cell = target.hit.cell;
+    if let Some(bucket) = target.held.filter(|v| matches!(v & 1023, 128 | 129)) {
+        let color = (bucket & 1023 == 129).then_some((bucket >> 14) & 15);
+        let value = world.resource::<Terrain>().value(cell);
+        let painted = sc_world::shapes::repaint(value, color);
+        if terrain_changes::stage_edit(world, cell, painted) {
+            let mut fault = None;
+            terrain_changes::publish_edit(world, cell, loose_enabled, &mut fault);
+            if let Some(error) = fault {
+                return Err(error);
+            }
+            if world.resource::<Rules>().survival {
+                run_edit(world, player, Edit::DamageSelected)?;
+            }
+            let seed = world.resource::<Rules>().seed;
+            let normal = (target.hit.adjacent - cell).as_vec3();
+            effects::publish_debris(world, seed, effects::Debris {
+                value: if color.is_some() { painted } else { value },
+                position: target.hit.point + normal * 0.04,
+                strength: 0.25,
+                distance_origin: target.hit.point,
+                radius: 16.,
+            })?;
+            let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+            let audio = effects::material_state(world, seed);
+            let pitch = -0.1 + 0.2 * audio.pitch.unit();
+            let sound = audio.fixed(
+                "Audio/Paint/Paint1".into(),
+                0.4,
+                pitch,
+                target.eye,
+                2.,
+                clock,
+            );
+            effects::publish_material(world, sound, true)?;
+        }
+        return Ok(true);
+    }
     if target.held.is_some_and(|value| value & 1023 == 178) {
         if boat::place(world, player, target.hit.point)? {
             finish_placement(world, player)?;

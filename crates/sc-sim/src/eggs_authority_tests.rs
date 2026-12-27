@@ -14,6 +14,56 @@ fn open(path: std::path::PathBuf) -> Core {
     )
     .unwrap()
 }
+fn throw_egg(c: &mut Core, value: u32) {
+    c.simulation
+        .add_projectile(
+            sc_world::explosions::Debris {
+                value,
+                position: [4.5, 66., 0.5],
+                velocity: [0., -12., 0.],
+                angular: [0.; 3],
+                incendiary: false,
+                stop: 0,
+                trail: None,
+            },
+            0.,
+            None,
+        )
+        .unwrap();
+}
+
+#[test]
+fn creative_eggs_hit_terrain_and_only_raw_spawners_hatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(dir.path().join("eggs.json"));
+    c.simulation.terrain_mut().ensure(IVec2::ZERO);
+    c.simulation.set_step_delta(1. / 30.);
+    let throwing = sc_world::throwable::Profiles::load().unwrap();
+    let mut counts = [0; 2];
+    for entry in &sc_world::creative::catalog().entries {
+        let value = entry.value;
+        if value & 1023 != 118 {
+            continue;
+        }
+        assert!(throwing.supported(value));
+        c.simulation.clear_creatures();
+        throw_egg(&mut c, value);
+        for _ in 0..8 {
+            c.update_blasts();
+            assert_eq!(c.simulation_error, None);
+        }
+        assert_eq!(c.simulation.projectile_count(), 0, "{}", entry.name);
+        let cooked = (value >> 14 & 1) as usize;
+        counts[cooked] += 1;
+        assert_eq!(c.simulation.creature_count(), 1 - cooked, "{}", entry.name);
+        if cooked == 0 {
+            let egg = &c.simulation.catalog().creatures.egg_types[(value >> 18) as usize];
+            assert_eq!(c.creatures().next().unwrap().view.model, &egg.template);
+        }
+    }
+    assert_eq!(counts, [46, 7]);
+}
+
 #[test]
 fn werewolf_spawner_egg_reverts_after_three_seconds_with_supernatural_disabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -35,21 +85,7 @@ fn werewolf_spawner_egg_reverts_after_three_seconds_with_supernatural_disabled()
         .egg_type("Werewolf")
         .unwrap()
         .index;
-    c.simulation
-        .add_projectile(
-            sc_world::explosions::Debris {
-                value: 118 | (index << 18),
-                position: [4.5, 66., 0.5],
-                velocity: [0., -12., 0.],
-                angular: [0.; 3],
-                incendiary: false,
-                stop: 0,
-                trail: None,
-            },
-            0.,
-            None,
-        )
-        .unwrap();
+    throw_egg(&mut c, 118 | (index << 18));
     let step = |c: &mut Core| {
         let seq = c.player(player).unwrap().view.acknowledged + 1;
         c.command(

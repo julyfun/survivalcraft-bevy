@@ -845,6 +845,7 @@ impl Engine<'_> {
                 n.swim_escape.as_ref().map_or(0., |s| s.importance),
             ),
             (Mount, mount_behavior.importance()),
+            (Respond, n.signal.map_or(0., |s| s.importance(self.frame.game_time))),
         ];
         let mod_candidates = mod_importances
             .iter()
@@ -1407,6 +1408,47 @@ impl Engine<'_> {
                     me.rotation.forward(),
                 );
                 voices.push(creature_chase::Voice::Attack);
+            }
+        }
+        if let Some(signal) = &mut n.signal {
+            use sc_world::herding::Signal;
+            if selected == Some(Respond) && rider.is_none() {
+                let ids = self.ecs.resource::<Identities>();
+                let neighbors = bodies.iter().filter_map(|other| {
+                    let BodyId::Creature(id) = other.id else {
+                        return None;
+                    };
+                    if other.id == me.id
+                        || other.health <= 0.
+                        || herds.get(&other.id) != herds.get(&me.id)
+                    {
+                        return None;
+                    }
+                    let state = self.ecs.get::<CreatureBehavior>(*ids.creatures.get(&id)?)?;
+                    let Signal::Drive { force, .. } = state.navigation.as_ref()?.signal? else {
+                        return None;
+                    };
+                    Some((other.position, force))
+                });
+                if !signal.update(
+                    &mut b.path,
+                    self.frame.game_time,
+                    dt,
+                    &me,
+                    frames,
+                    neighbors,
+                ) {
+                    b.path.stop(&mut n.pilot, me.position);
+                    n.signal = None;
+                }
+            } else if let Signal::Drive { force, active } = signal {
+                *active = false;
+                *force -= force.normalize_or_zero() * dt;
+                if force.length_squared() < 0.01 {
+                    n.signal = None;
+                }
+            } else if rider.is_some() || signal.importance(self.frame.game_time) > 0. {
+                n.signal = None;
             }
         }
         let mut stubborn_refused = false;

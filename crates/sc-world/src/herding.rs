@@ -6,6 +6,166 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Response {
+    Summon,
+    Drive,
+}
+
+pub(crate) fn responses(
+    doc: &roxmltree::Document<'_>,
+) -> Result<BTreeMap<String, Response>, String> {
+    let by = crate::body_profile::guid_index(doc);
+    let mut profiles = BTreeMap::new();
+    for entity in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("EntityTemplate"))
+    {
+        let Some(name) = entity.attribute("Name") else {
+            continue;
+        };
+        let get = |key| crate::body_profile::component(entity, key, &by, 0);
+        if get("SummonBehavior")?
+            .get("IsEnabled")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            profiles.insert(name.to_owned(), Response::Summon);
+        } else if !get("CattleDriveBehavior")?.is_empty() {
+            profiles.insert(name.to_owned(), Response::Drive);
+        }
+    }
+    Ok(profiles)
+}
+
+/// Short-lived navigation orders follow the caller as they move.
+#[derive(Clone, Copy, Debug)]
+pub enum Signal {
+    Summon {
+        player: crate::protocol::PlayerId,
+        start: f64,
+        rest: f32,
+    },
+    Drive {
+        force: Vec3,
+        active: bool,
+    },
+}
+
+impl Signal {
+    pub fn drive(previous: Option<Self>, delta: Vec3, limit: f32) -> Self {
+        let (force, active) = match previous {
+            Some(Self::Drive { force, active }) => (force, active),
+            _ => (Vec3::ZERO, false),
+        };
+        let impulse = delta.normalize_or_zero() * (8. - 0.25 * delta.length()).max(1.);
+        Self::Drive {
+            force: (force + impulse).clamp_length_max(limit),
+            active,
+        }
+    }
+
+    pub fn importance(self, time: f64) -> f32 {
+        match self {
+            Self::Summon { start, .. } if time >= start => 270.,
+            Self::Drive { active, force } if active || force.length() > 3. => 7.,
+            _ => 0.,
+        }
+    }
+
+    /// Return false when the order expires. Navigation stays with the winning behavior.
+    pub fn update(
+        &mut self,
+        path: &mut DirectPath,
+        time: f64,
+        dt: f32,
+        me: &crate::creature_chase::Body,
+        frames: &BTreeMap<crate::locomotion::BodyId, crate::creature_chase::Body>,
+        neighbors: impl Iterator<Item = (Vec3, Vec3)>,
+    ) -> bool {
+        if path.stuck {
+            return false;
+        }
+        let (goal, budget) = match self {
+            Self::Summon {
+                player,
+                start,
+                rest,
+            } => {
+                let Some(caller) = frames.get(&crate::locomotion::BodyId::Player(*player)) else {
+                    return false;
+                };
+                if caller.health <= 0. || time - *start > 30. {
+                    return false;
+                }
+                let delta = caller.position - me.position;
+                let distance = delta.length();
+                if distance <= 4. {
+                    if path.target.point.is_some() {
+                        path.set(Target::default());
+                    }
+                    *rest += dt;
+                    return *rest <= 6.;
+                }
+                *rest = 0.;
+                let side = delta.cross(Vec3::Y).normalize_or_zero();
+                let offset = (me.hash % 3 + 1) as f32 * if me.hash & 1 == 0 { 0.75 } else { -0.75 };
+                (
+                    Target {
+                        point: Some(caller.position + side * offset),
+                        speed: 0.4 + 0.6 * ((distance - 5.) * 0.25).clamp(0., 1.),
+                        range: 3.75,
+                        ray: true,
+                        ..Default::default()
+                    },
+                    2000,
+                )
+            }
+            Self::Drive { force, active } => {
+                if force.length_squared() < 1. {
+                    return false;
+                }
+                *active = true;
+                let mut center = me.position;
+                let mut total = *force;
+                let mut count = 1_f32;
+                for (position, other) in neighbors {
+                    if position.distance_squared(me.position) < 625. {
+                        center += position;
+                        total += other;
+                        count += 1.;
+                    }
+                }
+                let offset = center / count - me.position;
+                let motion = 0.33 * *force
+                    + 0.66 * total / count
+                    + offset.normalize_or_zero() * (1.5 * offset.length() - 3.).max(0.);
+                *force -= force.normalize_or_zero() * dt;
+                (
+                    Target {
+                        point: Some(me.position + 15. * motion.normalize_or_zero()),
+                        speed: (0.2 * motion.length()).min(1.),
+                        range: 5.,
+                        ignore_height: true,
+                        ..Default::default()
+                    },
+                    0,
+                )
+            }
+        };
+        if path
+            .target
+            .point
+            .zip(goal.point)
+            .is_none_or(|(a, b)| a.distance_squared(b) > 1.)
+            || (path.target.speed - goal.speed).abs() > 0.05
+        {
+            path.set_search(goal, budget, budget > 0);
+        }
+        true
+    }
+}
 
 pub fn center<'a>(
     group: &str,
@@ -37,6 +197,7 @@ pub enum Behavior {
     Fear,
     Chase,
     Herd,
+    Respond,
     Eat,
     RandomFeed,
     LayEgg,
@@ -194,7 +355,7 @@ fn selection_preserves_candidate_order() {
     use Behavior::*;
     let behaviors = [
         Walk, Look, Fear, Chase, Herd, Eat, RandomFeed, LayEgg, Fly, Swim, FlyEscape, SwimEscape,
-        Mount,
+        Mount, Respond,
     ];
     for winner in behaviors {
         let candidates = behaviors.map(|b| (b, if b == winner { 2. } else { 1. }));

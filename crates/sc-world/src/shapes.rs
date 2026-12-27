@@ -165,19 +165,35 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     let variant = b.variants.get(index)?;
     (!variant.vertices.is_empty()).then_some(variant)
 }
+// The painted flag and four palette bits follow geometry and device state.
+fn paint_shift(value: u32) -> Option<u32> {
+    let bits = match value & 1023 {
+        133 => 6,
+        139 => 7,
+        _ => match crate::block_properties::profile(value)?.factory.as_str() {
+            "PaintedCubeBlock" => 0,
+            "SlabBlock" => 1,
+            "AttachedSignBlock" => 2,
+            "FenceBlock" | "FenceGateBlock" | "PostedSignBlock" => 4,
+            "StairsBlock" => 5,
+            _ => return None,
+        },
+    };
+    Some(14 + bits)
+}
+pub fn repaint(value: u32, color: Option<u32>) -> u32 {
+    let Some(shift) = paint_shift(value) else {
+        return value;
+    };
+    let paint = color.map_or(0, |index| 1 | ((index & 15) << 1));
+    (value & !(31 << shift)) | (paint << shift)
+}
 pub fn paint(value: u32) -> Option<[f32; 4]> {
-    if sc_electric::electricity::supported(value) {
+    let paint = value >> paint_shift(value)?;
+    if paint & 1 == 0 {
         return None;
     }
-    let b = block((value & 1023) as u16)?;
-    let data = value >> 14;
-    let index = match b.kind.as_str() {
-        "slab" if data & 2 != 0 => (data >> 2) & 15,
-        "stairs" if data & 32 != 0 => (data >> 6) & 15,
-        "fence" | "fence_gate" | "posted_sign" if data & 16 != 0 => (data >> 5) & 15,
-        "attached_sign" if data & 4 != 0 => (data >> 3) & 15,
-        _ => return None,
-    };
+    let index = (paint >> 1) & 15;
     let rgb = palette(index as usize)?;
     let color = bevy::color::Color::srgb_u8(rgb[0], rgb[1], rgb[2]).to_linear();
     Some([color.red, color.green, color.blue, 1.])
@@ -295,12 +311,43 @@ fn placement_rotation(forward: Vec3) -> u32 {
     [2, 3, 0, 1][scores.iter().position(|&score| score == best).unwrap_or(0)]
 }
 
+fn sign_rotation(forward: Vec3) -> u32 {
+    let (x, z) = (-forward.x, -forward.z);
+    let a = (x + z) * std::f32::consts::FRAC_1_SQRT_2;
+    let b = (x - z) * std::f32::consts::FRAC_1_SQRT_2;
+    let scores = [z, a, x, b, -z, -a, -x, -b];
+    (1..8).fold(0, |best, i| if scores[i] > scores[best] { i } else { best }) as u32
+}
+
 /// Original block orientation and merge rules on placement.
 pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3) -> (u32, bool) {
+    let id = item & 1023;
+    let data = item >> 14;
+    if id == 173 {
+        let plant = match (face, data) {
+            (4, 0) => 19 | (8 << 14),
+            (4, 1) => 20 | (1 << 14),
+            (4, 2) => 24 | (1 << 14),
+            (4, 3) => 25 | (1 << 14),
+            (4, 4 | 5) => 174,
+            (4, 6) => 204,
+            (4, 7) => 131 | (7 << 14),
+            _ => 0,
+        };
+        return (plant, false);
+    }
+    if crate::block_properties::wood_bark_tile(id as u16).is_some() {
+        let axis = match face {
+            0 | 2 => 1,
+            1 | 3 => 2,
+            _ => 0,
+        };
+        return (id | (((data & !3) | axis) << 14), false);
+    }
     if let Some(placed) = sc_core::torch::placement(item, face) {
         return (placed, false);
     }
-    if item & 1023 == 197 {
+    if id == 197 {
         return (
             if face < 4 {
                 197 | (([2u32, 3, 0, 1][face]) << 14)
@@ -310,61 +357,50 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             false,
         );
     }
-    if item & 1023 == 199 {
-        return (if face < 4 { 199 | ((face as u32) << 14) } else { 0 }, false);
+    if matches!(id, 120 | 199) {
+        return (if face < 4 { id | ((face as u32) << 14) } else { 0 }, false);
     }
-    if item & 1023 == 185 {
+    if id == 185 {
         return (
             if face < 4 {
-                185 | ((((item >> 14) & !3) | face as u32) << 14)
+                185 | (((data & !3) | face as u32) << 14)
             } else {
                 0
             },
             false,
         );
     }
-    if item & 1023 == 120 {
-        return (
-            if face < 4 {
-                120 | ((face as u32) << 14)
-            } else {
-                0
-            },
-            false,
-        );
-    }
-    if item & 1023 == 86 {
+    if id == 86 {
         return (86 | (((face as u32 + 2) % 6) << 15), false);
     }
-    if item & 1023 == 209 {
+    if id == 209 {
         return (209 | (3 << 14), false);
     }
-    if sc_electric::trapdoor::is_trapdoor((item & 1023) as u16) {
+    if sc_electric::trapdoor::is_trapdoor(id as u16) {
         let (rotation, inverted) = if face < 4 {
             (face as u32, hit_y > 0.5)
         } else {
             (placement_rotation(forward), face == 5)
         };
         return (
-            item & 1023 | ((rotation | (u32::from(inverted) << 3)) << 14),
+            id | ((rotation | (u32::from(inverted) << 3)) << 14),
             false,
         );
     }
-    if matches!(item & 1023, 45 | 64 | 65) {
+    if matches!(id, 45 | 64 | 65) {
         let rotation = placement_rotation(forward);
         return (
-            (if item & 1023 == 45 { 45 } else { 64 }) | (rotation << 14),
+            (if id == 45 { 45 } else { 64 }) | (rotation << 14),
             false,
         );
     }
-    if item & 1023 == 216 {
-        return (216 | (placement_rotation(forward) << 14), false);
+    if id == 216 {
+        let facing = u32::from(piston::placement_face(forward.to_array()));
+        return (id | (((data & !7) | facing) << 14), false);
     }
-    let Some(b) = block((item & 1023) as u16) else {
+    let Some(b) = block(id as u16) else {
         return (item, false);
     };
-    let id = item & 1023;
-    let data = item >> 14;
     match b.kind.as_str() {
         "ladder" | "wall_face" => {
             return (if face < 4 { id | ((face as u32) << 14) } else { 0 }, false);
@@ -379,8 +415,7 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
                 false,
             );
         }
-        "mounted_face" => return (id | ((face as u32) << 14), false),
-        "led" => return (id | (((data & !7) | face as u32) << 14), false),
+        "mounted_face" | "led" => return (id | (((data & !7) | face as u32) << 14), false),
         "pressure_plate" => {
             return (id | (((data & 1) | ((face as u32) << 1)) << 14), false);
         }
@@ -402,21 +437,25 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             }
             let hanging = u32::from(face == 5) << 3;
             return (
-                id | (((data & !15) | (placement_rotation(forward) * 2) | hanging) << 14),
+                id | (((data & !15) | sign_rotation(forward) | hanging) << 14),
                 false,
             );
         }
         "magnet" => return (id | ((placement_rotation(forward) & 1) << 14), false),
+        "gravestone" => {
+            let axis = u32::from(forward.x.abs() >= forward.z.abs());
+            return (id | (((data & !8) | (axis << 3)) << 14), false);
+        }
         "piston" => {
             let facing = piston::placement_face(forward.to_array());
             return (piston::with_face(piston::with_extended(item, false), facing), false);
         }
         "pumpkin" | "workbench" | "cactus" | "christmas_tree" | "grass_trap" | "keg"
-        | "fence" | "gravestone" | "single" => return (item, false),
+        | "fence" | "single" => return (item, false),
         _ => {}
     }
     if b.kind == "slab" {
-        if item & 1023 == target & 1023
+        if id == target & 1023
             && ((target >> 14 & 1 != 0 && face == 5) || (target >> 14 & 1 == 0 && face == 4))
         {
             // Painted slabs transfer the held slab's paint onto the combined full block.
@@ -428,12 +467,12 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             return (u32::from(b.full_block) | (paint << 14), true);
         }
         let top = if face >= 4 { face == 5 } else { hit_y > 0.5 };
-        (item & 1023 | (((data & !1) | u32::from(top)) << 14), false)
+        (id | (((data & !1) | u32::from(top)) << 14), false)
     } else {
         let rotation = placement_rotation(forward);
         let upside = if face == 5 { 4 } else { 0 };
         (
-            item & 1023 | (((data & !7) | rotation | upside) << 14),
+            id | (((data & !7) | rotation | upside) << 14),
             false,
         )
     }
