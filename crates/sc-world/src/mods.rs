@@ -1418,7 +1418,7 @@ mod tests {
         );
         assert_eq!(
             verify_cached_mod(&cache, &m.summary()),
-            Some(mounted.clone())
+            Some(mounted)
         );
         let mut files = unpack_entries(&m.client_bundle).unwrap();
         files.insert("terrain.json".into(), br#"{"version":1,"nodes":[],"height":0}"#.to_vec());
