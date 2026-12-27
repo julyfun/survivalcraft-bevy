@@ -1007,6 +1007,9 @@ fn ecs_dropped_items_collect_into_stable_player_order_and_remove_on_the_next_ste
     app.world_mut().resource_mut::<items::Pool>().0 = pool;
     app.world_mut().resource_mut::<Frame>().age = 1.;
     app.world_mut().run_schedule(items::PickupStep);
+    let effects = &app.world().resource::<items::Pool>().0.effects;
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].player, Some(1));
     assert_eq!(
         app.world()
             .get::<entities::Equipment>(player1)

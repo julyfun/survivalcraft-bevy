@@ -334,41 +334,30 @@ impl Pickables {
                     continue;
                 }
                 let xp = item.value & 1023 == 248;
-                if !xp && player.inventory.acquire_capacity(item.value) == 0 {
+                if distance >= 1. {
+                    if item.stuck.is_none() && (xp || player.inventory.acquire_capacity(item.value) > 0) {
+                        item.fly_to =
+                            Some((target + 0.1 * distance.sqrt() * player.velocity).to_array());
+                    }
                     continue;
                 }
-                if distance < 1. {
-                    if xp {
-                        for _ in 0..item.count {
-                            *player.level += 0.011 / 1.08f32.powf((*player.level - 1.).floor());
-                        }
-                        item.removed = true;
-                        self.effects.push(Effect {
-                            player: Some(player.id),
-                            kind: "experience",
-                            position: item.position,
-                        });
-                    } else {
-                        let count = item
-                            .count
-                            .min(player.inventory.acquire_capacity(item.value));
-                        if count > 0 {
-                            let remainder = player.inventory.add(item.value, count);
-                            item.count -= count - remainder;
-                        }
-                        if item.count == 0 {
-                            item.removed = true;
-                            self.effects.push(Effect {
-                                player: Some(player.id),
-                                kind: "pickup",
-                                position: item.position,
-                            });
-                        }
+                if xp {
+                    for _ in 0..item.count {
+                        *player.level += 0.011 / 1.08f32.powf((*player.level - 1.).floor());
                     }
-                } else if item.stuck.is_none() {
-                    item.fly_to =
-                        Some((target + 0.1 * distance.sqrt() * player.velocity).to_array());
+                } else {
+                    item.count = player.inventory.add(item.value, item.count);
+                    if item.count > 0 {
+                        continue;
+                    }
                 }
+                item.removed = true;
+                self.effects.push(Effect {
+                    player: Some(player.id),
+                    kind: if xp { "experience" } else { "pickup" },
+                    position: item.position,
+                });
+                break;
             }
         }
         if let Some(target) = item.fly_to {

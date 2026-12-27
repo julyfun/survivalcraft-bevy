@@ -152,19 +152,26 @@ impl Inventory {
         }
         crate::pickables::properties(value).max_stack
     }
+    // A creative slot represents an unlimited supply. Keep its current wear even
+    // when the recovered item (for example a thrown spear) has taken damage.
+    fn creative_pickup_slot(&self, value: u32) -> Option<usize> {
+        let key = crate::item_damage::without_wear(value);
+        let mut empty = None;
+        for (i, slot) in self.slots.iter().enumerate() {
+            if self.capacity(i, value) == 0 {
+                continue;
+            }
+            if slot.count == 0 {
+                empty.get_or_insert(i);
+            } else if crate::item_damage::without_wear(slot.value) == key {
+                return Some(i);
+            }
+        }
+        empty
+    }
     pub fn acquire_capacity(&self, value: u32) -> u32 {
         if self.creative {
-            return (0..SLOTS)
-                .map(|i| {
-                    let s = self.slot(i);
-                    if s.count == 0 || s.value == value {
-                        u64::from(self.capacity(i, value).saturating_sub(s.count))
-                    } else {
-                        0
-                    }
-                })
-                .sum::<u64>()
-                .min(u32::MAX as u64) as u32;
+            return self.creative_pickup_slot(value).map_or(0, |_| u32::MAX);
         }
         self.slots
             .iter()
@@ -228,9 +235,16 @@ impl Inventory {
         if count == 0 {
             return 0;
         }
+        if self.creative {
+            let Some(i) = self.creative_pickup_slot(value) else {
+                return count;
+            };
+            if self.slots[i].count == 0 {
+                self.add_slot(i, value, count);
+            }
+            return 0;
+        }
         // Original first completes matching stacks, then visits empty slots, both in index order.
-        // Catalog entries are virtual item sources/discard targets, not storage.
-        // Automatic acquisition must put the item in a real slot before consuming its drop.
         for matching in [true, false] {
             for i in 0..SLOTS {
                 let s = self.slot(i);

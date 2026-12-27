@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn pickup_creative_reuses_worn_items_in_hotbar_and_backpack() {
+    for (index, value) in [(1, 116), (HOT_SLOTS, crate::item_damage::set(80, 3))] {
+        let mut inv = Inventory::creative();
+        inv.add_slot(index, value, 1);
+        let recovered = crate::item_damage::damage(value, 1);
+        assert_ne!(recovered, value);
+        let before = inv.clone();
+        assert_eq!(inv.add(recovered, 1), 0);
+        assert_eq!(inv, before);
+
+        for i in 0..SLOTS {
+            if i != index {
+                inv.add_slot(i, 9, 1);
+            }
+        }
+        let full = inv.clone();
+        assert!(inv.acquire_capacity(recovered) > 0);
+        assert_eq!(inv.add(recovered, 1), 0);
+        assert_eq!(inv, full);
+    }
+}
+
+#[test]
+fn pickup_preserves_distinct_variants_and_survival_wear() {
+    let mut creative = Inventory::creative();
+    let loaded = crate::item_damage::set(191 | (16 << 14), 4);
+    assert_eq!(creative.add(191, 1), 0);
+    assert_eq!(creative.add(loaded, 1), 0);
+    assert_eq!(creative.item(1), Some(loaded));
+
+    let mut survival = Inventory::default();
+    let recovered = crate::item_damage::damage(116, 1);
+    assert_eq!(survival.add(116, 1), 0);
+    assert_eq!(survival.add(recovered, 1), 0);
+    assert_eq!(survival.item(0), Some(116));
+    assert_eq!(survival.item(1), Some(recovered));
+}
+
+#[test]
 fn pickup_creative_catalog_item_occupies_real_hotbar_and_survives_serialization() {
     let mut inv = Inventory::creative();
     assert!(
