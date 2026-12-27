@@ -1,13 +1,12 @@
-//! Chest UI layout: 614x382, two 4x4 grids. All transfers use normal observed-slot intents.
-use sc_client::{
-    Page,
-    Session,
-};
-use sc_i18n::i18n::Localized;
+//! Chest and dispenser inventory grids share observed-slot transfers.
 use bevy::prelude::*;
+use sc_client::{Page, Session};
+use sc_i18n::i18n::Localized;
 #[derive(Component)]
 #[require(crate::ui::panel_motion::Motion)]
 pub struct Panel;
+#[derive(Component)]
+pub struct ContainerTitle;
 pub fn setup(mut commands: Commands) {
     commands
         .spawn((
@@ -30,7 +29,7 @@ pub fn setup(mut commands: Commands) {
                     Pickable::IGNORE,
                 ));
                 for (key, x) in [("ui-chest-title", 12.), ("ui-inventory-title", 306.)] {
-                    p.spawn((
+                    let mut label = p.spawn((
                         Localized(key),
                         crate::ui::text("", 24.),
                         TextColor(Color::srgba(1., 1., 1., 192. / 255.)),
@@ -42,6 +41,9 @@ pub fn setup(mut commands: Commands) {
                             ..default()
                         },
                     ));
+                    if x == 12. {
+                        label.insert(ContainerTitle);
+                    }
                 }
                 for row in 0..4 {
                     for col in 0..4 {
@@ -63,7 +65,16 @@ pub fn setup(mut commands: Commands) {
 }
 pub fn update(
     game: Res<Session>,
+    mut title: Single<&mut Localized, With<ContainerTitle>>,
     mut panel: Single<&mut crate::ui::panel_motion::Motion, With<Panel>>,
 ) {
     panel.open = game.world_ui_page() == Page::Craft && game.bench.chest;
+    let key = if game.chest.block() == 216 {
+        "item-v-216"
+    } else {
+        "ui-chest-title"
+    };
+    if title.0 != key {
+        title.0 = key;
+    }
 }

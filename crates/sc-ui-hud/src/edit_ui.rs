@@ -1,4 +1,6 @@
 //! Shared target selection, input and dialog lifecycle.
+pub mod device;
+mod sign;
 use crate::{
     piston_ui::{self, Field},
     ui::frontend::{self, SLIDER_THUMB_SIZE},
@@ -30,7 +32,7 @@ impl Plugin for EditUiPlugin {
             )
             .add_systems(
                 Update,
-                (navigation, controls, update)
+                (navigation, controls, update, device::update, sign::update)
                     .chain()
                     .run_if(sc_client::bridge::world_active)
                     .after(sc_client::client::receive)
@@ -52,6 +54,8 @@ struct Draft {
 #[derive(Resource, Default)]
 pub struct State {
     draft: Option<Draft>,
+    program: device::Program,
+    sign: sign::DraftText,
     pending: Option<u64>,
     cursor: Vec2,
     pub(crate) editable: bool,
@@ -74,13 +78,13 @@ impl State {
     pub fn kind(&self) -> Option<Kind> {
         match self.draft.as_ref()?.parameter {
             Parameter::Scalar(kind, _) => Some(kind),
-            Parameter::Piston(_) => None,
+            _ => None,
         }
     }
     pub fn level(&self) -> Option<u8> {
         match self.draft.as_ref()?.parameter {
             Parameter::Scalar(_, level) => Some(level),
-            Parameter::Piston(_) => None,
+            _ => None,
         }
     }
     fn close(&mut self) {
@@ -88,6 +92,14 @@ impl State {
         self.dragging = None;
         self.pressed = None;
         self.closed = true;
+    }
+    fn programming(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.parameter, Parameter::Program(_)))
+    }
+    fn writing(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.parameter == Parameter::Sign)
     }
 }
 #[derive(Component)]
@@ -150,6 +162,7 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
+    sign::setup(&mut c);
     c.spawn((
         sc_client::bridge::WorldScoped,
         Panel,
@@ -188,6 +201,7 @@ pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
                 rect(0., 20., 500., 45.),
                 Pickable::IGNORE,
             ));
+            sign::editor(p);
             for slider in [
                 Slider::Scalar,
                 Slider::Piston(Field::Extension),
@@ -313,7 +327,11 @@ fn resolve(
         return fallback();
     };
     let value = world.value(hit.cell);
-    let Some(parameter) = Parameter::read(value) else {
+    let parameter = if sc_world::electric_parameter::sign(value) {
+        Parameter::Sign
+    } else if let Some(parameter) = Parameter::read(value) {
+        parameter
+    } else {
         return fallback();
     };
     // Read-only reconstruction of snapshot body bounds. The server repeats the query.
@@ -369,9 +387,21 @@ pub fn navigation(
 ) {
     state.closed = false;
     if let Some(seq) = state.pending
-        && client.tracked_result(seq).is_some()
+        && let Some(ok) = client.tracked_result(seq)
     {
         state.pending = None;
+        if !ok && state.programming() {
+            state.close();
+        }
+    }
+    if let Some((target, data)) = client.program.take()
+        && state
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.target == target)
+        && sc_world::electric_parameter::program_size(target.value()) == Some(data.len())
+    {
+        state.program = device::Program::new(data);
     }
     let requested = std::mem::take(&mut state.requested);
     let edit = |keys: &mut ButtonInput<KeyCode>| {
@@ -385,8 +415,18 @@ pub fn navigation(
         return;
     }
     if state.open() {
-        if options.keybindings.just_pressed(keybindings::EQUIPMENT, &keys)
-            || options.keybindings.just_pressed(keybindings::INVENTORY, &keys)
+        if state.writing() {
+            state.sign.opening = false;
+            return;
+        }
+        // C and E are hexadecimal digits while a program is open.
+        if !state.programming()
+            && (options
+                .keybindings
+                .just_pressed(keybindings::EQUIPMENT, &keys)
+                || options
+                    .keybindings
+                    .just_pressed(keybindings::INVENTORY, &keys))
         {
             state.close();
             state.closed = false; // The inventory handler owns this key.
@@ -410,6 +450,18 @@ pub fn navigation(
         crate::weapon_ui::open(&mut game, &mut client);
         return;
     };
+    if draft.parameter == Parameter::Sign && let EditTarget::Block(t) = &draft.target {
+        state.sign = sign::DraftText::new(&client, t.cell);
+    }
+    if matches!(draft.parameter, Parameter::Program(_)) {
+        let Some(seq) = client.queue_tracked(Intent::ReadProgram {
+            target: draft.target.clone(),
+        }) else {
+            return;
+        };
+        state.program = default();
+        state.pending = Some(seq);
+    }
     if game.page.inventory_open() {
         game.close_crafting(&mut client);
     }
@@ -434,6 +486,7 @@ pub fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     window: Single<&Window, With<PrimaryWindow>>,
     geometry: Query<(&Part, Option<&Slider>, &ComputedNode, &UiGlobalTransform)>,
+    tiles: Query<(&device::Tile, &ComputedNode, &UiGlobalTransform)>,
     mut client: ResMut<Client>,
     world: Res<sc_world::terrain::Terrain>,
     mut game: ResMut<Session>,
@@ -461,10 +514,25 @@ pub fn controls(
                     && n.contains_point(**t, cursor * window.scale_factor())
             })
         };
+        if state.writing() {
+            state.sign.input(e);
+        }
+        if let WindowEvent::KeyboardInput(e) = e
+            && e.state == ButtonState::Pressed
+            && state.programming()
+        {
+            state.program.key(e);
+        }
         if let WindowEvent::MouseButtonInput(e) = e
             && e.button == MouseButton::Left
         {
             if e.state == ButtonState::Pressed {
+                if let Some((tile, _, _)) = tiles
+                    .iter()
+                    .find(|(_, n, t)| n.contains_point(**t, cursor * window.scale_factor()))
+                {
+                    state.press(*tile);
+                }
                 state.dragging = hit(Part::Thumb).and_then(|(_, s, _, _)| s.copied());
                 state.pressed = [Part::Ok, Part::Cancel, Part::Minus, Part::Plus]
                     .into_iter()
@@ -525,7 +593,11 @@ pub fn controls(
         if state.open() {
             state.close();
         }
-    } else if accept && let Some(mut draft) = state.draft.take() {
+    } else if accept
+        && state.pending.is_none()
+        && !(state.programming() && state.program.data.is_empty())
+        && let Some(mut draft) = state.draft.take()
+    {
         state.close();
         if let EditTarget::Block(t) = &mut draft.target {
             let cell = IVec3::from_array(t.cell);
@@ -540,6 +612,27 @@ pub fn controls(
             Parameter::Scalar(Kind::Voltage, level) => Intent::EditVoltage { target, level },
             Parameter::Scalar(Kind::Delay, delay) => Intent::EditDelay { target, delay },
             Parameter::Piston(settings) => Intent::EditPiston { target, settings },
+            Parameter::Sign => {
+                let EditTarget::Block(target) = target else { return };
+                let sign = std::mem::take(&mut state.sign);
+                Intent::EditSign { target, expected: sign.original, text: sign.text }
+            }
+            Parameter::Program(_) => {
+                let program = std::mem::take(&mut state.program);
+                Intent::EditProgram {
+                    target,
+                    expected: program.original,
+                    data: program.data,
+                }
+            }
+            Parameter::Dispenser {
+                shoot,
+                accepts_drops,
+            } => Intent::EditDispenser {
+                target,
+                shoot,
+                accepts_drops,
+            },
         });
     }
 }
@@ -562,13 +655,27 @@ fn update(
     let Some(draft) = &state.draft else { return };
     let mode = match draft.parameter {
         Parameter::Piston(_) => piston::mode(draft.target.value()),
-        Parameter::Scalar(..) => None,
+        _ => None,
     };
     let delay = state.kind() == Some(Kind::Delay);
-    let (w, h, title) = match (mode, delay) {
-        (None, false) => (500., 300., "ui-voltage-title"),
-        (None, true) => (600., 360., "ui-delay-title"),
-        (Some(mode), _) => (600., 420., piston_ui::title(mode)),
+    let (w, h, title) = match draft.parameter {
+        Parameter::Program(_) => (
+            640.,
+            450.,
+            match state.program.data.len() {
+                0 => "ui-program-loading",
+                16 => "ui-truth-title",
+                _ => "ui-bank-title",
+            },
+        ),
+        Parameter::Dispenser { .. } => (500., 300., "ui-dispenser-title"),
+        Parameter::Sign => (620., 330., "ui-sign-title"),
+        Parameter::Scalar(Kind::Voltage, _) => (500., 300., "ui-voltage-title"),
+        Parameter::Scalar(Kind::Delay, _) => (600., 360., "ui-delay-title"),
+        Parameter::Piston(_) => {
+            let Some(mode) = mode else { return };
+            (600., 420., piston_ui::title(mode))
+        }
     };
     let size = Vec2::new(w, h);
     if skin.0 != size {
@@ -658,7 +765,7 @@ mod tests {
             .insert_resource(I18n::new(Some("en-US"), None).unwrap())
             .init_resource::<State>()
             .add_systems(Startup, (setup, crate::clothing_ui::setup))
-            .add_systems(Update, update);
+            .add_systems(Update, (update, device::update).chain());
         app.update();
 
         let world = app.world_mut();
@@ -681,13 +788,32 @@ mod tests {
         assert!(panel.single(world).unwrap().open);
         assert_ne!(dialog.single(world).unwrap().0, dialog_size);
         assert_eq!(clothing.single(world).unwrap().0, clothing_size);
+
+        let mut tiles = world.query_filtered::<&Text, With<device::Tile>>();
+        for (value, count) in [(186, 87), (188, 32), (216, 3)] {
+            let Some(Editor::Parameter(draft)) = held(0, Slot { value, count: 1 }) else {
+                panic!("expected device draft");
+            };
+            let mut state = app.world_mut().resource_mut::<State>();
+            state.draft = Some(draft);
+            if let Some(size) = sc_world::electric_parameter::program_size(value) {
+                state.program = device::Program::new(vec![0; size]);
+            }
+            app.update();
+            app.update();
+            assert_eq!(tiles.iter(app.world()).count(), count);
+            assert!(tiles.iter(app.world()).all(|t| !t.0.is_empty()));
+            app.world_mut().resource_mut::<State>().close();
+            app.update();
+            assert_eq!(tiles.iter(app.world()).count(), 0);
+        }
     }
 
     #[test]
     fn held_editor_requires_a_supported_nonempty_slot() {
         let editor = |value| held(2, Slot { value, count: 1 });
         let ids: Vec<_> = (0..1024).filter(|&id| editor(id).is_some()).collect();
-        assert_eq!(ids, [138, 141, 142, 191, 200, 212, 224, 237]);
+        assert_eq!(ids, [138, 141, 142, 186, 188, 191, 200, 212, 216, 224, 237]);
         assert!(matches!(editor(191), Some(Editor::Weapon)));
         assert!(matches!(
             editor(237),

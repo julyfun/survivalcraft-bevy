@@ -1,13 +1,18 @@
 //! Persistent event-driven circuit graph and ordered, resumable electrical ticks.
 //! Dense topology stays indexed; authoritative writes yield for synchronous terrain callbacks.
 use super::*;
-use sc_electric::electricity::{self as kernel, ReadWorld};
 use bevy::ecs::schedule::SingleThreadedExecutor;
+use sc_electric::electricity::{self as kernel, ReadWorld};
+use sc_world::block_updates::NORMALS;
 use std::collections::VecDeque;
+
+#[path = "circuit_devices.rs"]
+mod devices;
 
 #[derive(Resource, Default)]
 pub struct Runtime {
     pub state: kernel::State,
+    pub item_programs: Vec<Vec<u8>>,
     pub piston_requests: BTreeMap<kernel::Point, u8>,
     chunks: BTreeSet<[i32; 2]>,
     pub indexed_cells: u64,
@@ -126,7 +131,8 @@ fn advance(
         for (cell, reset) in inbox.0.drain() {
             runtime.notify(cell, reset);
         }
-        let save = runtime.state.persistent.take_dirty();
+        let save = runtime.state.persistent.take_dirty()
+            | std::mem::take(&mut runtime.state.programs_dirty);
         runtime.detached = false;
         Ok(Signal::Complete { save })
     })());
@@ -141,6 +147,13 @@ fn mark_modified(world: &mut World, cell: kernel::Point) {
 }
 
 pub(super) fn notify_terrain_changed(world: &mut World, cell: kernel::Point, value: u32) {
+    if let Some(program) = world.resource::<Runtime>().state.programs.get(&cell)
+        && sc_world::electric_parameter::program_size(value) != Some(program.len())
+    {
+        let mut runtime = world.resource_mut::<Runtime>();
+        runtime.state.programs.remove(&cell);
+        runtime.state.programs_dirty = true;
+    }
     let circuit = world.resource::<Runtime>();
     if !circuit.detached && sc_core::piston::valid(value) {
         // An extension flag write must not cancel a pending length change.
@@ -184,15 +197,20 @@ fn step(world: &mut World, begin: Option<f32>) -> Result<Signal, String> {
 }
 
 pub(super) fn run_frame(world: &mut World, loose_enabled: bool) -> Result<(), String> {
+    world
+        .run_system_cached(devices::sample)
+        .map_err(|error| format!("Circuit sampling failed: {error}"))?;
     let mut begin = Some(world.resource::<Frame>().dt);
     let mut fault = None;
     loop {
         match step(world, begin.take())? {
             Signal::Write(write) => {
                 let cell = IVec3::from_array(write.cell);
-                if sc_electric::trapdoor::is_trapdoor((write.value & 1023) as u16) {
+                if matches!(write.value & 1023, 56..=58 | 166 | 194)
+                    || sc_electric::trapdoor::is_trapdoor((write.value & 1023) as u16)
+                {
                     if let Err(error) =
-                        interactions::set_trapdoor(world, cell, write.value, loose_enabled)
+                        interactions::set_hinged(world, cell, write.value, loose_enabled)
                     {
                         fault.get_or_insert(error);
                     }
@@ -201,6 +219,11 @@ pub(super) fn run_frame(world: &mut World, loose_enabled: bool) -> Result<(), St
                 }
             }
             Signal::Complete { save } => {
+                for trigger in std::mem::take(&mut world.resource_mut::<Runtime>().state.triggers) {
+                    if let Err(error) = devices::trigger(world, trigger) {
+                        fault.get_or_insert(error);
+                    }
+                }
                 world.resource_mut::<SaveRequest>().record(save);
                 return fault.map_or(Ok(()), Err);
             }
@@ -208,8 +231,8 @@ pub(super) fn run_frame(world: &mut World, loose_enabled: bool) -> Result<(), St
     }
 }
 
-pub(super) fn trapdoor_connected(terrain: &Terrain, cell: IVec3, value: u32) -> bool {
-    let port = kernel::CellFace::new(cell.to_array(), sc_electric::trapdoor::mounting_face(value));
+pub(super) fn connected(terrain: &Terrain, cell: IVec3, value: u32) -> bool {
+    let port = kernel::CellFace::new(cell.to_array(), kernel::mounted_face(value));
     !kernel::connection_paths(port, |p| TerrainView(terrain).read(p)).is_empty()
 }
 
@@ -231,8 +254,26 @@ pub(super) fn press_button(world: &mut World, cell: IVec3, value: u32) -> bool {
     world.resource_mut::<Runtime>().state.press(face)
 }
 
-pub(super) fn projectile_hit(world: &mut World, seed: u32, cell: IVec3) -> Result<(), String> {
+pub(super) fn projectile_hit(
+    world: &mut World,
+    seed: u32,
+    cell: IVec3,
+    point: Vec3,
+) -> Result<(), String> {
     let value = world.resource::<Terrain>().value(cell);
+    if matches!(value & 1023, 144 | 199) {
+        let cf = kernel::CellFace::new(cell.to_array(), kernel::mounted_face(value));
+        let offset = point - cell.as_vec3() - Vec3::splat(0.5);
+        let radius = offset
+            .reject_from_normalized(NORMALS[cf.face as usize].as_vec3())
+            .length();
+        let level = if value & 1023 == 199 {
+            15 - (radius * 16.).min(7.) as u8
+        } else {
+            8
+        };
+        world.resource_mut::<Runtime>().state.drive(cf, level, 10);
+    }
     if value & 1023 == 142 && press_button(world, cell, value) {
         publish_click(world, seed, cell)?;
     }
@@ -256,11 +297,7 @@ impl AuthorityWorld {
         step(&mut self.world, begin)
     }
 
-    pub fn run_circuit_frame(
-        &mut self,
-        rules: Rules,
-        loose_enabled: bool,
-    ) -> Result<(), String> {
+    pub fn run_circuit_frame(&mut self, rules: Rules, loose_enabled: bool) -> Result<(), String> {
         self.prepare_terrain_actions(rules);
         run_frame(&mut self.world, loose_enabled)
     }

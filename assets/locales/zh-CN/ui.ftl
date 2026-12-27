@@ -329,6 +329,17 @@ ui-voltage-reach = 请靠近并直接看向方块。
 ui-voltage-invalid = 无法编辑此电压或物品。
 
 ui-delay-title = 调整延时
+ui-bank-title = 编辑存储器
+ui-bank-hint = 左侧输入选行，右侧输入选列。选中地址后输入 0–F。
+ui-truth-title = 编辑真值表
+ui-truth-hint = 输入依次为左、下、右、上。点击切换 0/F，或输入 0–F 设置输出。
+ui-dispenser-title = 发射器
+ui-dispenser-drop = 掉落
+ui-dispenser-shoot = 投射
+ui-dispenser-accept = 接收掉落物
+ui-program-loading = 正在读取数据…
+ui-sign-title = 编辑告示牌
+ui-sign-hint = 最多四行，每行 24 字。按回车键换行。
 ui-delay-value = { $seconds } 秒
 ui-delay-invalid = 无法编辑此延时或物品。
 

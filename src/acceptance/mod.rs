@@ -301,6 +301,8 @@ impl Peer {
                     }
                 }
                 ServerMessage::PlayerStatus {
+                    signs: _,
+                    compass_target: _,
                     name,
                     female,
                     skin,

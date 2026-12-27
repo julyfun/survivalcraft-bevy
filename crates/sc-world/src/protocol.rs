@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 90;
+pub const VERSION: u32 = 91;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -100,6 +100,18 @@ pub enum DetachTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    EditSign { target: Target, expected: String, text: String },
+    ReadProgram { target: EditTarget },
+    EditProgram {
+        target: EditTarget,
+        expected: Vec<u8>,
+        data: Vec<u8>,
+    },
+    EditDispenser {
+        target: EditTarget,
+        shoot: bool,
+        accepts_drops: bool,
+    },
     DetachAttachment {
         slot: u8,
         expected: crate::inventory::Slot,
@@ -209,7 +221,7 @@ impl Intent {
     }
 }
 /// Logical owned slot or observed world cell; no pixel or client-written block data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum EditTarget {
     Item {
@@ -522,6 +534,7 @@ pub struct TrailView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
+    Program { target: EditTarget, data: Vec<u8> },
     SharedMapChunks(Vec<SharedMapChunk>),
     SharedMapPlayers(Vec<SharedMapPlayer>),
     ServerInfo(crate::server_management::Status),
@@ -545,6 +558,8 @@ pub enum ServerMessage {
         resets: u32,
     },
     Welcome {
+        signs: Vec<([i32; 3], String)>,
+        compass_target: [f32; 2],
         resets: u32,
         world_id: [u8; 16],
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -618,6 +633,8 @@ pub enum ServerMessage {
         more: bool,
     },
     PlayerStatus {
+        signs: Vec<([i32; 3], String)>,
+        compass_target: [f32; 2],
         name: String,
         #[serde(default)]
         female: bool,

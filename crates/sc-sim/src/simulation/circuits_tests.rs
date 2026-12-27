@@ -331,3 +331,57 @@ fn circuit_notifications_keep_first_order_and_last_reset_flag() {
     notifications.notify([2, 65, 0], true);
     assert_eq!(notifications.drain(), vec![([2, 65, 0], true)]);
 }
+
+#[test]
+fn dispenser_consumes_one_item_per_rising_edge_and_obeys_mode() {
+    let (mut app, _) = crate::simulation::tests::fixture();
+    let w = app.world_mut();
+    let cell = IVec3::new(4, 65, 4);
+    let lever = cell - IVec3::X;
+    w.resource_mut::<Terrain>().edit(cell, 216);
+    let mut chest = stores::ensure_chest(w, cell, 42).unwrap();
+    assert_eq!(chest.slots.len(), 8);
+    assert!(chest.add(7, 116, 1));
+    let run = |w: &mut World, on| {
+        terrain_changes::edit(
+            w,
+            lever,
+            kernel::set_data(141, 8 + u32::from(on)),
+            false,
+            &mut None,
+        );
+        run_frame(w, false).unwrap();
+        run_frame(w, false).unwrap();
+    };
+    run(w, false);
+    run(w, true);
+    assert_eq!(stores::ensure_chest(w, cell, 42).unwrap().slot(7).count, 0);
+    assert_eq!(w.query::<&items::DroppedItem>().iter(w).count(), 1);
+    run(w, false);
+    terrain_changes::edit(w, cell, 216 | (8 << 14), false, &mut None);
+    assert!(stores::ensure_chest(w, cell, 42).unwrap().add(0, 2, 3));
+    run(w, true);
+    assert_eq!(stores::ensure_chest(w, cell, 42).unwrap().slot(0).count, 2);
+    assert_eq!(flight::projectiles(w).next().unwrap().value, 2);
+}
+
+#[test]
+fn pressure_plate_drives_display_until_the_player_steps_off() {
+    let (mut app, actor) = crate::simulation::tests::fixture();
+    let w = app.world_mut();
+    let player = entities::spawn_player(w, actor, true).unwrap();
+    let display = IVec3::new(1, 65, 0);
+    w.resource_mut::<Terrain>()
+        .edit(IVec3::new(0, 65, 0), kernel::set_data(144, 8));
+    w.resource_mut::<Terrain>()
+        .edit(display, kernel::set_data(182, 4));
+    for _ in 0..4 {
+        run_frame(w, false).unwrap();
+    }
+    assert_eq!(w.resource::<Terrain>().value(display) >> 20 & 15, 12);
+    w.get_mut::<PhysicalBody>(player).unwrap().body.position[0] += 3.;
+    for _ in 0..10 {
+        run_frame(w, false).unwrap();
+    }
+    assert_eq!(w.resource::<Terrain>().value(display) >> 20 & 15, 0);
+}

@@ -598,16 +598,19 @@ impl projectiles::World for Environment<'_> {
         stop
     }
     fn on_hit_by(&mut self, hit: &RayHit, p: &mut Projectile) {
-        if self.value(hit.cell) & 1023 == 142 {
+        let struck = self.value(hit.cell);
+        if struck & 1023 == 147 {
+            self.try_explode_block(hit.cell, struck);
+        } else if matches!(struck & 1023, 142 | 144 | 199) {
             let seed = self.world.resource::<Rules>().seed;
             if self.fault.is_none()
-                && let Err(error) = circuits::projectile_hit(self.world, seed, hit.cell)
+                && let Err(error) = circuits::projectile_hit(self.world, seed, hit.cell, hit.point)
             {
                 self.fault = Some(error);
             }
         }
         // Chest block behavior is registered explicitly rather than via generic block attributes.
-        let collected = if self.value(hit.cell) & 1023 == 45 && !p.removed {
+        let collected = if sc_world::chest::accepts_drops(self.value(hit.cell)) && !p.removed {
             let seed = self.world.resource::<Rules>().seed;
             match stores::ensure_chest(self.world, hit.cell, seed)
                 .map(|mut chest| chest.acquire(p.value, 1))
@@ -647,9 +650,8 @@ impl projectiles::World for Environment<'_> {
                     Err(error) => self.fault = Some(error),
                 }
             }
-            if name == "DispenserBlockBehavior"
-                || (name == "ElectricBlockBehavior"
-                    && !sc_electric::electricity::supported(self.value(hit.cell)))
+            if name == "ElectricBlockBehavior"
+                && !sc_electric::electricity::supported(self.value(hit.cell))
             {
                 self.world
                     .resource_mut::<blast_runtime::Runtime>()

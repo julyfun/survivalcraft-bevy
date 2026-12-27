@@ -1,17 +1,17 @@
-//! 16-slot persistent authority-owned chest inventory store.
-use crate::{
-    catalog::Catalog,
-    crafting_table::Container,
-    inventory::Slot,
-};
+//! Persistent chest and dispenser inventories.
+use crate::{catalog::Catalog, crafting_table::Container, inventory::Slot};
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 pub const SLOTS: usize = 16;
 pub const FIRST: usize = 26;
+
+pub fn accepts_drops(value: u32) -> bool {
+    value & 1023 == 45 || (value & 1023 == 216 && value & (1 << 18) != 0)
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Chest {
     pub identity: u64,
-    pub slots: [Slot; SLOTS],
+    pub slots: Vec<Slot>,
     random: Random,
 }
 impl Default for Chest {
@@ -21,21 +21,28 @@ impl Default for Chest {
 }
 impl Chest {
     pub fn new(identity: u64, seed: u32) -> Self {
+        Self::for_block(45, identity, seed)
+    }
+    pub fn for_block(id: u16, identity: u64, seed: u32) -> Self {
         Self {
             identity,
-            slots: [Slot::default(); SLOTS],
+            slots: vec![Slot::default(); if id == 216 { 8 } else { SLOTS }],
             random: Random::new(seed),
         }
     }
+    pub fn block(&self) -> u16 {
+        if self.slots.len() == 8 { 216 } else { 45 }
+    }
     pub fn valid(&self) -> bool {
-        self.slots.iter().all(|s| {
-            s.count == 0
-                || (s.value & 1023 != 0
-                    && s.count <= crate::pickables::properties(s.value).max_stack)
-        })
+        matches!(self.slots.len(), 8 | SLOTS)
+            && self.slots.iter().all(|s| {
+                s.count == 0
+                    || (s.value & 1023 != 0
+                        && s.count <= crate::pickables::properties(s.value).max_stack)
+            })
     }
     pub fn index(&self, address: usize) -> Option<usize> {
-        address.checked_sub(FIRST).filter(|i| *i < SLOTS)
+        address.checked_sub(FIRST).filter(|i| *i < self.slots.len())
     }
     pub fn slot(&self, index: usize) -> Slot {
         self.slots
@@ -45,14 +52,14 @@ impl Chest {
             .unwrap_or_default()
     }
     pub fn capacity(&self, index: usize, value: u32) -> u32 {
-        if index < SLOTS {
+        if index < self.slots.len() {
             crate::pickables::properties(value).max_stack
         } else {
             0
         }
     }
     pub fn add(&mut self, index: usize, value: u32, count: u32) -> bool {
-        if count == 0 || index >= SLOTS {
+        if count == 0 || index >= self.slots.len() {
             return true;
         }
         let s = self.slot(index);
@@ -78,13 +85,14 @@ impl Chest {
     pub fn acquire(&mut self, value: u32, mut count: u32) -> u32 {
         // Base slot insertion has no per-item callbacks: batch each stack while preserving slot priority.
         while count > 0 {
-            let i = (0..SLOTS)
+            let i = (0..self.slots.len())
                 .find(|&i| {
                     let s = self.slot(i);
                     s.count > 0 && s.value == value && s.count < self.capacity(i, value)
                 })
                 .or_else(|| {
-                    (0..SLOTS).find(|&i| self.slot(i).count == 0 && self.capacity(i, value) > 0)
+                    (0..self.slots.len())
+                        .find(|&i| self.slot(i).count == 0 && self.capacity(i, value) > 0)
                 });
             let Some(i) = i else {
                 break;
@@ -107,7 +115,7 @@ impl Chest {
     pub fn drop_all(&mut self) -> Vec<(Slot, [f32; 3])> {
         use bevy::math::Vec3;
         let mut result = Vec::new();
-        for i in 0..SLOTS {
+        for i in 0..self.slots.len() {
             let speed = 5. + 5. * self.random.unit();
             let velocity = Vec3::new(
                 -1. + 2. * self.random.unit(),
@@ -155,10 +163,9 @@ pub fn import_world(path: &std::path::Path) -> Result<Vec<([i32; 3], Chest)>, St
     let xml = std::fs::read_to_string(path.join("Project.xml")).map_err(|e| e.to_string())?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;
     let mut result = Vec::new();
-    for entity in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("Entity") && n.attribute("Name") == Some("Chest"))
-    {
+    for entity in doc.descendants().filter(|n| {
+        n.has_tag_name("Entity") && matches!(n.attribute("Name"), Some("Chest" | "Dispenser"))
+    }) {
         let component = |name| {
             entity
                 .children()
@@ -185,8 +192,14 @@ pub fn import_world(path: &std::path::Path) -> Result<Vec<([i32; 3], Chest)>, St
         {
             return Err("Source chest out of bounds".into());
         }
-        let mut chest = Chest::new(result.len() as u64, cell[0] as u32 ^ cell[2] as u32 ^ 42);
-        let component = component("Chest").ok_or("Source chest inventory missing")?;
+        let kind = entity.attribute("Name").ok_or("Missing container type")?;
+        let id = if kind == "Dispenser" { 216 } else { 45 };
+        let mut chest = Chest::for_block(
+            id,
+            result.len() as u64,
+            cell[0] as u32 ^ cell[2] as u32 ^ 42,
+        );
+        let component = component(kind).ok_or("Source container inventory missing")?;
         if let Some(slots) = component
             .children()
             .find(|n| n.attribute("Name") == Some("Slots"))
@@ -196,7 +209,7 @@ pub fn import_world(path: &std::path::Path) -> Result<Vec<([i32; 3], Chest)>, St
                     .attribute("Name")
                     .and_then(|n| n.strip_prefix("Slot"))
                     .and_then(|s| s.parse::<usize>().ok())
-                    .filter(|i| *i < SLOTS)
+                    .filter(|i| *i < chest.slots.len())
                     .ok_or("Invalid source chest slot")?;
                 let field = |name| {
                     slot.children()

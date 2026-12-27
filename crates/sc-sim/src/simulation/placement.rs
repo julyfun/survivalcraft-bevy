@@ -45,6 +45,11 @@ pub(super) fn run_action(
     request: Request,
     loose_enabled: bool,
 ) -> Result<bool, String> {
+    let program = if sc_world::electric_parameter::program_size(request.item).is_some() {
+        Some(world.resource::<circuits::Runtime>().item_program(request.item)?.to_vec())
+    } else {
+        None
+    };
     world.resource_mut::<Target>().0 = Some((player, request));
     world.run_schedule(PlacementStep);
     let effect = world
@@ -64,6 +69,15 @@ pub(super) fn run_action(
             (effect.destination, effect.value, 0),
         )
         .map_err(|error| format!("Placement terrain mutation failed: {error}"))?;
+    if let Some(data) = program {
+        let mut circuit = world.resource_mut::<circuits::Runtime>();
+        let cell = effect.destination.to_array();
+        if data.is_empty() {
+            circuit.state.programs.remove(&cell);
+        } else {
+            circuit.state.programs.insert(cell, data);
+        }
+    }
     players::statistics_mut(world, player)?.blocks_placed += 1;
     if sc_world::block_updates::door((effect.value & 1023) as u16) {
         terrain_changes::change_terrain(world, effect.destination + IVec3::Y, effect.value);
@@ -122,13 +136,18 @@ fn place(context: Context, mut players: Query<PlayerData>) {
             item,
             peers,
         } = request;
+        if item & 1023 == 167 && terrain.magnets.len() >= 8 {
+            return Ok(None);
+        }
         let (placed, merge) = if let Some(value) =
             sc_electric::logic_gates::placement(item, hit.face, direction.to_array())
                 .or_else(|| {
-                    (sc_electric::delay_gates::supported(item)
-                        || sc_electric::stateful_electric::supported(item)
-                        || sc_electric::signal_converter::supported(item))
-                    .then(|| {
+                    sc_electric::electricity::rotatable(item).then(|| {
+                        let item = if sc_world::electric_parameter::program_size(item).is_some() {
+                            item & 1023
+                        } else {
+                            item
+                        };
                         sc_electric::logic_gates::mounted_placement(item, hit.face, direction.to_array())
                     })
                 })
@@ -155,7 +174,7 @@ fn place(context: Context, mut players: Query<PlayerData>) {
                 }) {
             (value, false)
         } else {
-            let forward = if item & 1023 == sc_core::piston::BLOCK_ID {
+            let forward = if matches!(item & 1023, 97 | 189 | 210 | 216 | sc_core::piston::BLOCK_ID) {
                 interactions::eye_forward(values.yaw, values.pitch)
             } else {
                 direction

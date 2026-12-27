@@ -106,6 +106,7 @@ fn advance(
         state.0.update(&mut terrain, &catalog, frame.age, frame.dt);
     }
 }
+#[expect(clippy::too_many_arguments, reason = "resolve device data before terrain notifications")]
 fn materialize(
     mut state: ResMut<items::SpreadState>,
     mut pool: ResMut<items::Pool>,
@@ -113,6 +114,7 @@ fn materialize(
     mut emissions: ResMut<Emissions>,
     mut registry: ResMut<items::Registry>,
     existing: Query<&items::DroppedItem>,
+    mut circuit: ResMut<circuits::Runtime>,
     mut commands: Commands,
 ) {
     *emissions = Emissions::default();
@@ -132,7 +134,16 @@ fn materialize(
         .map(|item| item.order)
         .max()
         .map_or(pool.0.items.len(), |i| i + 1);
-    for (order, drop) in (start..).zip(drops) {
+    for (order, mut drop) in (start..).zip(drops) {
+        if sc_world::electric_parameter::program_size(drop.value).is_some() {
+            let cell = Vec3::from_array(drop.position).floor().as_ivec3().to_array();
+            if let Some(data) = circuit.state.programs.get(&cell).cloned() {
+                match circuit.store_program(data) {
+                    Ok(index) => drop.value = (drop.value & 1023) | (index << 14),
+                    Err(error) => emissions.error = Some(error),
+                }
+            }
+        }
         let state = pool
             .0
             .create(drop.value, drop.count, drop.position, None, None, frame.age);

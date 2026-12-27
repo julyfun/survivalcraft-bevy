@@ -71,7 +71,7 @@ pub(super) fn ensure_chest(
             Store {
                 cell: point,
                 level: 1.,
-                contents: Contents::Chest(sc_world::chest::Chest::new(revision, seed)),
+                contents: Contents::Chest(sc_world::chest::Chest::for_block(world.resource::<Terrain>().get(cell), revision, seed)),
             },
         )?;
     }

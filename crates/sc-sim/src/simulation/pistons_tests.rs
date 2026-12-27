@@ -450,3 +450,54 @@ fn piston_reload_rebuilds_input_and_lands_payload() {
         assert_eq!(at(w, length + 1), 2);
     }
 }
+
+#[test]
+fn switched_analog_gate_drives_display_and_loaded_pull_piston_through_delay() {
+    let mut app = fixture(StrictPulling);
+    let w = app.world_mut();
+    let gate = BASE + 3 * IVec3::Z;
+    let switch = gate - IVec3::X;
+    let display = BASE + IVec3::Z - IVec3::X;
+    let lever = |on| electricity::set_data(141, 8 + u32::from(on));
+    let mut tr = w.resource_mut::<Terrain>();
+    for (p, value) in [
+        (switch, lever(false)),
+        (gate, electricity::set_data(137, 16)),
+        (gate + IVec3::X, electricity::set_voltage(138, 10)),
+        (gate - IVec3::Z, electricity::set_data(224, 16 | (19 << 5))),
+        (BASE + IVec3::Z, electricity::set_data(133, 16)),
+        (display, electricity::set_data(182, 4 | (3 << 3))),
+    ] {
+        tr.edit(p - IVec3::Y, 3);
+        tr.edit(p, value);
+    }
+    put(w, 1, 3);
+    put(w, 2, 4);
+    let advance = |w: &mut World, frames| {
+        for _ in 0..frames {
+            let mut frame = w.resource_mut::<Frame>();
+            frame.dt = 0.0625;
+            frame.tick += 1;
+            frame.game_time += 0.0625;
+            frame.age = frame.game_time;
+            run_action(w, false).unwrap();
+            circuits::run_frame(w, false).unwrap();
+            run_pistons(w, false).unwrap();
+        }
+    };
+    let read = |w: &World| w.resource::<Terrain>().value(display) >> 20 & 15;
+    advance(w, 8);
+    check(w, 0);
+    terrain_changes::edit(w, switch, lever(true), false, &mut None);
+    advance(w, 2);
+    assert_eq!(read(w), 0);
+    advance(w, 24);
+    assert_eq!(read(w), 10);
+    check(w, 3);
+    assert_eq!((at(w, 4), at(w, 5)), (3, 4));
+    terrain_changes::edit(w, switch, lever(false), false, &mut None);
+    advance(w, 26);
+    assert_eq!(read(w), 0);
+    check(w, 0);
+    assert_eq!((at(w, 1), at(w, 2)), (3, 4));
+}

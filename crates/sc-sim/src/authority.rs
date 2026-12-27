@@ -26,6 +26,7 @@ use std::{
 pub mod edit;
 #[path = "tick_server.rs"]
 mod tick_driver;
+mod programs;
 
 pub const SAVE_VERSION: u32 = 20;
 
@@ -223,6 +224,10 @@ struct Stored {
     natural: Option<sc_world::natural_population::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     electric_memory: Option<sc_electric::electric_memory::Saved>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    programs: Vec<([i32; 3], Vec<u8>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    item_programs: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     world_settings: Option<sc_world::world_browser::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,6 +247,10 @@ struct Stored {
     pending_rot_minutes: u64,
     revision: u64,
     spawn: [f32; 3],
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    magnets: BTreeSet<[i32; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    signs: Vec<([i32; 3], String)>,
     players: BTreeMap<PlayerId, Actor>,
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,6 +626,7 @@ impl Core {
                 core.simulation.circuit_mut().state.persistent =
                     sc_electric::electric_memory::Store::restore(rows)?;
             }
+            core.simulation.circuit_mut().restore_programs(saved.programs, saved.item_programs)?;
             if (saved.seed, saved.flat, saved.survival)
                 != (
                     core.simulation.seed(),
@@ -649,6 +659,13 @@ impl Core {
             let mode = core.mode() as u8;
             *core.simulation.combat_state_mut() = saved.combat;
             core.simulation.set_spawn_point(saved.spawn);
+            core.simulation.terrain_mut().magnets = saved.magnets;
+            for (cell, text) in saved.signs {
+                if !sc_world::electric_parameter::valid_sign(&text) {
+                    return Err("Invalid saved sign".into());
+                }
+                core.simulation.terrain_mut().signs.insert(cell, text);
+            }
             core.simulation.set_tick(saved.tick);
             let mut time = core.simulation.time_mut();
             time.elapsed = saved.elapsed;
@@ -896,7 +913,7 @@ impl Core {
                     return Err("Invalid saved chest".into());
                 }
                 core.simulation.terrain_mut().ensure(key(p));
-                if core.simulation.terrain().get(p) != 45 {
+                if core.simulation.terrain().get(p) != chest.block() {
                     return Err("Chest block missing".into());
                 }
                 core.simulation.set_chest(position, chest)?;
@@ -989,7 +1006,7 @@ impl Core {
                 for (cell, chest) in sc_world::chest::import_world(source)? {
                     let p = IVec3::from_array(cell);
                     core.simulation.terrain_mut().ensure(key(p));
-                    if core.simulation.terrain().get(p) != 45 {
+                    if core.simulation.terrain().get(p) != chest.block() {
                         return Err("Original chest block missing".into());
                     }
                     core.simulation.set_chest(cell, chest)?;
@@ -1524,6 +1541,36 @@ impl Core {
         match intent {
             Intent::Input(_) => unreachable!("input is applied by ECS admission"),
             Intent::ContainerMove { .. } => unreachable!(),
+            Intent::EditSign { target, expected, text } => {
+                if !sc_world::electric_parameter::sign(target.value)
+                    || !sc_world::electric_parameter::valid_sign(&text)
+                {
+                    return Err("sign:invalid".into());
+                }
+                self.simulation.check_block_parameter(&crate::simulation::interactions::ParameterEdit {
+                    player: id, target: &target, parameter: Parameter::Sign,
+                })?;
+                let terrain = self.simulation.terrain_mut();
+                if terrain.signs.get(&target.cell).map_or("", String::as_str) != expected {
+                    return Err("sign:changed".into());
+                }
+                if text.trim().is_empty() {
+                    terrain.signs.remove(&target.cell);
+                } else {
+                    terrain.signs.insert(target.cell, text);
+                }
+                self.simulation.request_save(true);
+            }
+            Intent::ReadProgram { target } => {
+                let data = self.read_program(id, &target)?;
+                self.simulation.outbox_mut().push((id, ServerMessage::Program { target, data }));
+            }
+            Intent::EditProgram { target, expected, data } => {
+                return self.edit_program(id, target, expected, data);
+            }
+            Intent::EditDispenser { target, shoot, accepts_drops } => {
+                return self.edit_parameter(id, target, Parameter::Dispenser { shoot, accepts_drops });
+            }
             Intent::EditVoltage { target, level } => {
                 return self.edit_parameter(id, target, Parameter::Scalar(Kind::Voltage, level));
             }
@@ -1830,10 +1877,19 @@ impl Core {
         })
     }
 
+    pub fn compass_target(&self, owner: &crate::simulation::players::Read<'_>) -> [f32; 2] {
+        self.simulation.terrain().compass_target(
+            Vec3::from_array(owner.view.position),
+            owner.personal_spawn.unwrap_or_else(|| self.simulation.spawn_point()),
+        )
+    }
+
     pub fn player_status(&self, id: PlayerId) -> Option<ServerMessage> {
         let owner = self.player(id)?;
         let view = owner.network_view(self.tick(), false);
         Some(ServerMessage::PlayerStatus {
+            signs: self.simulation.terrain().nearby_signs(Vec3::from_array(view.position)),
+            compass_target: self.compass_target(&owner),
             name: view.name,
             female: view.female,
             skin: view.skin,
@@ -1904,6 +1960,9 @@ impl Core {
                 .as_ref()
                 .map(sc_world::natural_population::State::save),
             electric_memory: self.simulation.circuit().state.persistent.save(),
+            programs: self.simulation.circuit().state.programs.iter()
+                .map(|(&cell, data)| (cell, data.clone())).collect(),
+            item_programs: self.simulation.circuit().item_programs.clone(),
             world_settings: self.simulation.world_settings().cloned(),
             world_rules: self.simulation.world_rules().cloned(),
             mods: self
@@ -1926,6 +1985,9 @@ impl Core {
             pending_rot_minutes: time.elapsed_minutes().saturating_sub(time.rot_step),
             revision: self.revision(),
             spawn: self.simulation.spawn_point(),
+            magnets: self.simulation.terrain().magnets.clone(),
+            signs: self.simulation.terrain().signs.iter()
+                .map(|(&cell, text)| (cell, text.clone())).collect(),
             regions,
             next_creature: self.simulation.next_creature(),
             local_owner: self.local_owner,

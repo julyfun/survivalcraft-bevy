@@ -1,7 +1,7 @@
 use crate::sections::{BlockSections, COLUMN_AREA, LightSections, MeshChanges, cell_index};
 use bevy::prelude::*;
 use sc_core::noise::{Continent, Geography, HeightProgram, LANDFORM_SEMANTICS_VERSION};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -286,6 +286,7 @@ impl Terrain {
         }
     }
 }
+pub const VISIBLE_SIGNS: usize = 12;
 #[derive(Resource)]
 pub struct Terrain {
     pub weather: crate::weather::View,
@@ -301,6 +302,9 @@ pub struct Terrain {
     pub ray_flags: [u8; 1024],
     pub tiles: [u8; 1024],
     pub chunks: HashMap<IVec2, Chunk>,
+    /// Player-placed magnets must remain discoverable after chunk eviction.
+    pub magnets: BTreeSet<[i32; 3]>,
+    pub signs: std::collections::BTreeMap<[i32; 3], String>,
     pub storage: std::sync::Mutex<crate::region_store::Store>,
     pub storage_error: Option<String>,
     pub dirty: HashSet<IVec2>,
@@ -373,6 +377,8 @@ impl Terrain {
             },
             tiles: [0; 1024],
             chunks: default(),
+            magnets: default(),
+            signs: default(),
             storage: default(),
             storage_error: None,
             dirty: default(),
@@ -737,6 +743,26 @@ impl Terrain {
     pub fn value(&self, p: IVec3) -> u32 {
         self.loaded_value(p).unwrap_or(0)
     }
+    pub fn nearby_signs(&self, eye: Vec3) -> Vec<([i32; 3], String)> {
+        let x = eye.x.floor() as i32;
+        let mut nearby = self.signs.range([x.saturating_sub(7), i32::MIN, i32::MIN]
+            ..=[x.saturating_add(7), i32::MAX, i32::MAX])
+            .filter_map(|(&cell, text)| {
+                let d = (IVec3::from_array(cell).as_vec3() + Vec3::splat(0.5)).distance_squared(eye);
+                (d <= 49.).then_some((d, cell, text))
+            }).collect::<Vec<_>>();
+        nearby.sort_by(|a,b| a.0.total_cmp(&b.0));
+        nearby.into_iter().take(VISIBLE_SIGNS).map(|(_, cell, text)| (cell, text.clone())).collect()
+    }
+    pub fn compass_target(&self, eye: Vec3, spawn: [f32; 3]) -> [f32; 2] {
+        self.magnets
+            .iter()
+            .map(|&p| IVec3::from_array(p).as_vec3() + Vec3::splat(0.5))
+            .min_by(|a, b| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)))
+            .unwrap_or_else(|| Vec3::from_array(spawn))
+            .xz()
+            .to_array()
+    }
     pub fn edit(&mut self, p: IVec3, id: u32) {
         if !sc_core::is_valid_y(p.y) {
             return;
@@ -748,7 +774,16 @@ impl Terrain {
         let Some(chunk) = self.chunks.get_mut(&k).filter(|c| c.known(p.y)) else {
             return;
         };
-        let before = crate::lighting::block(chunk.value(p.x, p.y, p.z));
+        let old = chunk.value(p.x, p.y, p.z);
+        if crate::electric_parameter::sign(old) && old & 1023 != id & 1023 {
+            self.signs.remove(&p.to_array());
+        }
+        if id & 1023 == 167 {
+            self.magnets.insert(p.to_array());
+        } else if old & 1023 == 167 {
+            self.magnets.remove(&p.to_array());
+        }
+        let before = crate::lighting::block(old);
         let after = crate::lighting::block(id);
         chunk.set_value(p.x & 15, p.y, p.z & 15, id);
         // Direct sunlight can change down to the next opaque cell. Propagated
@@ -975,6 +1010,24 @@ mod tests {
             assert_eq!(world.get(p + IVec3::Y), 0);
             assert_eq!(chunk.data(x & 15, 12, z & 15), if land { 0 } else { 16 });
         }
+    }
+
+    #[test]
+    fn compass_tracks_magnets_across_chunk_eviction_and_removal() {
+        let mut world = Terrain::new(1, true);
+        let a = IVec3::new(-15, 65, 1);
+        let b = IVec3::new(31, 65, 3);
+        let spawn = [10., 65., 10.];
+        let eye = Vec3::new(1., 67., 1.);
+        world.edit(a, 167 | 1 << 14);
+        world.edit(b, 167);
+        world.chunks.clear();
+        assert_eq!(world.compass_target(eye, spawn), [-14.5, 1.5]);
+        assert_eq!(world.compass_target(b.as_vec3(), spawn), [31.5, 3.5]);
+        world.edit(a, 3);
+        assert_eq!(world.compass_target(eye, spawn), [31.5, 3.5]);
+        world.edit(b, 0);
+        assert_eq!(world.compass_target(eye, spawn), [10., 10.]);
     }
 
     #[test]

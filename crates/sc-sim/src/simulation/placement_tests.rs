@@ -69,7 +69,84 @@ fn count(app: &App, entity: Entity) -> u32 {
 }
 
 #[test]
-fn piston_uses_eye_angles_and_keeps_item_settings() {
+fn bank_placement_copies_program_without_encoding_item_index_as_orientation() {
+    let (mut app, entity, hit) = fixture();
+    let mut circuit = app.world_mut().resource_mut::<circuits::Runtime>();
+    let mut program = vec![0; 256];
+    for value in 1..=32 {
+        program[0] = value % 16;
+        program[1] = value / 16;
+        circuit.store_program(program.clone()).unwrap();
+    }
+    let index = circuit.store_program(program.clone()).unwrap();
+    assert_eq!(index, 32);
+    let item = 186 | (index << 14);
+    slot(&mut app, entity, item);
+    assert!(run_action(app.world_mut(), 1, request(hit, item), false).unwrap());
+    assert_eq!(app.world().resource::<Terrain>().value(hit.adjacent), 186);
+    let mut circuit = app.world_mut().resource_mut::<circuits::Runtime>();
+    let cell = hit.adjacent.to_array();
+    assert_eq!(circuit.state.programs[&cell], program);
+    circuit.state.programs.get_mut(&cell).unwrap()[0] = 15;
+    assert_eq!(circuit.item_program(item).unwrap(), program);
+}
+
+#[test]
+fn seeds_only_plant_on_top_and_logs_align_to_the_clicked_face() {
+    let (mut app, entity, mut hit) = fixture();
+    app.world_mut().resource_mut::<Terrain>().edit(hit.cell, 2);
+    for (kind, plant) in [
+        19 | (8 << 14),
+        20 | (1 << 14),
+        24 | (1 << 14),
+        25 | (1 << 14),
+        174,
+        174,
+        204,
+        131 | (7 << 14),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item = 173 | ((kind as u32) << 14);
+        slot(&mut app, entity, item);
+        for face in [0, 5, 4] {
+            hit.face = face;
+            hit.adjacent = hit.cell + sc_world::block_updates::NORMALS[face];
+            let placed = run(&mut app, request(hit, item));
+            assert_eq!(placed.map(|p| p.value), (face == 4).then_some(plant));
+            assert_eq!(count(&app, entity), if face == 4 { 1 } else { 2 });
+        }
+    }
+    for log in [9, 10, 11, 255, 262] {
+        for (face, axis) in [1, 2, 1, 2, 0, 0].into_iter().enumerate() {
+            let placed = sc_world::shapes::placement(log | (3 << 14), 2, face, 0., Vec3::Z);
+            assert_eq!(placed, (log | (axis << 14), false));
+        }
+    }
+}
+
+#[test]
+fn posted_signs_rotate_in_eighth_turns_and_gravestones_keep_their_variant() {
+    use sc_world::shapes::placement;
+    for turn in 0..8 {
+        let forward =
+            Quat::from_rotation_y(turn as f32 * std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z;
+        for sign in [97, 210] {
+            let painted = sign | (48 << 14);
+            let floor = placement(painted, 2, 4, 0., forward).0;
+            assert_eq!(floor, painted | (turn << 14));
+            assert_eq!(placement(painted, 2, 5, 0., forward).0, floor | (8 << 14));
+        }
+    }
+    let gravestone = 189 | (5 << 14);
+    let turned = gravestone | (8 << 14);
+    assert_eq!(placement(gravestone, 2, 4, 0., Vec3::X).0, turned);
+    assert_eq!(placement(turned, 2, 4, 0., Vec3::NEG_Z).0, gravestone);
+}
+
+#[test]
+fn piston_and_dispenser_use_eye_angles_and_keep_item_settings() {
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let (mut app, entity, hit) = fixture();
@@ -92,6 +169,10 @@ fn piston_uses_eye_angles_and_keeps_item_settings() {
         let placed = run(&mut app, request(hit, item)).unwrap();
         assert_eq!(placed.destination, hit.adjacent);
         assert_eq!(placed.value, configured | (face << 17));
+        let dispenser = 216 | ((24 | 3) << 14);
+        slot(&mut app, entity, dispenser);
+        let placed = run(&mut app, request(hit, dispenser)).unwrap();
+        assert_eq!(placed.value, 216 | ((24 | face) << 14));
     }
 }
 
@@ -433,4 +514,28 @@ fn ecs_placement_immediately_schedules_unsupported_sand() {
     assert_eq!(app.world().resource::<Terrain>().value(target), 7);
     app.world_mut().run_schedule(moving::MovingStep);
     assert_eq!(app.world().resource::<Terrain>().value(target), 0);
+}
+
+#[test]
+fn each_creative_page_supplies_its_listed_values_once() {
+    use sc_world::{creative, inventory::{Inventory, SLOTS}};
+    let catalog = creative::catalog();
+    let mut seen = vec![false; catalog.entries.len()];
+    for (category, name) in catalog.categories.iter().enumerate() {
+        for page in 0..creative::pages(category) {
+            for &slot in creative::page_slots(category, page) {
+                let Some(index) = slot.checked_sub(SLOTS) else { continue };
+                assert!(!std::mem::replace(&mut seen[index], true));
+                let item = &catalog.entries[index];
+                assert_eq!(&item.category, name);
+                let mut inventory = Inventory::creative();
+                assert!(inventory.drag(slot, 0, true));
+                assert_eq!(inventory.item(0), Some(item.value));
+                if name == "Electrics" {
+                    assert!(sc_electric::electricity::supported(item.value), "{}", item.name);
+                }
+            }
+        }
+    }
+    assert!(seen.into_iter().all(|s| s));
 }

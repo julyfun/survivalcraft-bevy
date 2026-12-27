@@ -100,8 +100,11 @@ pub struct Client {
     pub dig_pressed: bool,
     pub can_mount: bool,
     pub riding: Option<sc_world::riding::RidingView>,
+    pub compass_target: [f32; 2],
     pub aim: Option<sc_world::weapon_aim::View>,
     pub scope: Option<sc_world::weapon_aim::ScopeView>,
+    pub program: Option<(sc_world::protocol::EditTarget, Vec<u8>)>,
+    pub signs: Vec<([i32; 3], String)>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub pause_statistics: Option<Box<sc_world::player_statistics::Summary>>,
     pub pause_deaths: Vec<sc_world::player_statistics::Death>,
@@ -279,10 +282,13 @@ impl Client {
             dig_pressed: false,
             can_mount: false,
             riding: None,
+            compass_target: [0.; 2],
             aim: None,
             scope: None,
             ranged: None,
             pause_statistics: None,
+            program: None,
+            signs: Vec::new(),
             pause_deaths: Vec::new(),
             pause_statistics_request: 0,
             others: Vec::new(),
@@ -901,6 +907,8 @@ impl Client {
         incoming: Vec<ServerMessage>,
     ) -> Result<(Self, Welcome, String), String> {
         let ServerMessage::Welcome {
+            signs,
+            compass_target,
             resets,
             world_id,
             creatures,
@@ -944,6 +952,8 @@ impl Client {
         sc_world::extensions::require_installed(&rules.extensions)?;
         let mut client = Self::dormant();
         client.view_directed_flight = view_directed_flight;
+        client.signs = signs;
+        client.compass_target = compass_target;
         client.seed_terrain_available = seed_terrain_available;
         client.view_radius_limit = view_radius_limit
             .unwrap_or(VIEW_RADIUS)
@@ -1020,6 +1030,7 @@ impl Client {
         self.clear_pause_statistics();
         self.input = Input::default();
         self.scope = None;
+        self.program = None;
         self.dig_pressed = false;
         self.incoming.clear();
         self.extensions.clear();
@@ -1625,6 +1636,7 @@ pub fn receive(
                 }
             }
             ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
+            ServerMessage::Program { target, data } => client.program = Some((target, data)),
             ServerMessage::SharedMapChunks(chunks) if share_map => client.shared_map_chunks.extend(chunks),
             ServerMessage::SharedMapPlayers(players) if share_map => client.shared_map_players = players,
             ServerMessage::Horizon(id, reply) => {
@@ -1700,6 +1712,8 @@ pub fn receive(
                 }
             }
             ServerMessage::PlayerStatus {
+                signs,
+                compass_target,
                 name,
                 female,
                 skin,
@@ -1715,6 +1729,8 @@ pub fn receive(
                 if game.player_name != name {
                     game.player_name = name;
                 }
+                client.compass_target = compass_target;
+                client.signs = signs;
                 game.player_female = female;
                 if game.player_skin != skin {
                     game.player_skin = skin;

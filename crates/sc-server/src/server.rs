@@ -609,7 +609,10 @@ impl Peer {
         self.last = Instant::now();
         self.io.compress_output();
         self.sync.seed(core, id, core.tick());
+        let owner = core.player(id).ok_or("Connected player is missing")?;
         let bytes = self.io.send_counted(&ServerMessage::Welcome {
+            signs: core.simulation.terrain().nearby_signs(owner.view.position.into()),
+            compass_target: core.compass_target(&owner),
             resets,
             world_id: core.online.as_ref().map_or(core.world_id, |o| o.id),
             creatures: core.simulation.catalog().creatures.extra().to_vec(),
@@ -636,10 +639,7 @@ impl Peer {
             survival: core.simulation.survival(),
             tick: core.tick(),
             elapsed: core.simulation.time().elapsed,
-            you: core
-                .player(id)
-                .ok_or("Connected player is missing")?
-                .network_view(core.tick(), true),
+            you: owner.network_view(core.tick(), true),
         })?;
         Ok(bytes + self.sync.sync_extensions(&mut self.io, core)?)
     }

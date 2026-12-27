@@ -509,18 +509,8 @@ impl AuthorityWorld {
         run_action(&mut self.world, player, loose_enabled, friendly_fire)
     }
 
-    pub fn edit_block_parameter(
-        &mut self,
-        rules: Rules,
-        loose_enabled: bool,
-        request: ParameterEdit<'_>,
-        fault: &mut Option<String>,
-    ) -> Result<(), String> {
-        let ParameterEdit {
-            player,
-            target,
-            parameter,
-        } = request;
+    pub(crate) fn check_block_parameter(&self, request: &ParameterEdit<'_>) -> Result<IVec3, String> {
+        let ParameterEdit { player, target, parameter } = *request;
         let actor = self.player(player).ok_or("Unknown player")?;
         let eye = Vec3::from_array(actor.view.position);
         let direction = eye_forward(actor.view.yaw, actor.view.pitch);
@@ -537,15 +527,27 @@ impl AuthorityWorld {
         if !observes(&self.world, target, &hit) {
             return Err(parameter.error("changed"));
         }
+        Ok(hit.cell)
+    }
+
+    pub fn edit_block_parameter(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        request: ParameterEdit<'_>,
+        fault: &mut Option<String>,
+    ) -> Result<(), String> {
+        let cell = self.check_block_parameter(&request)?;
+        let ParameterEdit { target, parameter, .. } = request;
         let next = parameter
             .apply(target.value)
             .ok_or_else(|| parameter.error("invalid"))?;
-        if terrain_changes::stage_edit(&mut self.world, hit.cell, next) {
+        if terrain_changes::stage_edit(&mut self.world, cell, next) {
             self.prepare_terrain_actions(rules);
-            terrain_changes::publish_edit(&mut self.world, hit.cell, loose_enabled, fault);
+            terrain_changes::publish_edit(&mut self.world, cell, loose_enabled, fault);
             if matches!(parameter, Parameter::Scalar(Kind::Delay, _)) {
                 let face = sc_electric::electricity::CellFace::new(
-                    hit.cell.to_array(),
+                    cell.to_array(),
                     sc_electric::electricity::mounted_face(target.value),
                 );
                 self.world
@@ -589,7 +591,7 @@ impl AuthorityWorld {
                     && self
                         .furnace(&bench.cell)
                         .is_some_and(|t| t.identity == bench.identity)
-                || content == 45
+                || matches!(content, 45 | 216)
                     && self
                         .chest(&bench.cell)
                         .is_some_and(|c| c.identity == bench.identity))
@@ -913,52 +915,38 @@ fn finish_match(
 fn use_hinged_block(world: &mut World, cell: IVec3, loose_enabled: bool) -> Result<bool, String> {
     let terrain = world.resource::<Terrain>();
     let id = terrain.get(cell);
-    if sc_electric::trapdoor::is_trapdoor(id) {
-        let value = terrain.value(cell);
-        if id == 83 || !circuits::trapdoor_connected(terrain, cell, value) {
-            set_trapdoor(world, cell, value ^ sc_electric::trapdoor::OPEN, loose_enabled)?;
-        }
-        return Ok(true);
-    }
-    if !sc_world::block_updates::door(id) {
+    if !matches!(id, 56..=58 | 166 | 194) && !sc_electric::trapdoor::is_trapdoor(id) {
         return Ok(false);
     }
-    let next = terrain.value(cell) ^ (4 << 14);
-    let other = [cell + IVec3::Y, cell - IVec3::Y]
-        .into_iter()
-        .find(|&part| terrain.get(part) == id);
-    terrain_changes::change_terrain(world, cell, next);
-    if let Some(other) = other {
-        terrain_changes::change_terrain(world, other, next);
+    let value = terrain.value(cell);
+    let wired = |p| circuits::connected(terrain, p, terrain.value(p));
+    let locked = !matches!(id, 56 | 83 | 166)
+        && (wired(cell) || door_partner(terrain, cell, id).is_some_and(wired));
+    if !locked {
+        set_hinged(world, cell, value ^ sc_electric::trapdoor::OPEN, loose_enabled)?;
     }
-    terrain_changes::publish_shapes(world, loose_enabled)?;
-    effects::publish_blast(
-        world,
-        sc_world::blast::Effect::Sound {
-            directory: if next & (4 << 14) == 0 {
-                "Audio/Doors/DoorClose".into()
-            } else {
-                "Audio/Doors/DoorOpen".into()
-            },
-            pitch: 0.,
-            position: cell.as_vec3().to_array(),
-            minimum: 4.,
-        },
-    )?;
     Ok(true)
 }
 
-pub(super) fn set_trapdoor(
+fn door_partner(terrain: &Terrain, cell: IVec3, id: u16) -> Option<IVec3> {
+    [cell + IVec3::Y, cell - IVec3::Y]
+        .into_iter()
+        .find(|&part| sc_world::block_updates::door(id) && terrain.get(part) == id)
+}
+
+pub(super) fn set_hinged(
     world: &mut World,
     cell: IVec3,
     value: u32,
     loose_enabled: bool,
 ) -> Result<(), String> {
-    let mut fault = None;
-    terrain_changes::edit(world, cell, value, loose_enabled, &mut fault);
-    if let Some(error) = fault {
-        return Err(error);
+    let terrain = world.resource::<Terrain>();
+    let id = terrain.get(cell);
+    if let Some(other) = door_partner(terrain, cell, id) {
+        terrain_changes::change_terrain(world, other, value);
     }
+    terrain_changes::change_terrain(world, cell, value);
+    terrain_changes::publish_shapes(world, loose_enabled)?;
     let cue = if value & sc_electric::trapdoor::OPEN == 0 {
         "Audio/Doors/DoorClose"
     } else {
@@ -983,13 +971,7 @@ fn use_electric_block(world: &mut World, cell: IVec3, loose_enabled: bool) -> Re
             }
             return Ok(true);
         }
-        _ if sc_electric::logic_gates::supported(value)
-            || sc_electric::delay_gates::supported(value)
-            || sc_electric::stateful_electric::supported(value)
-            || sc_electric::signal_converter::supported(value) =>
-        {
-            sc_electric::logic_gates::rotate(value)
-        }
+        _ if sc_electric::electricity::rotatable(value) => sc_electric::logic_gates::rotate(value),
         _ => return Ok(false),
     };
     let mut fault = None;
@@ -1009,7 +991,7 @@ fn open_world_container(
     let seed = world.resource::<Rules>().seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32;
     let existing = stores::get(world, &cell).map(|store| &store.contents);
     let (message, contents) = match world.resource::<Terrain>().get(block) {
-        45 => (
+        45 | 216 => (
             ServerMessage::OpenChest(cell),
             (!matches!(existing, Some(Contents::Chest(_))))
                 .then(|| Contents::Chest(sc_world::chest::Chest::new(revision, seed))),

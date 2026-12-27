@@ -132,7 +132,8 @@ pub(super) fn reconcile(
             if survivor.is_none() {
                 let seed = resources.rules.seed ^ (cell.x as u32).wrapping_mul(397) ^ cell.z as u32;
                 let contents = match content {
-                    45 => Some(Contents::Chest(sc_world::chest::Chest::new(
+                    45 | 216 => Some(Contents::Chest(sc_world::chest::Chest::for_block(
+                        content,
                         change.identity,
                         seed,
                     ))),
@@ -176,21 +177,12 @@ pub(in crate::simulation) fn reconcile_terrain_container(
     value: u32,
     identity: u64,
 ) -> Result<bool, String> {
-    let contents = world
-        .resource::<Stores>()
-        .0
-        .get(&cell)
-        .and_then(|&entity| world.get::<Store>(entity))
-        .map(|store| &store.contents);
-    let chest = matches!(contents, Some(Contents::Chest(_)));
-    let table = matches!(contents, Some(Contents::Table(_)));
-    let furnace = matches!(contents, Some(Contents::Furnace(_)));
-    let content = value & 1023;
-    let removes = (chest && content != 45)
-        || (table && content != 27)
-        || (furnace && !matches!(content, 64 | 65));
-    let creates = (content == 45 && !chest) || (matches!(content, 64 | 65) && !furnace);
-    if !removes && !creates {
+    let content = (value & 1023) as u16;
+    let changed = match super::stores::get(world, &cell) {
+        Some(store) => !store.occupies(content),
+        None => matches!(content, 45 | 216 | 64 | 65),
+    };
+    if !changed {
         return Ok(false);
     }
     world

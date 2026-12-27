@@ -332,6 +332,17 @@ ui-voltage-reach = Move closer and look directly at the block.
 ui-voltage-invalid = This voltage or item cannot be edited.
 
 ui-delay-title = Adjust Delay
+ui-bank-title = Edit Memory Bank
+ui-bank-hint = Left input selects the row, right selects the column. Enter 0–F.
+ui-truth-title = Edit Truth Table
+ui-truth-hint = Inputs in order – left, bottom, right, top. Toggle 0/F or enter 0–F.
+ui-dispenser-title = Dispenser
+ui-dispenser-drop = Dispense
+ui-dispenser-shoot = Shoot
+ui-dispenser-accept = Accept Drops
+ui-program-loading = Reading data…
+ui-sign-title = Edit Sign
+ui-sign-hint = Up to four lines of 24 characters. Press Enter for a new line.
 ui-delay-value = { $seconds } seconds
 ui-delay-invalid = This delay or item cannot be edited.
 

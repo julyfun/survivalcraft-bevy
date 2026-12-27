@@ -306,7 +306,7 @@ impl I18n {
     }
     pub fn item_name(&self, value: u32, fallback: &str) -> String {
         let unlit = value & !0x3c00;
-        let canonical = if matches!(unlit & 1023, 191 | 200 | 212) {
+        let canonical = if matches!(unlit & 1023, 186 | 188 | 191 | 200 | 212 | 216) {
             // Original weapon display names are independent of loading, draw,
             // hammer, wear and unused data. Keep one stable translation identity.
             unlit & 1023

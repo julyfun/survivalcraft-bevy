@@ -88,10 +88,11 @@ impl Store {
         }
     }
     fn occupies(&self, content: u16) -> bool {
-        matches!(
-            (&self.contents, content),
-            (Contents::Chest(_), 45) | (Contents::Table(_), 27) | (Contents::Furnace(_), 64 | 65)
-        )
+        match &self.contents {
+            Contents::Chest(c) => c.block() == content,
+            Contents::Table(_) => content == 27,
+            Contents::Furnace(_) => matches!(content, 64 | 65),
+        }
     }
 
     fn container(&mut self) -> &mut (dyn crafting_table::Container + 'static) {
@@ -357,7 +358,7 @@ fn process(
                         return Ok(false);
                     }
                     inventory.remove_slot(slot, expected.count);
-                    if !inventory.add_slot(slot, next.value, 1) {
+                    if !inventory.add_slot(slot, next.value, next.count) {
                         return Err(parameter.error("invalid"));
                     }
                     Ok(true)

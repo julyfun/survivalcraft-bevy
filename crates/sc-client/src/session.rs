@@ -444,7 +444,7 @@ impl Session {
             if self.clothing_open {
                 (clothing::FIRST..clothing::FIRST + 4).collect()
             } else if self.bench.chest {
-                (chest::FIRST..chest::FIRST + chest::SLOTS).collect()
+                (chest::FIRST..chest::FIRST + self.chest.slots.len()).collect()
             } else if self.bench.furnace {
                 (0..self.furnace.slots.len())
                     .map(|i| self.furnace.address(i))

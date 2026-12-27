@@ -64,12 +64,40 @@ pub fn seconds(level: u8) -> f32 {
 pub enum Parameter {
     Scalar(Kind, u8),
     Piston(sc_core::piston::PistonSettings),
+    Program(u32),
+    Sign,
+    Dispenser { shoot: bool, accepts_drops: bool },
+}
+
+pub fn program_size(value: u32) -> Option<usize> {
+    match value & 1023 {
+        186 => Some(256),
+        188 => Some(16),
+        _ => None,
+    }
+}
+
+pub fn sign(value: u32) -> bool {
+    matches!(value & 1023, 97 | 98 | 210 | 211)
+}
+
+pub fn valid_sign(text: &str) -> bool {
+    text.split('\n').count() <= 4 && text.split('\n').all(|line| {
+        line.chars().count() <= 24 && !line.chars().any(char::is_control)
+    })
 }
 
 impl Parameter {
     pub fn read(value: u32) -> Option<Self> {
         use sc_core::piston;
-        if piston::valid(value) {
+        if program_size(value).is_some() {
+            Some(Self::Program(value >> 14))
+        } else if value & 1023 == 216 {
+            Some(Self::Dispenser {
+                shoot: value & (8 << 14) != 0,
+                accepts_drops: value & (16 << 14) != 0,
+            })
+        } else if piston::valid(value) {
             Some(Self::Piston(piston::settings(value)))
         } else {
             Kind::for_value(value).map(|kind| Self::Scalar(kind, kind.read(value)))
@@ -80,8 +108,17 @@ impl Parameter {
         use sc_core::piston;
         match self {
             Self::Scalar(kind, level) => kind.apply(value, level),
+            Self::Sign => None,
             Self::Piston(settings) => (piston::valid(value) && settings.valid())
                 .then(|| piston::with_settings(value, settings)),
+            Self::Program(index) => (program_size(value).is_some() && index < (1 << 18))
+                .then_some((value & 1023) | (index << 14)),
+            Self::Dispenser {
+                shoot,
+                accepts_drops,
+            } => (value & 1023 == 216).then(|| {
+                (value & !(24 << 14)) | (u32::from(shoot) << 17) | (u32::from(accepts_drops) << 18)
+            }),
         }
     }
 
@@ -90,14 +127,16 @@ impl Parameter {
             return None;
         }
         let value = self.apply(old.value)?;
-        Some(if value == old.value {
-            old
-        } else {
-            Slot {
-                value,
-                count: if creative { crate::creative::COUNT } else { 1 },
-            }
-        })
+        Some(
+            if value == old.value || matches!(self, Self::Program(_) | Self::Dispenser { .. }) {
+                Slot { value, ..old }
+            } else {
+                Slot {
+                    value,
+                    count: if creative { crate::creative::COUNT } else { 1 },
+                }
+            },
+        )
     }
 
     pub fn error(self, reason: &str) -> String {
@@ -105,6 +144,9 @@ impl Parameter {
             Self::Scalar(Kind::Voltage, _) => "voltage",
             Self::Scalar(Kind::Delay, _) => "delay",
             Self::Piston(_) => "piston",
+            Self::Program(_) => "program",
+            Self::Sign => "sign",
+            Self::Dispenser { .. } => "dispenser",
         };
         format!("{name}:{reason}")
     }

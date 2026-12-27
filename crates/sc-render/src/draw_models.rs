@@ -618,6 +618,7 @@ pub fn vanilla_model(value: u32) -> Option<&'static Model> {
             .map(|&i| &extra.models[i]);
     }
     let mask = match contents {
+        186 | 188 | 216 => 0, // Program identifiers and dispenser settings do not affect icons.
         189 => 7,         // Gravestone variant without placement rotation.
         191 | 200 => 255, // Bow and crossbow draw and arrow bits.
         212 => 4,         // Musket hammer.

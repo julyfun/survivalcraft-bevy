@@ -207,10 +207,10 @@ fn update_pickables(
         }
         step.population = population - removed.len();
         pool.0.step_item(item, &mut step, |world, hit, item| {
-            if world.get(hit.cell) == 142 && !item.removed {
+            if matches!(world.get(hit.cell), 142 | 144) && !item.removed {
                 events.buttons.push(hit.cell);
             }
-            if world.get(hit.cell) == 45 && !item.removed {
+            if sc_world::chest::accepts_drops(world.value(hit.cell)) && !item.removed {
                 let cell = hit.cell.to_array();
                 let left = if let Some(&entity) = containers.identities.0.get(&cell) {
                     let Ok(mut store) = containers.stores.get_mut(entity) else {
@@ -303,7 +303,7 @@ pub(super) fn run_action(world: &mut World, loose_enabled: bool) -> Result<(), S
     let (seed, survival) = (rules.seed, rules.survival);
     let mut fault = None;
     for cell in pickup.buttons {
-        if let Err(error) = circuits::projectile_hit(world, seed, cell) {
+        if let Err(error) = circuits::projectile_hit(world, seed, cell, cell.as_vec3() + Vec3::splat(0.5)) {
             fault.get_or_insert(error);
         }
     }

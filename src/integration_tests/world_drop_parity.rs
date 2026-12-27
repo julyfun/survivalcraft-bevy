@@ -117,7 +117,7 @@ pub fn verify() -> Result<Value, String> {
                 table.refresh(&cat, 1.);
             }
             "furnace" => furnace.slots = slots,
-            "chest" => chest.slots = slots.try_into().unwrap(),
+            "chest" => chest.slots = slots,
             _ => {}
         }
         for frame in case["frames"].as_array().unwrap() {

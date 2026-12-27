@@ -81,7 +81,9 @@ pub struct FirstPersonCamera;
 #[derive(Component)]
 pub struct Hand;
 #[derive(Component)]
-pub struct Held;
+pub struct Held {
+    needle: Option<Entity>,
+}
 #[derive(Component)]
 pub struct DiggingCracks;
 #[derive(Resource)]
@@ -131,7 +133,7 @@ fn spawn_camera_attachments(
     ));
     commands.spawn((
         ChildOf(camera),
-        Held,
+        Held { needle: None },
         Mesh3d::default(),
         MeshMaterial3d(held_material),
         Visibility::Hidden,
@@ -452,6 +454,37 @@ fn baked_held_transform(
         .with_rotation(total)
 }
 
+fn split_compass(mesh: &mut Mesh) -> Mesh {
+    // The dial and needle occupy the lower and upper halves of the atlas tile.
+    // Both primitives are batched in order in the held model.
+    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        unreachable!()
+    };
+    let first = uv.partition_point(|p| p[1] >= 11.5 / 16.) as u32;
+    let Some(Indices::U32(indices)) = mesh.indices_mut() else {
+        unreachable!()
+    };
+    let needle = indices.split_off(indices.partition_point(|&i| i < first));
+    mesh.clone().with_inserted_indices(Indices::U32(needle))
+}
+
+fn compass_transform(
+    model: &crate::draw_models::Model,
+    camera: &Transform,
+    target: [f32; 2],
+) -> Transform {
+    // The red tip is along +Z before the baked first-person rotation.
+    let d = Vec2::from_array(target) - camera.translation.xz();
+    let yaw = camera.rotation.to_euler(EulerRot::YXZ).0;
+    let angle = d.x.atan2(d.y) - yaw - model.first_person_rotation[1].to_radians();
+    let mut transform = Transform::IDENTITY;
+    transform.rotate_around(
+        model.first_person_offset.into(),
+        Quat::from_rotation_y(angle),
+    );
+    transform
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system parameters.
 pub fn update(
     mut commands: Commands,
@@ -475,8 +508,9 @@ pub fn update(
             &mut Visibility,
             &mut Mesh3d,
             &mut MeshMaterial3d<crate::air_fog_view::FogMaterial>,
+            &mut Held,
         ),
-        (With<Held>, Without<Hand>),
+        Without<Hand>,
     >,
     mut overlay: ResMut<MiningOverlay>,
 ) {
@@ -545,8 +579,28 @@ pub fn update(
         if *previous != Some((held.0, key, light, brightness)) {
             let mut mesh = held_mesh(v, crate::draw_models::Mode::First, &catalog);
             crate::item_lighting::shade(&mut mesh, key, light);
+            if let Some(entity) = held.5.needle.take() {
+                commands.entity(entity).despawn();
+            }
+            if key == 117 {
+                held.5.needle = Some(
+                    commands
+                        .spawn((
+                            ChildOf(held.0),
+                            Mesh3d(meshes.add(split_compass(&mut mesh))),
+                            held.4.clone(),
+                            RenderLayers::layer(LAYER),
+                        ))
+                        .id(),
+                );
+            }
             *held.3 = Mesh3d(meshes.add(mesh));
             *previous = Some((held.0, key, light, brightness));
+        }
+        if let (Some(needle), Some(model)) = (held.5.needle, baked) {
+            commands
+                .entity(needle)
+                .insert(compass_transform(model, camera, client.compass_target));
         }
         *held.2 = Visibility::Visible;
         let aim = client
@@ -656,6 +710,50 @@ pub fn clear(world: &mut World) {
 #[cfg(test)]
 mod overlay_camera_tests {
     use super::*;
+
+    #[test]
+    fn compass_red_tip_tracks_world_target_as_camera_turns() {
+        let model = crate::draw_models::model(117).unwrap();
+        let mut dial = model.geometry(crate::draw_models::Mode::First).mesh();
+        let count = dial.indices().unwrap().len();
+        let needle = split_compass(&mut dial);
+        let indices = needle.indices().unwrap();
+        assert_eq!(count, indices.len() + dial.indices().unwrap().len());
+        let Some(VertexAttributeValues::Float32x3(vertices)) =
+            needle.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing compass vertices");
+        };
+        let pivot = Vec3::from_array(model.first_person_offset);
+        // The red end is longer than the silver end.
+        let tip = indices
+            .iter()
+            .map(|i| Vec3::from_array(vertices[i]))
+            .max_by(|a, b| {
+                a.distance_squared(pivot)
+                    .total_cmp(&b.distance_squared(pivot))
+            })
+            .unwrap();
+        for yaw in [0., 1., -2.] {
+            let camera = Transform::from_xyz(2., 70., 5.).with_rotation(Quat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                -0.7,
+                0.,
+            ));
+            for target in [Vec2::ZERO, Vec2::new(2., 11.), Vec2::new(18., 5.)] {
+                let transform = compass_transform(model, &camera, target.to_array());
+                let world = Quat::from_rotation_y(yaw) * (transform.transform_point(tip) - pivot);
+                assert!(
+                    world
+                        .xz()
+                        .normalize()
+                        .dot((target - camera.translation.xz()).normalize())
+                        > 0.9999
+                );
+            }
+        }
+    }
 
     #[test]
     fn overlay_camera_tracks_main_camera_and_hides_when_first_person_hidden() {
