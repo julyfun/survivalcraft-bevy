@@ -380,6 +380,9 @@ pub struct LightSections {
 }
 
 impl LightSections {
+    pub fn sky(&self) -> u8 {
+        self.sky
+    }
     pub fn changes(&self, other: &Self) -> MeshChanges {
         if self.sky != other.sky {
             MeshChanges::all()

@@ -30,7 +30,24 @@ impl VertexLight {
         weight
     }
 
-    pub(super) fn prepare(mesh: &mut Mesh, old: Option<&mut Self>, now: f32) -> Option<Self> {
+    fn displayed(&mut self, now: f32) -> Colors {
+        let weight = u32::from(self.weight(now));
+        let mut colors = std::mem::take(&mut self.target);
+        for (dst, src) in colors.iter_mut().zip(&self.from) {
+            for i in 0..3 {
+                dst[i] = ((u32::from(dst[i]) * (255 - weight) + u32::from(src[i]) * weight + 127)
+                    / 255) as u8;
+            }
+        }
+        colors
+    }
+
+    pub(super) fn prepare(
+        mesh: &mut Mesh,
+        old: Option<&mut Self>,
+        now: f32,
+        sky_changed: bool,
+    ) -> Option<Self> {
         let (Some(positions), Some(uv), Some(indices), Some(Unorm8x4(colors))) = (
             mesh.attribute(Mesh::ATTRIBUTE_POSITION),
             mesh.attribute(Mesh::ATTRIBUTE_UV_0),
@@ -41,17 +58,21 @@ impl VertexLight {
         };
         let topology = fixed_hash_one((positions.get_bytes(), uv.get_bytes(), indices));
         let mut from = Colors::default();
+        let mut start = now;
         if let Some(old) = old.filter(|v| v.topology == topology) {
             if *old.target == **colors {
                 return None;
             }
-            let weight = u32::from(old.weight(now));
-            from = std::mem::take(&mut old.target);
-            for (dst, src) in from.iter_mut().zip(&old.from) {
-                for i in 0..3 {
-                    dst[i] =
-                        ((u32::from(dst[i]) * (255 - weight) + u32::from(src[i]) * weight + 127)
-                            / 255) as u8;
+            if sky_changed {
+                from = old.displayed(now);
+            } else if !old.from.is_empty() {
+                // Snap edited vertices at both endpoints without restarting the sky fade.
+                start = old.start;
+                from = std::mem::take(&mut old.from);
+                for ((src, prev), next) in from.iter_mut().zip(&old.target).zip(colors) {
+                    if prev != next {
+                        *src = *next;
+                    }
                 }
             }
         }
@@ -66,7 +87,7 @@ impl VertexLight {
             topology,
             target,
             from,
-            start: now,
+            start,
         })
     }
 }
@@ -87,23 +108,40 @@ mod tests {
 
     #[test]
     fn light_reverses_from_the_displayed_value_and_releases_history() {
-        let mut first = VertexLight::prepare(&mut triangle(255), None, 0.).unwrap();
+        let mut first = VertexLight::prepare(&mut triangle(255), None, 0., false).unwrap();
         assert_eq!(first.weight(0.), 0);
-        let mut dark = VertexLight::prepare(&mut triangle(0), Some(&mut first), 0.).unwrap();
+        let mut dark = VertexLight::prepare(&mut triangle(0), Some(&mut first), 0., true).unwrap();
         assert_eq!(dark.weight(0.), 255);
-        assert!(VertexLight::prepare(&mut triangle(0), Some(&mut dark), 0.1).is_none());
-        let mut bright = VertexLight::prepare(&mut triangle(200), Some(&mut dark), 0.2).unwrap();
+        assert!(VertexLight::prepare(&mut triangle(0), Some(&mut dark), 0.1, false).is_none());
+        let mut bright =
+            VertexLight::prepare(&mut triangle(200), Some(&mut dark), 0.2, true).unwrap();
         assert_eq!(bright.from[0], [128, 128, 128, 255]);
         assert_eq!(bright.weight(0.6), 0);
         assert!(bright.from.is_empty());
     }
 
     #[test]
+    fn local_edit_keeps_the_sky_fade_on_untouched_vertices() {
+        let mut day = VertexLight::prepare(&mut triangle(255), None, 0., false).unwrap();
+        let mut dusk = VertexLight::prepare(&mut triangle(0), Some(&mut day), 0., true).unwrap();
+        let mut mesh = triangle(0);
+        let Some(Unorm8x4(colors)) = mesh.attribute_mut(ATTRIBUTE_PACKED_COLOR) else {
+            unreachable!()
+        };
+        colors[0] = [200, 200, 200, 255];
+        let mut next = VertexLight::prepare(&mut mesh, Some(&mut dusk), 0.2, false).unwrap();
+        assert_eq!(next.weight(0.2), 128);
+        assert_eq!(next.from[0], next.target[0]);
+        assert_eq!(next.from[1], [255; 4]);
+        assert_eq!(next.weight(0.4), 0);
+    }
+
+    #[test]
     fn equal_vertex_count_does_not_imply_matching_geometry() {
-        let mut old = VertexLight::prepare(&mut triangle(255), None, 0.).unwrap();
+        let mut old = VertexLight::prepare(&mut triangle(255), None, 0., false).unwrap();
         let mut mesh = triangle(0);
         mesh.insert_indices(bevy::mesh::Indices::U16(vec![2, 1, 0]));
-        let mut next = VertexLight::prepare(&mut mesh, Some(&mut old), 0.).unwrap();
+        let mut next = VertexLight::prepare(&mut mesh, Some(&mut old), 0., true).unwrap();
         assert_eq!(next.weight(0.), 0);
     }
 }

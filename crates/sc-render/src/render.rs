@@ -174,10 +174,26 @@ pub struct PublishedChunk {
     /// Visibility after all surfaces have finished fading and relighting.
     pub(crate) settled: Option<bool>,
     pub(crate) band: std::ops::Range<u16>,
+    sky: [Option<u8>; 9],
     layers: BTreeMap<(LayerId, i32), Entity>,
 }
 
 impl PublishedChunk {
+    // Corner lighting samples the whole mesh halo, whose packets can arrive separately.
+    fn update_sky(&mut self, world: &Terrain, key: IVec2) -> bool {
+        let mut changed = false;
+        for (old, k) in self.sky.iter_mut().zip(Terrain::mesh_halo(key)) {
+            let sky = world
+                .chunks
+                .get(&k)
+                .and_then(|c| c.light.as_ref())
+                .map(sc_world::sections::LightSections::sky);
+            changed |= old.zip(sky).is_some_and(|(a, b)| a != b);
+            *old = sky;
+        }
+        changed
+    }
+
     fn ground(&self) -> impl Iterator<Item = Entity> + '_ {
         self.layers
             .range(..(LayerId::Fire, i32::MIN))
@@ -2499,6 +2515,7 @@ pub fn stream(
     for (k, batch) in scene.jobs.collect(&mut world, region) {
         let chunk = scene.meshes.entry(k).or_default();
         chunk.settled = None;
+        let sky_changed = chunk.update_sky(&world, k);
         // collect rejects stale snapshots. Keep the displayed band until its replacement is ready.
         if batch.sections.is_empty() {
             chunk.band = world.chunks[&k].band.clone();
@@ -2557,9 +2574,12 @@ pub fn stream(
                 let mut cmd = commands.entity(*entity);
                 if mesh.contains_attribute(ATTRIBUTE_PACKED_COLOR) {
                     let mut old = displayed.get_mut(*entity).ok().and_then(|(_, _, light)| light);
-                    let Some(next) =
-                        VertexLight::prepare(&mut mesh, old.as_deref_mut(), time.elapsed_secs())
-                    else {
+                    let Some(next) = VertexLight::prepare(
+                        &mut mesh,
+                        old.as_deref_mut(),
+                        time.elapsed_secs(),
+                        sky_changed,
+                    ) else {
                         continue;
                     };
                     cmd.insert(next);

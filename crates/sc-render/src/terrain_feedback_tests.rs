@@ -835,10 +835,66 @@ fn stream_app(mut terrain: Terrain) -> App {
     app
 }
 
-#[test]
-fn water_layer_follows_plugin_presence_and_graphics_choice() {
+fn wait_for_meshes(app: &mut App, keys: &[IVec2]) {
     use std::time::{Duration, Instant};
 
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.update();
+        let terrain = app.world().resource::<Terrain>();
+        if !keys.iter().any(|&k| terrain.mesh_pending(k)) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn only_sky_changes_fade_across_chunk_edges() {
+    use sc_world::sections::LightSections;
+
+    let key = IVec2::ZERO;
+    let mut terrain = empty();
+    terrain.edit(IVec3::new(15, 70, 8), 3);
+    for k in [key, IVec2::X] {
+        terrain.chunks.get_mut(&k).unwrap().light = Some(LightSections::uniform(0));
+    }
+    let mut app = stream_app(terrain);
+    wait_for_meshes(&mut app, &[key]);
+    let entity = app
+        .world()
+        .resource::<Landscape>()
+        .entities(key)
+        .next()
+        .unwrap();
+    let mut update = |revision, levels: LightSections| {
+        sc_client::client::apply_light(
+            &mut app.world_mut().resource_mut::<Terrain>(),
+            Some(1),
+            sc_world::lighting_wire::Packet {
+                key: IVec2::X.to_array(),
+                revision,
+                terrain_revision: 1,
+                data: sc_world::terrain_wire::encode_light(&levels),
+            },
+        )
+        .unwrap();
+        wait_for_meshes(&mut app, &[key]);
+        app.world_mut()
+            .get_mut::<VertexLight>(entity)
+            .unwrap()
+            .weight(0.)
+    };
+    let mut lit = LightSections::uniform(0);
+    lit.set_index(sc_world::lighting::index(0, 70, 8), 15);
+    assert_eq!(update(1, lit), 0);
+    assert_eq!(update(2, LightSections::uniform(0)), 0);
+    assert_eq!(update(3, LightSections::uniform(10)), 255);
+}
+
+#[test]
+fn water_layer_follows_plugin_presence_and_graphics_choice() {
     let key = IVec2::ZERO;
     let mut terrain = empty();
     let cell = IVec3::new(8, 70, 8);
@@ -848,15 +904,7 @@ fn water_layer_follows_plugin_presence_and_graphics_choice() {
     let mut app = stream_app(terrain);
     app.world_mut().resource_mut::<Options>().graphics = water_options();
     let check_layers = |app: &mut App, expected: &[(LayerId, i32)]| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            app.update();
-            if !app.world().resource::<Terrain>().mesh_pending(key) {
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for_meshes(app, &[key]);
         let chunk = &app.world().resource::<Landscape>().meshes[&key];
         assert!(chunk.layers.keys().eq(expected));
         assert_eq!(chunk.ground().count(), expected.len());
@@ -1293,16 +1341,7 @@ fn route_changes_mark_only_affected_sections_and_defer_while_atlas_reloads() {
         averages: default(),
     });
     // Drain initial full build so both chunks exist in scene.meshes.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        app.update();
-        let t = app.world().resource::<Terrain>();
-        if !t.mesh_pending(key) && !t.mesh_pending(full_key) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "initial terrain build timed out");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_for_meshes(&mut app, &[key, full_key]);
 
     // While the atlas is reloading, route updates must wait instead of queueing a double rebuild.
     app.world_mut()
