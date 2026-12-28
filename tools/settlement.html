@@ -96,7 +96,22 @@ aside .legend{grid-row:6;grid-column:1/-1}.info b{font-size:16px}#name{font-size
 #scene{height:74vw;min-height:350px;flex:none}.panel{border-top:1px solid var(--line)}footer .line{flex-wrap:wrap}
 #pins span{width:16px;height:16px;font-size:10px}#pins .bad span{width:13px;height:13px}#explain{max-width:62%;font-size:10px}
 }
-@media(max-width:530px){#brand small{display:none}form{flex-basis:100%;justify-content:space-between;gap:4px}form input{flex:1}.info{gap:6px}#metrics{display:block}.panel .row:first-child{align-items:flex-start;flex-direction:column}.switch{display:none}#timeline{gap:6px}#play{width:auto}#step{min-width:52px;font-size:12px}#reason{line-height:1.4}#explain{display:none}#pins span{outline-offset:0!important}}
+@media(max-width:530px){#brand small{display:none}form{flex-basis:100%;justify-content:space-between;gap:4px}form input{flex:1}.info{gap:6px}#metrics{display:block}.panel>.row:first-child{align-items:flex-start;flex-direction:column}.switch{display:none}#timeline{gap:6px}#play{width:auto}#step{min-width:52px;font-size:12px}#reason{line-height:1.4}#explain{display:none}#pins span{outline-offset:0!important}}
+#flight{position:absolute;inset:0;cursor:grab;touch-action:none;outline:none}
+#flight:active{cursor:grabbing}
+#location{position:absolute;left:16px;bottom:16px;padding:6px 10px;border-radius:5px;background:#132a29bf;color:white;font:13px var(--mono);pointer-events:none}
+#tour{padding:12px 18px;flex-wrap:wrap}
+#tour .row{flex-wrap:wrap}
+#tour button,#destination{border:1px solid var(--line);font:inherit;padding:6px 10px;background:var(--paper);color:var(--ink);border-radius:5px}
+#tour button:hover{background:#e5ebdf}
+#tour small{line-height:1.8}
+#view{background:#e5ebdf;border-radius:6px;padding:3px;gap:0}
+#view button{padding:5px 12px}
+section.wide{position:fixed;inset:0;background:var(--paper);z-index:2}
+section.wide #scene{flex:1;min-height:0}
+.flying #plan{visibility:hidden}
+.flying #scene{background:#b5d2da}
+.flying #scene>:not(#flight,#location,#busy),.flying footer,.flying #layers,section:not(.flying) :is(#flight,#location,#tour){display:none}
 </style>
 <header>
   <div id="brand">
@@ -125,15 +140,18 @@ aside .legend{grid-row:6;grid-column:1/-1}.info b{font-size:16px}#name{font-size
     <p id="reason"></p>
     <div id="summary"></div>
     <details><summary>地形与选址规则</summary>
-      默认大陆，北向为 −Z。总览每 4 格采样一次，划分为 4 × 4 个区域。每区 34 × 34 区块，用独立随机数选一个候选点。局部地表采用游戏第 3 阶段的实际区块，尚未生成植被。道路宽 3 格，最多延伸 4 层，建筑入口与街面高差不超过 1 格。仅预览布局，不写入世界。
+      默认大陆，北向为 −Z。总览每 4 格采样一次，划分为 4 × 4 个区域。每区 34 × 34 区块，用独立随机数选一个候选点。平面图取自游戏第 3 阶段区块，立体图在第 4 阶段生成植被后铺设道路和建筑。道路宽 3 格，最多延伸 4 层，建筑入口与街面高差不超过 1 格。自由飞行可穿墙，不写入游戏世界。
     </details>
   </aside>
-  <section>
+  <section class="flying" id="viewer">
     <div class="panel">
-      <div class="row"><h2>村庄布局</h2><span id="metrics"></span></div>
-      <div class="row"><button id="grid" aria-pressed="false">区块</button><button id="links" aria-pressed="false">接口</button><button id="bare" aria-pressed="false">纯地形</button></div>
+      <div class="row"><div class="row" id="view"><button id="view3" aria-pressed="true">3D 飞行</button><button id="view2" aria-pressed="false">平面图</button></div><span id="metrics"></span></div>
+      <div class="row" id="layers"><button id="grid" aria-pressed="false">区块</button><button id="links" aria-pressed="false">接口</button><button id="bare" aria-pressed="false">纯地形</button></div>
+      <button id="wide">展开视图</button>
     </div>
     <div id="scene">
+      <canvas id="flight" tabindex="0" aria-label="三维村庄，按住鼠标拖动环视，WASD 飞行"></canvas>
+      <output id="location"></output>
       <canvas id="plan" aria-label="村庄平面图，可拖动、缩放，悬停查看地表及建筑"></canvas>
       <div id="north">N<br><svg width="22" height="32" viewBox="0 0 22 32"><path fill="#15322f" d="M11 0L21 31 11 24 1 31Z"/><path fill="#fff8da" d="M11 6V23L18 28Z"/></svg></div>
       <div class="tools"><button id="in" aria-label="放大">+</button><button id="out" aria-label="缩小">−</button><button id="fit" title="恢复全景" aria-label="恢复全景">⌖</button></div>
@@ -141,6 +159,14 @@ aside .legend{grid-row:6;grid-column:1/-1}.info b{font-size:16px}#name{font-size
       <div id="explain">拖动平移 · 滚轮缩放 · 悬停查看</div>
       <div id="hover" hidden></div>
       <div id="busy" role="status">正在采样大陆地形…</div>
+    </div>
+    <div id="tour" class="line">
+      <div class="row">
+        <button id="aerial">鸟瞰</button><button id="street">广场</button>
+        <select id="destination" aria-label="选择建筑"></select>
+        <button id="door">门前</button><button id="enter">进屋</button>
+      </div>
+      <small>拖动环视 · 双击锁定 / Esc 释放 · WASD 飞行 · 空格 / Q 升降 · Shift 加速 · R 鸟瞰</small>
     </div>
     <footer>
       <div id="timeline"><button id="play" class="solid">▶ 回放</button><input type="range" id="progress" min="0" max="1" value="1" aria-label="拼接进度"><span id="step"></span></div>
@@ -151,10 +177,14 @@ aside .legend{grid-row:6;grid-column:1/-1}.info b{font-size:16px}#name{font-size
 <script id="engine" type="text/plain">
 /* BINDINGS */
 wasm_bindgen.initSync({module:Uint8Array.from(atob('__WASM__'), c=>c.charCodeAt(0))});
-onmessage=({data:{seed,id,seq}})=>{
+onmessage=({data:{seed,id,seq,site}})=>{
   try {
-    const result=id===null?wasm_bindgen.overview(seed):wasm_bindgen.detail(seed,id);
-    postMessage({seq,id,result:JSON.parse(result)});
+    const result=JSON.parse(id===null?wasm_bindgen.overview(seed):wasm_bindgen.detail(seed,id));
+    postMessage({seq,id,result});
+    if(site){
+      const vertices=wasm_bindgen.village_mesh(seed,site.x,site.z,new Uint32Array(result.tiles));
+      postMessage({seq,vertices},[vertices.buffer]);
+    }
   } catch(e) { postMessage({seq,error:e.message}); }
 };
 </script>
@@ -388,7 +418,8 @@ function loading(id){
   $('play').disabled=progress.disabled=true;
   $('metrics').textContent=$('phase').textContent=$('step').textContent='';
   canvas.style.opacity='.35';
-  engine.postMessage({id,seed,seq:++seq});
+  flight.reset();
+  engine.postMessage({id,seed,seq:++seq,site:id===null?null:world.sites[id].site});
 }
 function generate(){
   seed=Number($('seed').value);
@@ -416,6 +447,7 @@ engine.onerror=e=>error(e.message);
 engine.onmessage=({data})=>{
   if(data.seq!==seq)return;
   if(data.error)return error(data.error);
+  if(data.vertices)return flight.load(data.vertices);
   if(data.id===null){
     world=data.result;regional();
     const best=Math.min(...world.sites.filter(s=>s.ok).map(s=>s.site.relief));
@@ -434,7 +466,8 @@ engine.onmessage=({data})=>{
   if(local.pieces.length && !local.pieces.some(p=>p.kind!=='road'&&p.kind!=='plaza')){
     $('reason').textContent='广场通过检查，但周围未能放下建筑。';
   }
-  $('busy').hidden=true;canvas.style.opacity='1';
+  $('busy').textContent='正在生成植被与方块建筑…';
+  $('busy').hidden=!active('view3');canvas.style.opacity='1';
   stop();fit();
 };
 $('seeds').onsubmit=e=>{e.preventDefault();generate()};
@@ -501,6 +534,7 @@ canvas.onpointermove=e=>{
   tip.style.top=Math.max(6,Math.min(e.offsetY+16,canvas.clientHeight-tip.offsetHeight-6))+'px';
 };
 $('key').innerHTML=Object.values(kinds).map(([name,c])=>'<span><i class="key" style="background:'+c+'"></i>'+name+'</span>').join('');
+/* FLIGHT */
 new ResizeObserver(fit).observe(canvas);
 generate();
 </script>

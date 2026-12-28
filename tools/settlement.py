@@ -22,6 +22,9 @@ def main():
     code = (out / "settlement.js").read_text(encoding="utf-8")
     data = base64.b64encode((out / "settlement_bg.wasm").read_bytes()).decode()
     html = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
+    flight = Path(__file__).with_name("settlement_flight.js").read_text(encoding="utf-8")
+    atlas = (ROOT / "assets/imported/Textures/Blocks.png").read_bytes()
+    html = html.replace("/* FLIGHT */", flight).replace("__BLOCKS__", base64.b64encode(atlas).decode())
     page = TARGET / "settlement.html"
     page.write_text(html.replace("/* BINDINGS */", code).replace("__WASM__", data), encoding="utf-8")
     print(page)

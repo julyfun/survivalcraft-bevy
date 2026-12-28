@@ -6,6 +6,11 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::VecDeque;
 
+#[path = "settlement/buildings.rs"]
+mod buildings;
+#[path = "settlement/scene.rs"]
+mod scene;
+
 const REGION: i32 = 34;
 const SEPARATION: i32 = 8;
 const GRID: i32 = 4;
@@ -330,9 +335,53 @@ pub fn detail(seed: u32, region: u32) -> String {
     json!({"tiles":tiles,"pieces":pieces,"width":WIDTH,"plaza":PLAZA}).to_string()
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn village_mesh(seed: u32, x: i32, z: i32, tiles: &[u32]) -> Vec<f32> {
+    let center = ivec2(x, z);
+    scene::mesh(seed, center, tiles, &layout(seed, center, tiles))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotated_templates_fill_their_lots_and_leave_an_open_aisle() {
+        let ground = vec![pixel(70., (9, 10), 8); (WIDTH * HEIGHT) as usize];
+        for &(kind, width, length, _) in LOTS {
+            for dir in AXES {
+                let p = Piece {
+                    kind,
+                    door: MID.to_array(),
+                    dir: dir.to_array(),
+                    width,
+                    length,
+                    depth: 1,
+                };
+                let (min, max) = p.bounds();
+                let mut visited = std::collections::HashSet::new();
+                p.build(&ground, |pos, y, column| {
+                    assert!(visited.insert(pos) && pos.cmpge(min).all() && pos.cmple(max).all());
+                    assert_eq!(y, 70);
+                    assert_ne!(column[0], 0);
+                    for &cell in column.iter().filter(|&&cell| cell != 0) {
+                        assert!(
+                            sc_world::block_properties::profile(cell).is_some(),
+                            "{kind}: {cell}"
+                        );
+                    }
+                    if kind != "farm" && (0..length - 2).any(|i| p.at(0, i) == pos) {
+                        assert!(
+                            matches!(column[1] & 1023, 0 | 208) && column[2] == 0,
+                            "{kind}"
+                        );
+                        assert!(column[3..].iter().any(|&v| v != 0));
+                    }
+                });
+                assert_eq!(visited.len(), (width * length) as usize);
+            }
+        }
+    }
 
     #[test]
     fn placement_excludes_water_steep_plazas_and_disconnected_doors() {
