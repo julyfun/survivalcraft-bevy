@@ -1,7 +1,8 @@
 - delete more code, add less; simplify code, extract common logic
 - when fixing bugs, identify the root cause, do not introduces tons of special cases only to make things look right
-- consider and explain the each proposal's costs, e.g. logical bloat, increased complexity, additional state, or marginal benefits
-- avoid unnecessary default values and Option, keep boundaries clean
+- must explain the each proposal's costs, e.g. increased complexity, additional state; stay objective and strictly avoid exaggerating returns
+- avoid unnecessary default values and optional type, keep boundaries clean
+- all performance optimizations must show measurable gains on real devices, or be reverted
 - do git commits
 - do not edit README, just point out outdated content
 - In /docs or /skills, avoid hardcoding content that is prone to becoming outdated, e.g. specific project parameters, short-term requirements and results
