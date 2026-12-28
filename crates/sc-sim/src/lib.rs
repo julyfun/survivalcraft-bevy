@@ -14,6 +14,7 @@ pub mod extensions;
 pub mod fire_server;
 pub mod health_server;
 pub mod inventory_server;
+mod kits;
 pub mod lighting_server;
 pub mod lightning_server;
 pub mod meters_server;

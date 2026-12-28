@@ -1,12 +1,12 @@
 use super::*;
 use sc_world::server_management::{mask_token, normalize_token};
 
-fn open_core(dir: &tempfile::TempDir) -> Core {
+fn open_core(dir: &tempfile::TempDir, survival: bool) -> Core {
     Core::open(
         Config {
             seed: 42,
             flat: true,
-            survival: true,
+            survival,
             natural_spawning: false,
             save: dir.path().join("chat-test.server.json"),
             source: None,
@@ -19,7 +19,7 @@ fn open_core(dir: &tempfile::TempDir) -> Core {
 #[test]
 fn chat_global_whisper_limits_and_dead_sleep_access() {
     let dir = tempfile::tempdir().unwrap();
-    let mut core = open_core(&dir);
+    let mut core = open_core(&dir, true);
     let (alice, alice_token) = core.join("Alice One".into(), None).unwrap();
     let (bob, _) = core.join("Bob".into(), None).unwrap();
     let (carol, _) = core.join("Carol".into(), None).unwrap();
@@ -113,7 +113,7 @@ fn chat_global_whisper_limits_and_dead_sleep_access() {
     let initial_id = core.world_id;
     assert!(core.online.is_none());
     core.save().unwrap();
-    let mut reopened = open_core(&dir);
+    let mut reopened = open_core(&dir, true);
     assert_eq!(reopened.world_id, initial_id);
     assert!(reopened.online.is_none());
     let online_id = reopened.ensure_identity().unwrap().id;
@@ -136,4 +136,67 @@ fn chat_global_whisper_limits_and_dead_sleep_access() {
     assert_eq!(masked.len(), 12);
     assert!(masked.contains("****"));
     assert_eq!(mask_token(&"é".repeat(32)), "****");
+}
+
+#[test]
+fn kit_requires_creative_and_an_exact_public_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_core(&dir, true);
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    let before = core.player(id).unwrap().view.inventory.clone();
+    assert_eq!(
+        core.send_chat(id, None, "/kit gun".into()),
+        Err("Action requires Creative mode".into())
+    );
+    assert_eq!(core.player(id).unwrap().view.inventory, &before);
+
+    let mut core = open_core(&dir, false);
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    core.join("Bob".into(), None).unwrap();
+    core.send_chat(id, Some("Bob".into()), "/kit gun".into())
+        .unwrap();
+    core.send_chat(id, None, "/kitchen".into()).unwrap();
+    assert!(core.send_chat(id, None, "/kit gun extra".into()).is_err());
+    assert_eq!(
+        core.player(id).unwrap().view.inventory,
+        &Inventory::creative()
+    );
+}
+
+#[test]
+fn kit_skips_missing_scope_but_requires_all_base_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_core(&dir, false);
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    core.simulation
+        .catalog_mut()
+        .blocks
+        .retain(|_, b| b.crafting != "sniperscope");
+    core.configure_player(id, |actor| {
+        actor.view.inventory.add_slot(5, 46, 1);
+    });
+    core.join("Bob".into(), None).unwrap();
+    core.simulation.acknowledge_save();
+    core.send_chat(id, None, "/kit gun".into()).unwrap();
+    let out = core.simulation.drain_outbox();
+    assert!(
+        matches!(out.as_slice(), [(to, ServerMessage::Chat {text, ..})]
+        if *to == id && text.contains("sniperscope"))
+    );
+    assert!(core.simulation.save_requested());
+    let inventory = core.player(id).unwrap().view.inventory;
+    assert_eq!(inventory.item(4), Some(214 | 1 << 14));
+    assert_eq!(inventory.item(5), Some(46));
+
+    core.simulation.catalog_mut().blocks.remove(&214);
+    core.configure_player(id, |actor| actor.view.inventory = Inventory::creative());
+    core.simulation.acknowledge_save();
+    for cmd in ["/kit unknown", "/kit gun"] {
+        assert!(core.send_chat(id, None, cmd.into()).is_err());
+    }
+    assert_eq!(
+        core.player(id).unwrap().view.inventory,
+        &Inventory::creative()
+    );
+    assert!(!core.simulation.save_requested());
 }

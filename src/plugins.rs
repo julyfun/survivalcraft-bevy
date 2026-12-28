@@ -159,3 +159,65 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
     }
     Ok(())
 }
+
+#[cfg(feature = "sniper-scope")]
+#[test]
+fn gun_kit_uses_registered_scope_and_survives_reload() {
+    use sc_sim::authority::{Config, Core};
+    use sc_world::{
+        catalog::Catalog,
+        inventory::Inventory,
+        protocol::{Intent, ServerMessage},
+    };
+
+    register();
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        Core::open(
+            Config {
+                seed: 42,
+                flat: true,
+                survival: false,
+                natural_spawning: false,
+                save: dir.path().join("gun.server.json"),
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut core = open();
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    let mut expected = Inventory::creative();
+    for slot in 0..7 {
+        expected.add_slot(slot, 46, 1);
+    }
+    core.configure_player(id, |a| {
+        a.view.selected = 3;
+        a.view.inventory = expected.clone();
+    });
+    core.command(
+        id,
+        1,
+        core.tick(),
+        Intent::Chat {
+            target: None,
+            text: "/kit gun".into(),
+        },
+    )
+    .unwrap();
+    let scope = u32::from(sc_sniper_scope::SCOPE_ID);
+    for (slot, value) in [109, 205, 212, 214, 214 | 1 << 14, scope]
+        .into_iter()
+        .enumerate()
+    {
+        expected.add_slot(slot, value, 1);
+    }
+    assert!(matches!(core.player_inventory(id),
+        Some(ServerMessage::PlayerInventory {inventory, ..}) if inventory == expected));
+    core.save().unwrap();
+    let reopened = open();
+    let player = reopened.player(id).unwrap();
+    assert_eq!(player.view.inventory, &expected);
+    assert_eq!(player.view.selected, 3);
+}
