@@ -180,7 +180,7 @@ fn kit_skips_missing_scope_but_requires_all_base_items() {
     core.send_chat(id, None, "/kit gun".into()).unwrap();
     let out = core.simulation.drain_outbox();
     assert!(
-        matches!(out.as_slice(), [(to, ServerMessage::Chat {text, ..})]
+        matches!(out.as_slice(), [(to, ServerMessage::Notification(text))]
         if *to == id && text.contains("sniperscope"))
     );
     assert!(core.simulation.save_requested());

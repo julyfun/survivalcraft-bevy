@@ -1237,19 +1237,20 @@ impl Core {
                 return Err("Action requires Creative mode".into());
             }
             let args: Vec<_> = words.collect();
-            let feedback = match (command, args.as_slice()) {
-                ("/kit", [name]) => self.simulation.give_kit(player.entity, name)?,
+            let event = match (command, args.as_slice()) {
+                ("/kit", [name]) => ServerMessage::Notification(
+                    self.simulation.give_kit(player.entity, name)?,
+                ),
                 ("/kit", _) => return Err("Usage: /kit <name>".into()),
-                _ => self.spawn_command(&args, player.view.position, player.view.yaw)?,
+                _ => ServerMessage::Chat {
+                    sender: id,
+                    sender_name,
+                    skin,
+                    scope: ChatScope::Global,
+                    text: self.spawn_command(&args, player.view.position, player.view.yaw)?,
+                },
             };
             self.simulation.request_save(true);
-            let event = ServerMessage::Chat {
-                sender: id,
-                sender_name,
-                skin,
-                scope: ChatScope::Global,
-                text: feedback,
-            };
             self.simulation.outbox_mut().push((id, event));
             return Ok(());
         }

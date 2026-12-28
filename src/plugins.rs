@@ -206,6 +206,10 @@ fn gun_kit_uses_registered_scope_and_survives_reload() {
         },
     )
     .unwrap();
+    assert!(matches!(
+        core.simulation.drain_outbox().as_slice(),
+        [(to, ServerMessage::Notification(_))] if *to == id
+    ));
     let scope = u32::from(sc_sniper_scope::SCOPE_ID);
     for (slot, value) in [109, 205, 212, 214, 214 | 1 << 14, scope]
         .into_iter()
