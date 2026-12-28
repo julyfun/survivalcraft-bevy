@@ -1,7 +1,7 @@
 //! Client preferences data and persistence (UI lives in `sc-ui-menu::client_options`).
 use crate::keybindings::Keybindings;
 use bevy::prelude::*;
-use sc_world::horizon::{HorizonQuality, MOBILE_OR_WEB};
+use sc_world::horizon::MOBILE_OR_WEB;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -82,7 +82,6 @@ impl HorizonDistance {
 #[serde(default)]
 pub struct HorizonOptions {
     pub distance: HorizonDistance,
-    pub quality: HorizonQuality,
     pub half: u16,
     pub base_step: u16,
     pub max_step: u16,
@@ -93,18 +92,15 @@ pub struct HorizonOptions {
 
 impl Default for HorizonOptions {
     fn default() -> Self {
-        let (distance, quality) = if MOBILE_OR_WEB {
-            (HorizonDistance::M4864, HorizonQuality::Low)
-        } else {
-            (HorizonDistance::M19456, HorizonQuality::Medium)
-        };
-        let (half, base_step, max_step) = Self::preset(quality);
         Self {
-            distance,
-            quality,
-            half,
-            base_step,
-            max_step,
+            distance: if MOBILE_OR_WEB {
+                HorizonDistance::M4864
+            } else {
+                HorizonDistance::M19456
+            },
+            half: 256,
+            base_step: 1,
+            max_step: 4,
             seed_fill: true,
             use_server: true,
         }
@@ -114,23 +110,6 @@ impl Default for HorizonOptions {
 impl HorizonOptions {
     pub const BASE_STEPS: [u16; 4] = [1, 2, 4, 8];
     pub const MAX_STEPS: [u16; 12] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
-
-    pub fn preset(quality: HorizonQuality) -> (u16, u16, u16) {
-        match quality {
-            HorizonQuality::Low => (12, 8, 2048),
-            HorizonQuality::Medium => (22, 4, 2048),
-            HorizonQuality::High => (22, 4, 2048),
-            HorizonQuality::Ultra => (40, 2, 256),
-        }
-    }
-
-    pub fn apply_quality(&mut self, quality: HorizonQuality) {
-        self.quality = quality;
-        let (half, base_step, max_step) = Self::preset(quality);
-        self.half = half;
-        self.base_step = base_step;
-        self.max_step = max_step;
-    }
 
     pub fn sanitized_half(self) -> u16 {
         self.half.clamp(12, 256)
@@ -156,10 +135,6 @@ impl HorizonOptions {
         } else {
             0
         }
-    }
-
-    pub fn detailed(self) -> bool {
-        matches!(self.quality, HorizonQuality::High | HorizonQuality::Ultra)
     }
 }
 
@@ -391,15 +366,8 @@ impl Options {
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut options = if path.exists() {
-            let saved: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            let upgrade = saved["high_horizon"] == true && saved.get("horizon").is_none();
-            let mut options: Self = serde_json::from_value(saved).map_err(|e| e.to_string())?;
-            if upgrade && !options.horizon.detailed() {
-                options.horizon.quality = HorizonQuality::High;
-            }
-            options
+            serde_json::from_slice::<Self>(&std::fs::read(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?
         } else {
             Self::default()
         };
@@ -609,13 +577,13 @@ mod tests {
 
     #[test]
     fn horizon_defaults_and_preferences_round_trip() {
-        use super::{HorizonDistance, HorizonOptions, HorizonQuality, MOBILE_OR_WEB};
+        use super::{HorizonDistance, HorizonOptions, MOBILE_OR_WEB};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("options.json");
         let mut options = Options::load(&path).unwrap();
         let h = options.horizon;
         assert_eq!(serde_json::from_str::<Options>("{}").unwrap().horizon, h);
-        assert!(h.seed_fill && h.use_server && !h.detailed());
+        assert!(h.seed_fill && h.use_server);
         use sc_world::horizon::LiveDistance;
         for use_server in [false, true] {
             let mut settings = HorizonOptions {
@@ -637,30 +605,25 @@ mod tests {
             assert_eq!(settings.remote_limit(LiveDistance::M4096), 0);
         }
         assert_eq!(h.distance as i32, if MOBILE_OR_WEB { 4864 } else { 19456 });
-        assert_eq!(
-            h.quality,
-            if MOBILE_OR_WEB {
-                HorizonQuality::Low
-            } else {
-                HorizonQuality::Medium
-            }
-        );
-        std::fs::write(&path, br#"{"seed_gen":{"enabled":false,"quality":"Medium","distance":"M2432"},"high_horizon":true}"#).unwrap();
-        let migrated = Options::load(&path).unwrap().horizon;
-        assert_eq!(migrated.distance, HorizonDistance::M2048);
-        assert!(!migrated.seed_fill && migrated.detailed());
+        assert_eq!((h.half, h.base_step, h.max_step), (256, 1, 4));
+        std::fs::write(
+            &path,
+            br#"{"horizon":{"quality":"Low","half":42,"max_step":128}}"#,
+        )
+        .unwrap();
+        let saved = Options::load(&path).unwrap().horizon;
+        assert_eq!((saved.half, saved.base_step, saved.max_step), (42, 1, 128));
         for distance in HorizonDistance::ALL {
-            for quality in HorizonQuality::ALL {
-                options.horizon = HorizonOptions {
-                    distance,
-                    seed_fill: false,
-                    use_server: false,
-                    ..Default::default()
-                };
-                options.horizon.apply_quality(quality);
-                options.save().unwrap();
-                assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);
-            }
+            options.horizon = HorizonOptions {
+                distance,
+                half: 12,
+                base_step: 8,
+                max_step: 2048,
+                seed_fill: false,
+                use_server: false,
+            };
+            options.save().unwrap();
+            assert_eq!(Options::load(&path).unwrap().horizon, options.horizon);
         }
     }
 

@@ -17,28 +17,12 @@ use sc_ui_hud::ui::{
     self,
     frontend::{self, ButtonStyle},
 };
-use sc_world::horizon::HorizonQuality;
 
 pub const HEIGHT: f32 = 60.;
 pub const GAP: f32 = 6.;
 pub const BUTTON_WIDTH: f32 = 310.;
 pub const LABEL_SIZE: f32 = 18.;
 pub const VALUE_SIZE: f32 = 24.;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HorizonField {
-    Distance,
-    Quality,
-}
-
-impl HorizonField {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Distance => "ui-select-horizon-distance",
-            Self::Quality => "ui-select-horizon-quality",
-        }
-    }
-}
 
 pub fn distance_label(locale: &I18n, meters: i32) -> String {
     if meters == 0 {
@@ -47,15 +31,6 @@ pub fn distance_label(locale: &I18n, meters: i32) -> String {
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("meters", meters);
     locale.format("ui-setting-distance-value", Some(&args))
-}
-
-pub fn quality_key(quality: HorizonQuality) -> &'static str {
-    match quality {
-        HorizonQuality::Low => "ui-horizon-low",
-        HorizonQuality::Medium => "ui-horizon-medium",
-        HorizonQuality::High => "ui-horizon-high",
-        HorizonQuality::Ultra => "ui-horizon-ultra",
-    }
 }
 
 pub fn selection_dialog(

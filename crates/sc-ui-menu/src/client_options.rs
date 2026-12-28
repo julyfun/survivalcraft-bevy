@@ -1,5 +1,5 @@
 //! Client preferences. Simulation options are passed to the authority at creation.
-use crate::option_rows::{self, HorizonField};
+use crate::option_rows;
 use bevy::{
     input_focus::tab_navigation::{TabGroup, TabIndex},
     picking::hover::PointerCaptureMap,
@@ -16,7 +16,6 @@ use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
 use sc_ui_hud::ui::panel_motion::Motion;
-use sc_world::horizon::HorizonQuality;
 
 pub use sc_client::options::{Controls, Options, ViewDistance};
 
@@ -260,8 +259,8 @@ pub enum Toggle {
     Section(Category),
     SeedFill,
     ServerHorizon,
-    HorizonList(HorizonField),
-    ChooseHorizon(HorizonOptions),
+    HorizonList,
+    ChooseHorizon(HorizonDistance),
     Controls,
     Performance,
     ResourcePack,
@@ -349,12 +348,7 @@ impl Label {
             Self::Button(Toggle::ResourcePack) => "ui-setting-resource-pack",
             Self::Button(Toggle::ServerHorizon) => "ui-setting-server-horizon",
             Self::Button(Toggle::SeedFill) => "ui-setting-seed-fill",
-            Self::Button(Toggle::HorizonList(HorizonField::Distance)) => {
-                "ui-setting-horizon-distance"
-            }
-            Self::Button(Toggle::HorizonList(HorizonField::Quality)) => {
-                "ui-setting-horizon-quality"
-            }
+            Self::Button(Toggle::HorizonList) => "ui-setting-horizon-distance",
             Self::Button(Toggle::Graphics { label, .. }) => label,
             Self::Button(Toggle::GraphicsPage { label, .. }) => label,
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
@@ -525,8 +519,7 @@ fn setup(
                                             );
                                         }
                                     }
-                                    setting_button(p, Toggle::HorizonList(HorizonField::Distance));
-                                    setting_button(p, Toggle::HorizonList(HorizonField::Quality));
+                                    setting_button(p, Toggle::HorizonList);
                                     conditional_rows(p, ServerRow, |p| {
                                         setting_button(p, Toggle::ServerHorizon);
                                     });
@@ -623,7 +616,7 @@ fn toggle(
     match option {
         Toggle::ServerHorizon | Toggle::SeedFill | Toggle::ChooseHorizon(_) => {
             match option {
-                Toggle::ChooseHorizon(settings) => options.horizon = settings,
+                Toggle::ChooseHorizon(distance) => options.horizon.distance = distance,
                 Toggle::ServerHorizon => options.horizon.use_server ^= true,
                 _ => options.horizon.seed_fill ^= true,
             }
@@ -671,7 +664,7 @@ fn toggle(
         | Toggle::ResourcePack
         | Toggle::Back
         | Toggle::Section(_)
-        | Toggle::HorizonList(_)
+        | Toggle::HorizonList
         | Toggle::GraphicsPage { .. } => return,
     }
     failures.record(SaveTarget::Options, options.save().is_ok());
@@ -735,26 +728,18 @@ fn activate(
                 .insert((Button, Toggle::Back));
             commands.entity(dialog.panel).insert(GraphicsDialog);
         }
-        Toggle::HorizonList(field) => {
-            let mut selected = options.horizon;
+        Toggle::HorizonList => {
             let dialog = option_rows::selection_dialog(&mut commands, |p| {
-                let mut row = |name: String, settings| {
-                    let action = Toggle::ChooseHorizon(settings);
-                    option_rows::selection_row(p, &locale, &name, String::new(), action, false);
-                };
-                match field {
-                    HorizonField::Distance => {
-                        for distance in HorizonDistance::ALL {
-                            selected.distance = distance;
-                            row(option_rows::distance_label(&locale, distance as i32), selected);
-                        }
-                    }
-                    HorizonField::Quality => {
-                        for quality in HorizonQuality::ALL {
-                            selected.apply_quality(quality);
-                            row(locale.text(option_rows::quality_key(quality)), selected);
-                        }
-                    }
+                for distance in HorizonDistance::ALL {
+                    let name = option_rows::distance_label(&locale, distance as i32);
+                    option_rows::selection_row(
+                        p,
+                        &locale,
+                        &name,
+                        String::new(),
+                        Toggle::ChooseHorizon(distance),
+                        false,
+                    );
                 }
             });
             commands
@@ -1356,16 +1341,13 @@ fn draw(
                 Toggle::Performance => state_key(options.performance),
                 Toggle::ServerHorizon => state_key(options.horizon.use_server),
                 Toggle::SeedFill => state_key(options.horizon.seed_fill),
-                Toggle::HorizonList(HorizonField::Distance) => {
+                Toggle::HorizonList => {
                     if options.horizon.distance == HorizonDistance::Off {
                         state_key(false)
                     } else {
                         args.set("meters", options.horizon.distance as i32);
                         "ui-setting-distance-value"
                     }
-                }
-                Toggle::HorizonList(HorizonField::Quality) => {
-                    option_rows::quality_key(options.horizon.quality)
                 }
                 Toggle::Graphics { slot, .. } => options.graphics.selected(slot).label,
                 Toggle::ResourcePack => {
