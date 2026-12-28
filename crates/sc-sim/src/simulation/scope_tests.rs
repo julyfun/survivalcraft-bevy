@@ -279,7 +279,7 @@ fn detach_attachment_slot_world_drop_creative_and_break_salvage() {
     assert_eq!(prob_salvaged.unwrap().0, scope);
 }
 
-fn loaded_scoped_musket(scope_remaining: u8, bullet_kind: u32) -> u32 {
+pub(in crate::simulation) fn loaded_scoped_musket(scope_remaining: u8, bullet_kind: u32) -> u32 {
     register_test_scope();
     let scope = item_damage::set(
         u32::from(SCOPE_ID),

@@ -1465,6 +1465,9 @@ impl Core {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn delete_character_by_id(&mut self, id: PlayerId) -> Result<(), String> {
+        if id >= crate::simulation::villagers::FIRST_ID {
+            return Err("Unknown player".into());
+        }
         if self.simulation.connected().contains(&id) {
             return Err("ui-server-character-connected".into());
         }

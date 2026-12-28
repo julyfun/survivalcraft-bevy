@@ -5,14 +5,12 @@ pub(super) use combat::drive;
 use sc_core::noise::{Random, hash};
 use sc_world::{
     generation::settlement::{self, House},
-    locomotion::EYE,
-    terrain::key,
-};
-use sc_world::{
     inventory::{Inventory, Slot},
     item_processing,
+    locomotion::EYE,
     player_profile::SKINS,
     plugin_items,
+    terrain::key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -151,8 +149,20 @@ fn spawn(
         .filter(|&id| id < 2 * FIRST_ID)
         .ok_or("Character identity exhausted")?;
     let mut rng = Random::new(seed);
-    let skins: Vec<_> = SKINS.iter().filter(|s| s.female == female).collect();
-    let skin = skins[rng.range(0, skins.len() as i32 - 1) as usize];
+    let mut skins: Vec<_> = SKINS.iter().filter(|s| s.female == female).collect();
+    let first = rng.range(0, skins.len() as i32 - 1) as usize;
+    skins.rotate_left(first);
+    let used: Vec<_> = world
+        .resource::<Population>()
+        .members
+        .iter()
+        .filter(|&(_, team)| *team == faction)
+        .filter_map(|(&id, _)| players::read(world, id).map(|p| p.view.skin))
+        .collect();
+    let skin = skins
+        .into_iter()
+        .min_by_key(|s| used.iter().filter(|&&id| id == s.id).count())
+        .ok_or("No matching character skin")?;
     let inventory = loadout(&mut rng, world.resource::<Catalog>())?;
     let level = world
         .resource::<sc_world::miner::Profiles>()
@@ -297,25 +307,29 @@ fn grow(world: &mut World, index: usize, homes: &[House], now: f64) -> Result<()
     }
     town.next_birth = now + 30.;
     let faction = town.faction;
+    let mut people = world.query::<(
+        &Identity,
+        &Villager,
+        &PhysicalBody,
+        &Life,
+        &CharacterValues,
+        Has<Simulated>,
+    )>();
     let population = world.resource::<Population>();
-    let mut residents = Vec::new();
-    for (&id, &team) in &population.members {
-        if team != faction {
-            continue;
-        }
-        let Some(&e) = world.resource::<Identities>().players.get(&id) else {
-            continue;
-        };
-        let Some(bot) = world.get::<Villager>(e) else {
-            continue;
-        };
-        if world.get::<Life>(e).unwrap().health <= 0. {
-            continue;
-        }
-        let pos = Vec3::from_array(world.get::<PhysicalBody>(e).unwrap().body.position);
-        let female = world.get::<CharacterValues>(e).unwrap().female;
-        residents.push((bot.home, pos, female, world.get::<Simulated>(e).is_some()));
-    }
+    let residents: Vec<_> = people
+        .iter(world)
+        .filter_map(|(identity, bot, body, life, values, active)| {
+            let BodyId::Player(id) = identity.id else {
+                return None;
+            };
+            (life.health > 0. && population.members.get(&id) == Some(&faction)).then_some((
+                bot.home,
+                Vec3::from_array(body.body.position),
+                values.female,
+                active,
+            ))
+        })
+        .collect();
     if !residents.iter().any(|(_, a, female, active)| {
         *active
             && *female
@@ -516,4 +530,88 @@ fn growth_requires_housing_a_nearby_pair_and_peace() {
     grow(&mut sim.world, 0, &homes, 1300.).unwrap();
     grow(&mut sim.world, 0, &homes, 1301.).unwrap();
     assert_eq!(sim.saved_villagers().len(), count + 1);
+}
+
+#[test]
+fn village_snapshot_and_deaths_survive_reopening_the_world() {
+    use crate::authority::{Config, Core};
+    use sc_world::protocol::ServerMessage;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        Core::open(
+            Config {
+                seed: 42,
+                flat: false,
+                survival: true,
+                natural_spawning: true,
+                save: dir.path().join("world.json"),
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut core = open();
+    let (id, token) = core.join("Visitor".into(), None).unwrap();
+    let load = |core: &mut Core| {
+        let tick = core.tick().next_multiple_of(20);
+        core.configure_player(id, |p| {
+            p.view.position = [536.5, 95., 1144.5];
+            p.body = None;
+            p.input.active = true;
+            p.last_input = tick;
+        });
+        let terrain = core.simulation.terrain_mut();
+        for x in 29..=37 {
+            for z in 67..=75 {
+                terrain.ensure(IVec2::new(x, z));
+            }
+        }
+        core.simulation.set_tick(tick);
+        core.step();
+        core.step();
+        assert!(
+            core.simulation_error.is_none(),
+            "{:?}",
+            core.simulation_error
+        );
+        let ServerMessage::Snapshot { others, .. } = core.snapshot(id) else {
+            panic!()
+        };
+        assert_eq!(core.characters().len(), 1);
+        assert_eq!(
+            others
+                .iter()
+                .map(|p| &p.name)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            others.len()
+        );
+        others.into_iter().map(|o| o.id).collect::<Vec<_>>()
+    };
+    let mut before = load(&mut core);
+    assert_eq!(before.len(), 8);
+    let dead = before.remove(0);
+    assert!(core.delete_character_by_id(dead).is_err());
+    strikes::apply(
+        &mut core.simulation.world,
+        strikes::Request {
+            target: BodyId::Player(dead),
+            source: None,
+            power: 10_000.,
+            direction: Vec3::Z,
+            melee: false,
+            experience: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(core.player(dead).unwrap().view.health, 0.);
+    core.step();
+    assert!(core.player(dead).is_none());
+    core.save().unwrap();
+    drop(core);
+    let mut core = open();
+    core.join("Visitor".into(), Some(&token)).unwrap();
+    assert_eq!(load(&mut core), before);
 }

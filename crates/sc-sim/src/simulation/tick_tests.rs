@@ -434,3 +434,47 @@ fn attacked_villagers_warn_allies_and_fire_through_player_actions() {
         assert_eq!(bot.view.inventory.slot(1).count, 10);
     }
 }
+
+#[test]
+fn villager_musket_waits_for_hammer_or_scope_settle() {
+    let scoped = inventories::scope_tests::loaded_scoped_musket(20, 0);
+    let musket = 212 | (11 << 14);
+    for (weapon, distance) in [(musket, 10.), (scoped, 6.), (scoped, 12.)] {
+        let mut sim = active_fixture();
+        let eye = Vec3::from_array(sim.player(1).unwrap().view.position);
+        let id = sim.spawn_villager(eye + Vec3::Z * distance).unwrap();
+        sim.configure_player(id, |a| {
+            a.view.level = 20.;
+            a.view.inventory.remove_slot(0, 1);
+            a.view.inventory.add_slot(0, weapon, 1);
+        })
+        .unwrap();
+        sim.world
+            .resource_mut::<villagers::Population>()
+            .attacked(id, BodyId::Player(1), eye, 0.);
+        let player = sim.player(1).unwrap().entity;
+        loop {
+            let tick = sim.tick();
+            assert!(tick < 120, "no shot with {weapon} at {distance}");
+            let bot = sim.player(id).unwrap();
+            let cocked = bot.view.inventory.slot(0).value & (4 << 14) != 0;
+            let zoomed = bot.weapon.zoom_level > 0;
+            let since = bot.weapon.zoom_since;
+            sim.world.get_mut::<entities::Controller>(player).unwrap().last_input = tick;
+            sim.run_authority_tick().unwrap();
+            let bot = sim.player(id).unwrap();
+            if bot.ranged.as_ref().is_some_and(|r| r.attacks > 0) {
+                if weapon == musket {
+                    assert!(cocked);
+                } else if distance == 6. {
+                    assert_eq!(tick, 0);
+                } else {
+                    assert!(zoomed);
+                    assert!(bot.weapon.last_action - since >= f64::from(sc_world::weapon_aim::SCOPE_SETTLE_SECS));
+                }
+                break;
+            }
+        }
+        assert_eq!(sim.player(id).unwrap().view.inventory.slot(0).value, weapon);
+    }
+}

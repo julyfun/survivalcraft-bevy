@@ -226,14 +226,7 @@ fn finish(
     frame: Res<Frame>,
     item_damage: Res<sc_world::item_damage::Profiles>,
     mut pool: ResMut<items::Pool>,
-    mut players: Query<(
-        &mut Actions,
-        &mut Equipment,
-        &CharacterValues,
-        &PhysicalBody,
-        &mut PlayerProjection,
-        Has<villagers::UnbreakableTools>,
-    )>,
+    mut players: Query<ToolUser>,
 ) {
     let Some(request) = active.request else {
         return;

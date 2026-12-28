@@ -639,4 +639,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "scope_tests.rs"]
-mod scope_tests;
+pub(super) mod scope_tests;

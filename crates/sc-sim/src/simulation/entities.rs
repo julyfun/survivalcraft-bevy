@@ -250,6 +250,15 @@ pub(super) struct DigAnchor {
     pub broken: bool,
 }
 
+pub(super) type ToolUser = (
+    &'static mut Actions,
+    &'static mut Equipment,
+    &'static CharacterValues,
+    &'static PhysicalBody,
+    &'static mut PlayerProjection,
+    Has<super::villagers::UnbreakableTools>,
+);
+
 #[derive(Component, Clone)]
 pub struct Actions {
     pub weapon: sc_world::weapon_aim::Session,
