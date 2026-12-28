@@ -161,14 +161,29 @@ pub(super) fn install(
     ui::layout_updates::install(app);
     #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
     {
-        // Dispatching short main-world systems to workers costs more than their
-        // parallelism saves. Queries, mesh jobs and the render app keep their pools.
-        use bevy::ecs::schedule::{ScheduleLabel, Schedules, SingleThreadedExecutor};
-        let mut schedules = app.world_mut().resource_mut::<Schedules>();
-        for label in [PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern()] {
-            if let Some(schedule) = schedules.get_mut(label) {
-                schedule.set_executor(SingleThreadedExecutor::new());
+        // Run short systems inline within each schedule. The render thread,
+        // parallel queries and mesh jobs still run concurrently.
+        use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, Schedules, SingleThreadedExecutor};
+        fn run_inline(world: &mut World, labels: impl IntoIterator<Item = InternedScheduleLabel>) {
+            let mut schedules = world.resource_mut::<Schedules>();
+            for label in labels {
+                if let Some(schedule) = schedules.get_mut(label) {
+                    schedule.set_executor(SingleThreadedExecutor::new());
+                }
             }
+        }
+        run_inline(
+            app.world_mut(),
+            [PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern()],
+        );
+        #[cfg(target_os = "windows")]
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            use bevy::core_pipeline::{Core2d, Core3d};
+            use bevy::render::{Render, renderer::RenderGraph};
+            run_inline(
+                render.world_mut(),
+                [Render.intern(), RenderGraph.intern(), Core2d.intern(), Core3d.intern()],
+            );
         }
     }
     ui::frontend::install(app);
