@@ -2509,6 +2509,7 @@ pub fn draw(
     catalog: Res<sc_world::catalog::Catalog>,
     directory: Option<Res<crate::server_directory::Directory>>,
     portrait: Option<Res<sc_render::clothing_view::Presentation>>,
+    shaders: Option<Res<crate::client_options::ShaderLoading>>,
     busy_dialog: Option<Single<&mut sc_ui_hud::ui::panel_motion::Motion, With<BusyDialog>>>,
     mut menu_dialogs: Query<
         (Entity, &MenuDialog, &mut sc_ui_hud::ui::panel_motion::Motion),
@@ -2519,7 +2520,9 @@ pub fn draw(
 ) {
     sync_busy_dialog(
         &mut commands,
-        active_busy_key(&game, &browser, directory.as_deref()).map(|key| locale.text(key)),
+        active_busy_key(&game, &browser, directory.as_deref())
+            .or_else(|| shaders.is_some().then_some("ui-busy-loading-shaders"))
+            .map(|key| locale.text(key)),
         busy_dialog,
         &mut busy_labels,
     );
@@ -5056,6 +5059,15 @@ mod loading_tests {
         assert_eq!(label.0, expected);
         app.world_mut().resource_mut::<Browser>().worker = None;
         app.world_mut().resource_mut::<Browser>().worker_label = None;
+        app.insert_resource(crate::client_options::ShaderLoading::START);
+        app.update();
+        let label = app
+            .world_mut()
+            .query_filtered::<&Text, With<BusyLabel>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(label.0, app.world().resource::<I18n>().text("ui-busy-loading-shaders"));
+        app.world_mut().remove_resource::<crate::client_options::ShaderLoading>();
         app.update();
         let dialog = app
             .world_mut()

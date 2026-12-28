@@ -415,7 +415,45 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
     });
 }
 
+#[derive(Resource)]
+pub struct ShaderLoading(u8);
+
+impl ShaderLoading {
+    pub(crate) const START: Self = Self(2);
+}
+
+// Extraction sees the previous render's queue, so allow the new materials to
+// reach specialization before considering the switch complete.
+fn track_shader_loading(
+    mut main: ResMut<bevy::render::MainWorld>,
+    pipelines: Res<bevy::render::render_resource::PipelineCache>,
+    mut last: Local<Option<&'static str>>,
+) {
+    use sc_client::options::SHADERPACK;
+    let graphics = &main.resource::<Options>().graphics;
+    if graphics.slots().any(|(slot, _)| slot == SHADERPACK) {
+        let current = graphics.selected(SHADERPACK).id;
+        if last.replace(current).is_some_and(|old| old != current) {
+            main.insert_resource(ShaderLoading::START);
+            return;
+        }
+    }
+    if let Some(mut loading) = main.get_resource_mut::<ShaderLoading>() {
+        if pipelines.waiting_pipelines().next().is_some() {
+            *loading = ShaderLoading::START;
+        } else {
+            loading.0 -= 1;
+            if loading.0 == 0 {
+                main.remove_resource::<ShaderLoading>();
+            }
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
+    if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render.add_systems(bevy::render::ExtractSchedule, track_shader_loading);
+    }
     app.init_resource::<SaveFailures>()
         .init_resource::<ModSettingsState>()
         .init_resource::<sc_client::asset_pack::ResourcePacks>()

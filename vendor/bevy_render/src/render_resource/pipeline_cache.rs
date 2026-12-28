@@ -237,7 +237,7 @@ pub struct PipelineCache {
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
     /// If `true`, disables asynchronous pipeline compilation.
-    /// This has no effect on macOS, wasm, or without the `multi_threaded` feature.
+    /// This has no effect on wasm or without the `multi_threaded` feature.
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
@@ -393,9 +393,9 @@ impl PipelineCache {
         }
     }
 
-    /// Wait for a render pipeline to finish compiling on native platforms.
-    /// WebGPU can only check whether the pipeline has already finished, because
-    /// a pending browser promise needs the JavaScript event loop to make progress.
+    /// Wait for a render pipeline, except on WebGPU and macOS. Browser promises
+    /// need the event loop, and waiting for a new blit target on Metal can stall
+    /// presentation behind unrelated shader compilations in the same queue.
     #[inline]
     pub fn block_on_render_pipeline(&mut self, id: CachedRenderPipelineId) {
         if self.pipelines.len() <= id.id() {
@@ -404,9 +404,9 @@ impl PipelineCache {
 
         let state = &mut self.pipelines[id.id()].state;
         if let CachedPipelineState::Creating(task) = state {
-            #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+            #[cfg(any(target_os = "macos", all(target_arch = "wasm32", feature = "webgpu")))]
             let result = bevy_tasks::futures::check_ready(task);
-            #[cfg(not(all(target_arch = "wasm32", feature = "webgpu")))]
+            #[cfg(not(any(target_os = "macos", all(target_arch = "wasm32", feature = "webgpu"))))]
             let result = Some(bevy_tasks::block_on(task));
 
             if let Some(result) = result {
@@ -1189,11 +1189,7 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    not(target_os = "macos"),
-    feature = "multi_threaded"
-))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, PipelineCacheError>> + Send + 'static,
     sync: bool,
@@ -1227,11 +1223,7 @@ fn create_pipeline_task(
 
 #[cfg(all(
     not(all(target_arch = "wasm32", feature = "webgpu")),
-    any(
-        target_arch = "wasm32",
-        target_os = "macos",
-        not(feature = "multi_threaded")
-    )
+    any(target_arch = "wasm32", not(feature = "multi_threaded"))
 ))]
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, PipelineCacheError>> + Send + 'static,
