@@ -161,13 +161,14 @@ pub(super) fn install(
     ui::layout_updates::install(app);
     #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
     {
-        use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
-        if let Some(schedule) = app
-            .world_mut()
-            .resource_mut::<Schedules>()
-            .get_mut(Update)
-        {
-            schedule.set_executor(SingleThreadedExecutor::new());
+        // Dispatching short main-world systems to workers costs more than their
+        // parallelism saves. Queries, mesh jobs and the render app keep their pools.
+        use bevy::ecs::schedule::{ScheduleLabel, Schedules, SingleThreadedExecutor};
+        let mut schedules = app.world_mut().resource_mut::<Schedules>();
+        for label in [PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern()] {
+            if let Some(schedule) = schedules.get_mut(label) {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            }
         }
     }
     ui::frontend::install(app);

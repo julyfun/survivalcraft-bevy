@@ -318,34 +318,30 @@ fn spawn_preview_stage(
     }
 }
 
-type UnlayeredPreviewMesh<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, Option<&'static MeshMaterial3d<StandardMaterial>>),
-    (With<Mesh3d>, Without<RenderLayers>),
->;
+type UnlayeredPreviewMesh<'w, 's> =
+    Query<'w, 's, Has<MeshMaterial3d<StandardMaterial>>, (With<Mesh3d>, Without<RenderLayers>)>;
 
 fn apply_preview_layer(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    parents: Query<&ChildOf>,
-    models: Query<&PreviewModel>,
+    children: Query<&Children>,
+    models: Query<(Entity, &PreviewModel)>,
     meshes: UnlayeredPreviewMesh,
 ) {
-    for (e, mat) in &meshes {
-        let Some(model) = parents.iter_ancestors(e).find_map(|p| models.get(p).ok()) else {
-            continue;
-        };
-        commands.entity(e).insert(RenderLayers::layer(PREVIEW_LAYER));
-        if !model.texture.is_empty() && mat.is_some() {
-            let tex = assets.load(format!("imported/{}.png", model.texture));
-            let m = materials.add(StandardMaterial {
-                base_color_texture: Some(tex),
-                perceptual_roughness: 0.9,
-                ..default()
-            });
-            commands.entity(e).insert(MeshMaterial3d(m));
+    for (root, model) in &models {
+        for entity in children.iter_descendants(root) {
+            let Ok(has_material) = meshes.get(entity) else { continue };
+            commands.entity(entity).insert(RenderLayers::layer(PREVIEW_LAYER));
+            if !model.texture.is_empty() && has_material {
+                let tex = assets.load(format!("imported/{}.png", model.texture));
+                let m = materials.add(StandardMaterial {
+                    base_color_texture: Some(tex),
+                    perceptual_roughness: 0.9,
+                    ..default()
+                });
+                commands.entity(entity).insert(MeshMaterial3d(m));
+            }
         }
     }
 }

@@ -254,7 +254,7 @@ fn terrain_tag_channels_are_independent() {
 pub fn fade_chunks(
     air: Res<Presentation>,
     time: Res<Time<Real>>,
-    scene: Res<Landscape>,
+    mut scene: ResMut<Landscape>,
     mut materials: ResMut<Assets<HorizonMaterial>>,
     mut chunks: Query<(&mut MeshTag, &mut Visibility, Option<&mut VertexLight>), With<Mesh3d>>,
 ) {
@@ -269,7 +269,15 @@ pub fn fade_chunks(
     let now = time.elapsed_secs_f64();
     let advance = (ticks(now) - ticks(now - time.delta_secs_f64())) as u8;
 
-    for (&key, chunk) in &scene.meshes {
+    let scene = &mut *scene;
+    let backdrop = air.horizon.distance() > 0. && previous.is_some();
+    for (&key, chunk) in &mut scene.meshes {
+        let delta = eye - (key.as_vec2() * 16. + half);
+        let distance = delta.length();
+        let mut visible = distance <= input.visibility;
+        if !backdrop && chunk.settled == Some(visible) {
+            continue;
+        }
         let mut surfaces = chunk.surfaces().peekable();
         let Some(&(first, has_ground)) = surfaces.peek() else {
             continue;
@@ -278,9 +286,6 @@ pub fn fade_chunks(
             continue;
         };
         let hidden = *visibility == Visibility::Hidden;
-        let delta = eye - (key.as_vec2() * 16. + half);
-        let distance = delta.length();
-        let mut visible = distance <= input.visibility;
         let mut fade = fog_end(tag);
         if !visible {
             fade = 0.;
@@ -307,7 +312,7 @@ pub fn fade_chunks(
             };
             let limit = ((input.visibility - distance) * (255. / 16.)).round() as u8;
             let mut near = 255;
-            if (start < 255 || limit < 255) && scene.has_backdrop(key) {
+            if (start < 255 || limit < 255) && scene.horizon.has_backdrop(key) {
                 near = start.saturating_add(advance).min(limit);
                 visible = near != 0;
                 fade = if visible && near < 255 {
@@ -323,14 +328,17 @@ pub fn fade_chunks(
         } else {
             Visibility::Hidden
         };
+        let mut settled = fade == 0.;
         for (entity, _) in surfaces {
             let Ok((mut tag, mut visibility, light)) = chunks.get_mut(entity) else {
                 continue;
             };
             let weight = light.map_or(0, |mut l| l.weight(time.elapsed_secs()));
+            settled &= weight == 0;
             visibility.set_if_neq(target);
             tag.set_if_neq(terrain_tag(fade, weight));
         }
+        chunk.settled = settled.then_some(visible);
     }
     scene.set_mask(&mut materials, origin, mask);
 }

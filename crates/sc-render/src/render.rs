@@ -171,6 +171,8 @@ struct StreamState {
 
 #[derive(Default)]
 pub struct PublishedChunk {
+    /// Visibility after all surfaces have finished fading and relighting.
+    pub(crate) settled: Option<bool>,
     pub(crate) band: std::ops::Range<u16>,
     layers: BTreeMap<(LayerId, i32), Entity>,
 }
@@ -201,7 +203,7 @@ pub struct Landscape {
     pub has_lamps: bool,
     materials: BTreeMap<LayerId, Handle<TerrainMaterial>>,
     pub meshes: HashMap<IVec2, PublishedChunk>,
-    horizon: horizon::Horizon,
+    pub(crate) horizon: horizon::Horizon,
     jobs: MeshJobs,
     last_stream: Option<StreamState>,
     pack_water_shader: Option<Handle<Shader>>,
@@ -2467,6 +2469,7 @@ pub fn stream(
     let mut lamps_updated = false;
     for (k, batch) in scene.jobs.collect(&mut world, region) {
         let chunk = scene.meshes.entry(k).or_default();
+        chunk.settled = None;
         // collect rejects stale snapshots. Keep the displayed band until its replacement is ready.
         if batch.sections.is_empty() {
             chunk.band = world.chunks[&k].band.clone();

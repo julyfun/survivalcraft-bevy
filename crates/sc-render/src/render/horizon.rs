@@ -930,16 +930,6 @@ impl Landscape {
             .map(|m| (&m.mask, m.origin))
     }
 
-    pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
-        self.horizon
-            .visible
-            .iter()
-            .filter(|(_, e)| e.is_some())
-            .map(|(c, _)| c.covered_area(key))
-            .sum::<i32>()
-            >= 16 * 16
-    }
-
     pub(crate) fn set_mask(
         &self,
         materials: &mut Assets<HorizonMaterial>,
@@ -973,7 +963,7 @@ struct InFlight {
 }
 
 #[derive(Default)]
-pub(super) struct Horizon {
+pub(crate) struct Horizon {
     material: Handle<HorizonMaterial>,
     visible: Vec<(Coverage, Option<Entity>)>,
     fade: Option<Fade>,
@@ -993,6 +983,15 @@ pub(super) struct Horizon {
 }
 
 impl Horizon {
+    pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
+        self.visible
+            .iter()
+            .filter(|(_, e)| e.is_some())
+            .map(|(c, _)| c.covered_area(key))
+            .sum::<i32>()
+            >= 16 * 16
+    }
+
     fn drop_visible(&mut self, commands: &mut Commands) {
         self.distance = 0.;
         for (mut coverage, entity) in self.visible.drain(..) {
@@ -1546,6 +1545,21 @@ mod tests {
         for (sy, expected) in [(58, 0), (59, 255), (69, 255), (79, 255), (80, 0)] {
             assert_eq!(weight(&app, sy), expected);
         }
+
+        // A settled column must resume fading when the eye crosses the view radius.
+        let move_eye = |app: &mut App, x| {
+            let mut air = app.world_mut().resource_mut::<air_fog_view::Presentation>();
+            air.horizon = default();
+            air.input.as_mut().unwrap().eye[0] = x;
+            app.update();
+        };
+        move_eye(&mut app, 40.);
+        assert_eq!(app.world().resource::<Landscape>().meshes[&key].settled, Some(true));
+        move_eye(&mut app, 80.);
+        assert_eq!(app.world().get::<Visibility>(ground), Some(&Visibility::Hidden));
+        move_eye(&mut app, 40.);
+        assert_eq!(app.world().get::<Visibility>(ground), Some(&Visibility::Inherited));
+        assert_eq!(app.world().resource::<Landscape>().meshes[&key].settled, None);
     }
 
     #[test]
