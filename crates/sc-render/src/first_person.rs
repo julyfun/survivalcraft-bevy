@@ -6,6 +6,7 @@ use bevy::{
     camera::{CameraOutputMode, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
     render::render_resource::BlendState,
@@ -98,6 +99,12 @@ pub struct MiningOverlay {
     #[cfg(not(target_arch = "wasm32"))]
     warmup: Option<[Entity; 4]>,
 }
+
+// Keep first-person models in the sun layer without casting shadows into the world.
+fn overlay_mesh(mesh: Handle<Mesh>) -> impl Bundle {
+    (Mesh3d(mesh), RenderLayers::layer(LAYER), NotShadowCaster)
+}
+
 fn spawn_camera_attachments(
     commands: &mut Commands,
     camera: Entity,
@@ -125,19 +132,17 @@ fn spawn_camera_attachments(
     commands.spawn((
         ChildOf(camera),
         Hand,
-        Mesh3d(hand_mesh),
+        overlay_mesh(hand_mesh),
         MeshMaterial3d(hand_material),
         Transform::default(),
         Visibility::Visible,
-        RenderLayers::layer(LAYER),
     ));
     commands.spawn((
         ChildOf(camera),
         Held { needle: None },
-        Mesh3d::default(),
+        overlay_mesh(Handle::default()),
         MeshMaterial3d(held_material),
         Visibility::Hidden,
-        RenderLayers::layer(LAYER),
     ));
 }
 #[expect(
@@ -346,11 +351,10 @@ pub fn setup(
         let colored = meshes.add(crate::block_debris_view::warmup_mesh());
         let held = commands
             .spawn((
-                Mesh3d(colored.clone()),
+                overlay_mesh(colored.clone()),
                 MeshMaterial3d(held.clone()),
                 NoFrustumCulling,
                 Visibility::Hidden,
-                RenderLayers::layer(LAYER),
             ))
             .id();
         let drop = commands
@@ -594,9 +598,8 @@ pub fn update(
                     commands
                         .spawn((
                             ChildOf(held.0),
-                            Mesh3d(meshes.add(split_compass(&mut mesh))),
+                            overlay_mesh(meshes.add(split_compass(&mut mesh))),
                             held.4.clone(),
-                            RenderLayers::layer(LAYER),
                         ))
                         .id(),
                 );
