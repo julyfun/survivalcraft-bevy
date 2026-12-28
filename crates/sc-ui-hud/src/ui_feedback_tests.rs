@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn split_labels_use_an_even_outline_above_hotbar_and_inventory_icons() {
+    use crate::ui::text_effects::TextOutline;
+
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Node::default()).with_children(|p| {
+                cell(p, 0, 72.);
+                cell(p, 10, 72.);
+            });
+        });
+    app.update();
+    let world = app.world_mut();
+    let mut labels = world
+        .query_filtered::<&ZIndex, (With<SplitLabel>, With<TextOutline>, Without<TextShadow>)>();
+    assert_eq!(labels.iter(world).filter(|z| z.0 > 0).count(), 2);
+}
+
+#[test]
 fn dispensers_show_the_interaction_hand_without_a_separate_editor() {
     let hand = Some((
         Rect::new(567., 219., 580., 233.),

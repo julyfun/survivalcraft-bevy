@@ -497,6 +497,8 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         ));
         p.spawn((
             SplitLabel(i),
+            crate::ui::text_effects::TextOutline,
+            ZIndex(1),
             sc_i18n::i18n::Localized("ui-inventory-split"),
             crate::ui::text("Split", 12. * scale),
             TextColor(Color::srgb_u8(255, 64, 0)),
