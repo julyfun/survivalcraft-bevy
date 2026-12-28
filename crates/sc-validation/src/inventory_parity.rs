@@ -1,6 +1,5 @@
 //! Replay recorded inventory operation streams against Rust's real inventory.
-use sc_world::inventory::Inventory;
-use sc_world::item_damage;
+use sc_world::{inventory::Inventory, item_damage, weapon_editor::legacy_musket};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -100,21 +99,23 @@ pub fn verify() -> Result<Report, String> {
         }
     }
     for (i, d) in data.damage.into_iter().enumerate() {
-        let v = d.value as u32;
-        if (item_damage::get(v) != d.get
-            || item_damage::set(v, d.damage) != d.set as u32
-            || item_damage::damage(v, d.damage) != d.next as u32)
-            && report.differences.len() < 12
-        {
+        let v = legacy_musket(d.value as u32);
+        // Musket wear now occupies seven bits, including for out-of-range sample values.
+        let get = if v & 1023 == 212 { d.get & 127 } else { d.get };
+        let expected = (
+            get,
+            legacy_musket(d.set as u32),
+            legacy_musket(d.next as u32),
+        );
+        let actual = (
+            item_damage::get(v),
+            item_damage::set(v, d.damage),
+            item_damage::damage(v, d.damage),
+        );
+        if actual != expected && report.differences.len() < 12 {
             report.differences.push(format!(
-                "damage {i} value {v} +{}: get {}/{}, set {}/{}, next {}/{}",
+                "damage {i} value {v} +{}: (get, set, next) {actual:?}/{expected:?}",
                 d.damage,
-                item_damage::get(v),
-                d.get,
-                item_damage::set(v, d.damage),
-                d.set as u32,
-                item_damage::damage(v, d.damage),
-                d.next as u32
             ));
         }
     }

@@ -42,9 +42,8 @@ pub fn instruction(value: u32) -> Instruction {
 pub fn can_pull(value: u32) -> bool {
     value & 1023 == 200 && ((value >> 14) & 15 < 15 || (value >> 14) & 0xf0 == 0)
 }
-/// Convert frozen legacy musket bit layout (`bullet@4..8, wear@8..15`) to the contiguous layout.
-#[cfg(test)]
-pub(crate) fn legacy_musket(value: u32) -> u32 {
+/// Translate an original musket value to the packed layout with room for attachments.
+pub fn legacy_musket(value: u32) -> u32 {
     if value & 1023 != 212 {
         return value;
     }
