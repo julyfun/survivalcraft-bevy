@@ -610,7 +610,7 @@ impl Ring {
         surface: &Surface<'a>,
         seeds: &mut Seeds,
         scratch: &mut Scratch<'a>,
-    ) -> (Coverage, Option<Mesh>) {
+    ) -> (Coverage, Vec<Mesh>) {
         let revisions = self.dependencies(surface.tiles).collect();
         if self.grid.seed
             && !surface.flat
@@ -621,23 +621,51 @@ impl Ring {
                 plane.fill(pool, self, surface);
             }
         }
-        let (cells, quads) = self.build(surface, scratch, |grid, p| surface.at(grid, p, seeds));
+        // A ring encloses the camera, so its bounds alone can never reject
+        // the terrain behind it. Keep merged faces intact and bucket by center.
+        const SIDE: i32 = 4;
+        let mut parts: [Quads; (SIDE * SIDE) as usize] = std::array::from_fn(|_| Quads::default());
+        let radius = self.radius();
+        let cells = self.emit(
+            surface,
+            scratch,
+            |grid, p| surface.at(grid, p, seeds),
+            |p, size, face| {
+                let bin = (p + size / 2 + IVec2::splat(radius)) * SIDE / (2 * radius);
+                parts[(bin.x + bin.y * SIDE) as usize].push(surface, p, size, face);
+            },
+        );
         (
             Coverage {
                 ring: self,
                 revisions,
                 cells,
             },
-            quads.mesh(),
+            parts.into_iter().filter_map(Quads::mesh).collect(),
         )
     }
 
+    #[cfg(test)]
     fn build<'a>(
         self,
         surface: &Surface,
         scratch: &mut Scratch<'a>,
-        mut sample: impl FnMut(Grid, IVec2) -> Option<Column<'a>>,
+        sample: impl FnMut(Grid, IVec2) -> Option<Column<'a>>,
     ) -> (Vec<u32>, Quads) {
+        let mut quads = Quads::default();
+        let cells = self.emit(surface, scratch, sample, |p, size, face| {
+            quads.push(surface, p, size, face)
+        });
+        (cells, quads)
+    }
+
+    fn emit<'a>(
+        self,
+        surface: &Surface,
+        scratch: &mut Scratch<'a>,
+        mut sample: impl FnMut(Grid, IVec2) -> Option<Column<'a>>,
+        mut push: impl FnMut(IVec2, IVec2, Face),
+    ) -> Vec<u32> {
         let side = (2 * self.half) as usize;
         let Grid { step, center, .. } = self.grid;
         let origin = IVec2::splat(-self.radius());
@@ -672,14 +700,8 @@ impl Ring {
             }
         }
 
-        let mut quads = Quads::default();
         faces.merge(side, |i, w, h, face| {
-            quads.push(
-                surface,
-                offset(i),
-                IVec2::new(w as i32, h as i32) * step,
-                face,
-            )
+            push(offset(i), IVec2::new(w as i32, h as i32) * step, face)
         });
 
         // A coarse cell can straddle multiple chunks. At an interior cut
@@ -732,11 +754,11 @@ impl Ring {
                 }
                 faces.merge(edges.len() - 1, |i, w, _, face| {
                     let p = start + along * edges[i];
-                    quads.push(surface, p, along * (edges[i + w] - edges[i]), face);
+                    push(p, along * (edges[i + w] - edges[i]), face);
                 });
             }
         }
-        (std::mem::take(cells), quads)
+        std::mem::take(cells)
     }
 }
 
@@ -932,7 +954,7 @@ impl Landscape {
     }
 }
 
-type Batch = Vec<(Coverage, Option<Mesh>)>;
+type Batch = Vec<(Coverage, Vec<Mesh>)>;
 
 struct Fade {
     old: Vec<Entity>,
@@ -948,7 +970,7 @@ struct InFlight {
 #[derive(Default)]
 pub(crate) struct Horizon {
     material: Handle<HorizonMaterial>,
-    visible: Vec<(Coverage, Option<Entity>)>,
+    visible: Vec<(Coverage, Vec<Entity>)>,
     fade: Option<Fade>,
     distance: f32,
     limit: u16,
@@ -969,7 +991,7 @@ impl Horizon {
     pub(crate) fn has_backdrop(&self, key: IVec2) -> bool {
         self.visible
             .iter()
-            .filter(|(_, e)| e.is_some())
+            .filter(|(_, e)| !e.is_empty())
             .map(|(c, _)| c.covered_area(key))
             .sum::<i32>()
             >= 16 * 16
@@ -977,11 +999,11 @@ impl Horizon {
 
     fn drop_visible(&mut self, commands: &mut Commands) {
         self.distance = 0.;
-        for (mut coverage, entity) in self.visible.drain(..) {
+        for (mut coverage, entities) in self.visible.drain(..) {
             if coverage.cells.capacity() > self.spare_cells.capacity() {
                 self.spare_cells = std::mem::take(&mut coverage.cells);
             }
-            if let Some(e) = entity {
+            for e in entities {
                 commands.entity(e).despawn();
             }
         }
@@ -1113,7 +1135,7 @@ impl Horizon {
         for e in fade.old.drain(..) {
             commands.entity(e).despawn();
         }
-        for e in self.visible.iter().filter_map(|(_, e)| *e) {
+        for &e in self.visible.iter().flat_map(|(_, e)| e) {
             commands.entity(e).insert(MeshTag::default());
         }
         self.fade = None;
@@ -1121,12 +1143,14 @@ impl Horizon {
 
     fn replace(&mut self, commands: &mut Commands, plan: &[Ring], blend: bool) {
         let mut old = Vec::new();
-        self.visible.retain_mut(|(coverage, entity)| {
-            let keep = plan.contains(&coverage.ring);
-            if !keep && coverage.cells.capacity() > self.spare_cells.capacity() {
+        self.visible.retain_mut(|(coverage, entities)| {
+            if plan.contains(&coverage.ring) {
+                return true;
+            }
+            if coverage.cells.capacity() > self.spare_cells.capacity() {
                 self.spare_cells = std::mem::take(&mut coverage.cells);
             }
-            if !keep && let Some(e) = entity {
+            for e in entities {
                 if blend {
                     commands.entity(*e).insert(MeshTag::new(1));
                     old.push(*e);
@@ -1134,7 +1158,7 @@ impl Horizon {
                     commands.entity(*e).despawn();
                 }
             }
-            keep
+            false
         });
         self.fade = blend.then_some(Fade {
             old,
@@ -1199,32 +1223,35 @@ impl Horizon {
             let shifted = keep.len() + batch.len() == self.visible.len()
                 && batch.iter().all(|(next, mesh)| {
                     self.visible.iter().any(|(old, entity)| {
-                        entity.is_some() == mesh.is_some() && old.shifted_to(next)
+                        entity.is_empty() == mesh.is_empty() && old.shifted_to(next)
                     })
                 });
             let blend = !shifted
-                && (batch.iter().any(|(_, m)| m.is_some())
+                && (batch.iter().any(|(_, m)| !m.is_empty())
                     || self
                         .visible
                         .iter()
-                        .any(|(c, e)| e.is_some() && !keep.contains(&c.ring)));
+                        .any(|(c, e)| !e.is_empty() && !keep.contains(&c.ring)));
             self.replace(commands, &keep, blend);
         }
         if missing.is_empty() {
-            for (coverage, mesh) in batch {
+            for (coverage, parts) in batch {
                 let center = coverage.ring.grid.center;
-                let entity = mesh.map(|mesh| {
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(mesh)),
-                            MeshTag::new(if self.fade.is_some() { 2 } else { 0 }),
-                            MeshMaterial3d(self.material.clone()),
-                            Transform::from_xyz(center.x as f32, 0., center.y as f32),
-                            bevy::light::NotShadowCaster,
-                        ))
-                        .id()
-                });
-                self.visible.push((coverage, entity));
+                let entities = parts
+                    .into_iter()
+                    .map(|mesh| {
+                        commands
+                            .spawn((
+                                Mesh3d(meshes.add(mesh)),
+                                MeshTag::new(if self.fade.is_some() { 2 } else { 0 }),
+                                MeshMaterial3d(self.material.clone()),
+                                Transform::from_xyz(center.x as f32, 0., center.y as f32),
+                                bevy::light::NotShadowCaster,
+                            ))
+                            .id()
+                    })
+                    .collect();
+                self.visible.push((coverage, entities));
             }
             return;
         }
@@ -1278,7 +1305,8 @@ impl Horizon {
         let rings = self
             .visible
             .iter()
-            .filter_map(|(c, entity)| entity.map(|_| c.ring));
+            .filter(|(_, entities)| !entities.is_empty())
+            .map(|(c, _)| c.ring);
         let Some(mut ring) = rings.clone().find(|r| r.finer.is_none()) else {
             return 0.;
         };
@@ -1325,11 +1353,11 @@ pub fn update(
     if limit < horizon.limit {
         // No retiring server geometry after consent or range is withdrawn.
         horizon.task = None;
-        horizon.visible.retain(|(coverage, entity)| {
+        horizon.visible.retain(|(coverage, entities)| {
             if !coverage.revisions.keys().any(|(s, _)| *s == Source::Live) {
                 return true;
             }
-            if let Some(e) = entity {
+            for e in entities {
                 commands.entity(*e).despawn();
             }
             false
@@ -1596,23 +1624,26 @@ mod tests {
                     assert_eq!(pair[0].grid.center % pair[1].grid.step, IVec2::ZERO);
                     assert!(pair[1].finer == Some(pair[0].grid));
                 }
-                let mesh = outer
+                let meshes = outer
                     .mesh(
                         &surface(&geo, &Tiles::new()),
                         &mut Seeds::default().aligned(&plan),
                         &mut Scratch::default(),
                     )
-                    .1
-                    .unwrap();
-                assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-                assert!(mesh.count_vertices() < (2 * outer.half).pow(2) as usize);
-                let Some(Indices::U32(indices)) = mesh.indices() else {
-                    panic!()
-                };
-                assert_eq!(
-                    indices.iter().max().copied().unwrap() as usize + 1,
-                    mesh.count_vertices()
-                );
+                    .1;
+                assert!(!meshes.is_empty());
+                let vertices: usize = meshes.iter().map(Mesh::count_vertices).sum();
+                assert!(vertices < (2 * outer.half).pow(2) as usize);
+                for mesh in meshes {
+                    assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+                    let Some(Indices::U32(indices)) = mesh.indices() else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        indices.iter().max().copied().unwrap() as usize + 1,
+                        mesh.count_vertices()
+                    );
+                }
             }
         }
     }
@@ -2134,7 +2165,7 @@ mod tests {
                 .map(|r| r.mesh(&sampler, &mut seeds, &mut scratch))
                 .collect::<Batch>()
         };
-        let remaining = |batch: &[(Coverage, Option<Mesh>)], tiles: &Tiles| {
+        let remaining = |batch: &[(Coverage, Vec<Mesh>)], tiles: &Tiles| {
             let mut missing = plan.to_vec();
             for (coverage, _) in batch {
                 coverage.claim(&mut missing, live_only(tiles));
@@ -2176,7 +2207,7 @@ mod tests {
                     revisions: default(),
                     cells: default(),
                 },
-                None,
+                Vec::new(),
             ));
         }
         assert!(h.pending(&moved, live_only(&tiles)).1 == moved[..2]);
@@ -2280,7 +2311,7 @@ mod tests {
                 revisions: default(),
                 cells: vec![1; 8],
             },
-            Some(vis),
+            vec![vis],
         ));
         h.fade = Some(Fade {
             old: vec![old],
@@ -2299,7 +2330,7 @@ mod tests {
                     revisions: default(),
                     cells: default(),
                 },
-                None,
+                Vec::new(),
             )],
             inflight_seeds,
         )))));
@@ -2337,7 +2368,7 @@ mod tests {
                 revisions: default(),
                 cells: vec![1; 16],
             },
-            None,
+            Vec::new(),
         ));
         h.task = Some(make_task(executor.spawn(std::future::pending())));
         h.clear(&mut world.commands());
@@ -2360,11 +2391,11 @@ mod tests {
                     revisions: default(),
                     cells: default(),
                 },
-                Some(entity),
+                vec![entity],
             ));
         }
-        let kept = h.visible[0].1.unwrap();
-        let old = h.visible[1].1.unwrap();
+        let kept = h.visible[0].1[0];
+        let old = h.visible[1].1[0];
         h.replace(&mut world.commands(), &plan[..1], true);
         world.flush();
         assert_eq!(world.get::<MeshTag>(kept).unwrap().value, 0);
@@ -2394,7 +2425,7 @@ mod tests {
             plan.iter()
                 .map(|ring| {
                     let (coverage, mesh) = ring.mesh(&sampler, &mut seeds, &mut scratch);
-                    (coverage, mesh.map(|_| Entity::PLACEHOLDER))
+                    (coverage, vec![Entity::PLACEHOLDER; mesh.len()])
                 })
                 .collect()
         };
