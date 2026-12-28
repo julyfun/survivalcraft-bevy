@@ -256,191 +256,195 @@ pub fn column(world: &crate::terrain::Terrain, x: i32, z: i32) -> Shaft {
         world.weather.precipitation,
     )
 }
-pub fn verify() -> Result<serde_json::Value, String> {
-    #[derive(Deserialize, Serialize, PartialEq, Debug)]
-    struct Snapshot {
-        precipitation_start: f64,
-        precipitation_end: Option<f64>,
-        precipitation_ramp: f32,
-        precipitation: f32,
-        lightning: f32,
-        fog_start: f64,
-        fog_end: Option<f64>,
-        fog_ramp: f32,
-        fog_intensity: f32,
-        fog_progress: f32,
-        fog_seed: i32,
-        precipitation_started: bool,
-        fog_started: bool,
-        random: u64,
-    }
-    impl Snapshot {
-        fn sample(s: &State, time: f64) -> Self {
-            Self {
-                precipitation_start: s.precipitation_start,
-                precipitation_end: s.precipitation_end,
-                precipitation_ramp: s.precipitation_ramp,
-                precipitation: s.precipitation,
-                lightning: s.lightning,
-                fog_start: s.fog_start,
-                fog_end: s.fog_end,
-                fog_ramp: s.fog_ramp,
-                fog_intensity: s.fog_intensity,
-                fog_progress: s.fog_progress,
-                fog_seed: s.fog_seed,
-                precipitation_started: s.precipitation_started(time),
-                fog_started: s.fog_started(time),
-                random: s.random.state(),
-            }
-        }
-        fn apply(&self, s: &mut State) {
-            s.precipitation_start = self.precipitation_start;
-            s.precipitation_end = self.precipitation_end;
-            s.precipitation_ramp = self.precipitation_ramp;
-            s.precipitation = self.precipitation;
-            s.lightning = self.lightning;
-            s.fog_start = self.fog_start;
-            s.fog_end = self.fog_end;
-            s.fog_ramp = self.fog_ramp;
-            s.fog_intensity = self.fog_intensity;
-            s.fog_progress = self.fog_progress;
-            s.fog_seed = self.fog_seed;
-        }
-    }
-    #[derive(Deserialize)]
-    struct Frame {
-        elapsed: f64,
-        enabled: Option<bool>,
-        state: Snapshot,
-    }
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        seed: u32,
-        season: u8,
-        hard: bool,
-        dt: f32,
-        enabled: bool,
-        initial: Option<Snapshot>,
-        frames: Vec<Frame>,
-    }
-    #[derive(Deserialize)]
-    struct Query {
-        temperature: i32,
-        humidity: i32,
-        season_temperature: i32,
-        height: i32,
-        global_intensity: f32,
-        kind: u8,
-        intensity: f32,
-        y_limit: i32,
-    }
-    #[derive(Deserialize)]
-    struct Reference {
-        cases: Vec<Case>,
-        manual: Vec<Frame>,
-        manual_dt: f32,
-        manual_seed: u32,
-        queries: Vec<Query>,
-        loads: Vec<Load>,
-    }
-    #[derive(Deserialize)]
-    struct Load {
-        saved_precipitation: f32,
-        saved_fog_intensity: f32,
-        saved_fog_progress: f32,
-        loaded_precipitation: f32,
-        loaded_fog_intensity: f32,
-        loaded_fog_progress: f32,
-    }
-    let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        sc_core::test_fixtures::include_fixture_bytes!("weather24/reference.json.gz"),
-    ))
-    .map_err(|e| e.to_string())?;
-    let mut differences = Vec::new();
-    let mut frames = 0;
-    for case in &data.cases {
-        let mut state = State::new(case.seed);
-        state.hard = case.hard;
-        state.enabled = case.enabled;
-        if let Some(initial) = &case.initial {
-            initial.apply(&mut state);
-        }
-        for (i, frame) in case.frames.iter().enumerate() {
-            state.enabled = frame.enabled.unwrap_or(case.enabled);
-            state.update(frame.elapsed, case.dt, case.season);
-            frames += 1;
-            let actual = Snapshot::sample(&state, frame.elapsed);
-            if actual != frame.state && differences.len() < 20 {
-                differences.push(format!(
-                    "{} {i}: {actual:?} != {:?}",
-                    case.name, frame.state
-                ));
-            }
-        }
-    }
-    let mut state = State::new(data.manual_seed);
-    for (i, frame) in data.manual.iter().enumerate() {
-        match i {
-            0 | 180 => {
-                state.manual_precipitation_start(frame.elapsed);
-                state.manual_fog_start(frame.elapsed);
-            }
-            90 => {
-                state.manual_precipitation_end(frame.elapsed);
-                state.manual_fog_end(frame.elapsed);
-            }
-            _ => {}
-        }
-        state.update(frame.elapsed, data.manual_dt, 0);
-        let actual = Snapshot::sample(&state, frame.elapsed);
-        if actual != frame.state && differences.len() < 20 {
-            differences.push(format!("manual {i}: {actual:?} != {:?}", frame.state));
-        }
-    }
-    for (i, q) in data.queries.iter().enumerate() {
-        if shaft(
-            q.temperature,
-            q.humidity,
-            q.season_temperature,
-            0,
-            q.height,
-            q.global_intensity,
-        ) != (Shaft {
-            kind: q.kind,
-            intensity: q.intensity,
-            y_limit: q.y_limit,
-        }) && differences.len() < 20
-        {
-            differences.push(format!("shaft {i}"));
-        }
-    }
-    for (i, c) in data.loads.iter().enumerate() {
-        let mut state = State::new(42);
-        state.precipitation = c.saved_precipitation;
-        state.fog_intensity = c.saved_fog_intensity;
-        state.fog_progress = c.saved_fog_progress;
-        state.reload();
-        if state.precipitation != c.loaded_precipitation
-            || state.fog_intensity != c.loaded_fog_intensity
-            || state.fog_progress != c.loaded_fog_progress
-        {
-            differences.push(format!("load {i}"));
-        }
-    }
-    Ok(
-        serde_json::json!({"cases":data.cases.len(),"frames":frames,"manual_frames":data.manual.len(),"shaft_queries":data.queries.len(),"loads":data.loads.len(),"differences":differences}),
-    )
-}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn verify() -> Result<serde_json::Value, String> {
+        #[derive(Deserialize, Serialize, PartialEq, Debug)]
+        struct Snapshot {
+            precipitation_start: f64,
+            precipitation_end: Option<f64>,
+            precipitation_ramp: f32,
+            precipitation: f32,
+            lightning: f32,
+            fog_start: f64,
+            fog_end: Option<f64>,
+            fog_ramp: f32,
+            fog_intensity: f32,
+            fog_progress: f32,
+            fog_seed: i32,
+            precipitation_started: bool,
+            fog_started: bool,
+            random: u64,
+        }
+        impl Snapshot {
+            fn sample(s: &State, time: f64) -> Self {
+                Self {
+                    precipitation_start: s.precipitation_start,
+                    precipitation_end: s.precipitation_end,
+                    precipitation_ramp: s.precipitation_ramp,
+                    precipitation: s.precipitation,
+                    lightning: s.lightning,
+                    fog_start: s.fog_start,
+                    fog_end: s.fog_end,
+                    fog_ramp: s.fog_ramp,
+                    fog_intensity: s.fog_intensity,
+                    fog_progress: s.fog_progress,
+                    fog_seed: s.fog_seed,
+                    precipitation_started: s.precipitation_started(time),
+                    fog_started: s.fog_started(time),
+                    random: s.random.state(),
+                }
+            }
+            fn apply(&self, s: &mut State) {
+                s.precipitation_start = self.precipitation_start;
+                s.precipitation_end = self.precipitation_end;
+                s.precipitation_ramp = self.precipitation_ramp;
+                s.precipitation = self.precipitation;
+                s.lightning = self.lightning;
+                s.fog_start = self.fog_start;
+                s.fog_end = self.fog_end;
+                s.fog_ramp = self.fog_ramp;
+                s.fog_intensity = self.fog_intensity;
+                s.fog_progress = self.fog_progress;
+                s.fog_seed = self.fog_seed;
+            }
+        }
+        #[derive(Deserialize)]
+        struct Frame {
+            elapsed: f64,
+            enabled: Option<bool>,
+            state: Snapshot,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            seed: u32,
+            season: u8,
+            hard: bool,
+            dt: f32,
+            enabled: bool,
+            initial: Option<Snapshot>,
+            frames: Vec<Frame>,
+        }
+        #[derive(Deserialize)]
+        struct Query {
+            temperature: i32,
+            humidity: i32,
+            season_temperature: i32,
+            height: i32,
+            global_intensity: f32,
+            kind: u8,
+            intensity: f32,
+            y_limit: i32,
+        }
+        #[derive(Deserialize)]
+        struct Reference {
+            cases: Vec<Case>,
+            manual: Vec<Frame>,
+            manual_dt: f32,
+            manual_seed: u32,
+            queries: Vec<Query>,
+            loads: Vec<Load>,
+        }
+        #[derive(Deserialize)]
+        struct Load {
+            saved_precipitation: f32,
+            saved_fog_intensity: f32,
+            saved_fog_progress: f32,
+            loaded_precipitation: f32,
+            loaded_fog_intensity: f32,
+            loaded_fog_progress: f32,
+        }
+        let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
+            sc_core::test_fixtures::include_fixture_bytes!("weather24/reference.json.gz"),
+        ))
+        .map_err(|e| e.to_string())?;
+        let mut differences = Vec::new();
+        let mut frames = 0;
+        for case in &data.cases {
+            let mut state = State::new(case.seed);
+            state.hard = case.hard;
+            state.enabled = case.enabled;
+            if let Some(initial) = &case.initial {
+                initial.apply(&mut state);
+            }
+            for (i, frame) in case.frames.iter().enumerate() {
+                state.enabled = frame.enabled.unwrap_or(case.enabled);
+                state.update(frame.elapsed, case.dt, case.season);
+                frames += 1;
+                let actual = Snapshot::sample(&state, frame.elapsed);
+                if actual != frame.state && differences.len() < 20 {
+                    differences.push(format!(
+                        "{} {i}: {actual:?} != {:?}",
+                        case.name, frame.state
+                    ));
+                }
+            }
+        }
+        let mut state = State::new(data.manual_seed);
+        for (i, frame) in data.manual.iter().enumerate() {
+            match i {
+                0 | 180 => {
+                    state.manual_precipitation_start(frame.elapsed);
+                    state.manual_fog_start(frame.elapsed);
+                }
+                90 => {
+                    state.manual_precipitation_end(frame.elapsed);
+                    state.manual_fog_end(frame.elapsed);
+                }
+                _ => {}
+            }
+            state.update(frame.elapsed, data.manual_dt, 0);
+            let actual = Snapshot::sample(&state, frame.elapsed);
+            if actual != frame.state && differences.len() < 20 {
+                differences.push(format!("manual {i}: {actual:?} != {:?}", frame.state));
+            }
+        }
+        for (i, q) in data.queries.iter().enumerate() {
+            if shaft(
+                q.temperature,
+                q.humidity,
+                q.season_temperature,
+                0,
+                q.height,
+                q.global_intensity,
+            ) != (Shaft {
+                kind: q.kind,
+                intensity: q.intensity,
+                y_limit: q.y_limit,
+            }) && differences.len() < 20
+            {
+                differences.push(format!("shaft {i}"));
+            }
+        }
+        for (i, c) in data.loads.iter().enumerate() {
+            let mut state = State::new(42);
+            state.precipitation = c.saved_precipitation;
+            state.fog_intensity = c.saved_fog_intensity;
+            state.fog_progress = c.saved_fog_progress;
+            state.reload();
+            if state.precipitation != c.loaded_precipitation
+                || state.fog_intensity != c.loaded_fog_intensity
+                || state.fog_progress != c.loaded_fog_progress
+            {
+                differences.push(format!("load {i}"));
+            }
+        }
+        Ok(
+            serde_json::json!({"cases":data.cases.len(),"frames":frames,"manual_frames":data.manual.len(),"shaft_queries":data.queries.len(),"loads":data.loads.len(),"differences":differences}),
+        )
+    }
+
     #[test]
     fn original_weather_schedules_ramps_manual_and_columns() {
-        let r = super::verify().unwrap();
+        let r = verify().unwrap();
         assert_eq!(r["differences"], serde_json::json!([]), "{r}");
         for season in 0..4 {
             for hard in [false, true] {
-                let mut state = super::State::new(42);
+                let mut state = State::new(42);
                 state.hard = hard;
                 state.update(1., crate::protocol::DT, season);
                 assert!(
@@ -448,7 +452,7 @@ mod tests {
                     "Source first-storm intensity rejected for season {season}, hard {hard}"
                 );
                 let saved = serde_json::to_vec(&state).unwrap();
-                let loaded: super::State = serde_json::from_slice(&saved).unwrap();
+                let loaded: State = serde_json::from_slice(&saved).unwrap();
                 assert!(loaded.valid());
             }
         }
@@ -457,7 +461,7 @@ mod tests {
     #[test]
     fn precipitation_toggle_tracks_schedule_independently_of_intensity() {
         use super::Effect::Precipitation;
-        let mut state = super::State::new(7);
+        let mut state = State::new(7);
         state.toggle(Precipitation, 0.);
         assert!(state.view(0.).precipitation_started);
         assert_eq!(state.precipitation, 0.);
@@ -475,7 +479,7 @@ mod tests {
     #[test]
     fn manual_fog_toggle_handles_boundaries_and_view_state() {
         use super::Effect::Fog;
-        let mut state = super::State::new(7);
+        let mut state = State::new(7);
         assert!(state.view(0.).enabled);
         assert!(!state.view(0.).fog_started);
 

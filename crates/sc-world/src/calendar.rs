@@ -252,115 +252,119 @@ impl State {
         }
     }
 }
-pub fn verify() -> Result<serde_json::Value, String> {
-    #[derive(Deserialize)]
-    struct Lookup {
-        elapsed: f64,
-        state: View,
-    }
-    #[derive(Deserialize)]
-    struct Frame {
-        game_time: f64,
-        elapsed: f64,
-        state: View,
-    }
-    #[derive(Deserialize)]
-    struct Trace {
-        name: String,
-        initial_year: f32,
-        year_days: f32,
-        changing: bool,
-        dt: f32,
-        frames: Vec<Frame>,
-    }
-    #[derive(Deserialize)]
-    struct Cached {
-        elapsed: f64,
-        before_reload: View,
-        after_reload: View,
-    }
-    #[derive(Deserialize)]
-    struct Reference {
-        grid: Vec<View>,
-        lookups: Vec<Lookup>,
-        traces: Vec<Trace>,
-        cached: Vec<Cached>,
-    }
-    let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        sc_core::test_fixtures::include_fixture_bytes!("calendar24/reference.json.gz"),
-    ))
-    .map_err(|e| e.to_string())?;
-    let mut differences = Vec::new();
-    let mut frames = 0;
-    for (i, v) in data.grid.iter().enumerate() {
-        let mut s = State {
-            year: v.year,
-            ..Default::default()
-        };
-        s.reload();
-        if s.view(0.) != *v {
-            differences.push(format!("grid {i}: {:?} vs {v:?}", s.view(0.)));
-        }
-    }
-    for (i, l) in data.lookups.iter().enumerate() {
-        let v = &l.state;
-        let mut s = State {
-            year: v.year,
-            mode: v.mode,
-            offset: v.offset,
-            time_enabled: v.time_enabled,
-            ..Default::default()
-        };
-        s.reload();
-        if s.view(l.elapsed) != *v {
-            differences.push(format!("lookup {i}: {:?} vs {v:?}", s.view(l.elapsed)));
-        }
-    }
-    for t in &data.traces {
-        let mut s = State {
-            year: t.initial_year,
-            year_days: t.year_days,
-            changing: t.changing,
-            ..Default::default()
-        };
-        s.reload();
-        let mut elapsed = 0.;
-        for (i, f) in t.frames.iter().enumerate() {
-            elapsed += f64::from(t.dt);
-            s.update_at(f.game_time, t.dt);
-            if elapsed != f.elapsed || s.view(elapsed) != f.state {
-                differences.push(format!(
-                    "trace {} frame {i}: {:?} vs {:?}",
-                    t.name,
-                    s.view(elapsed),
-                    f.state
-                ));
-            }
-            frames += 1;
-        }
-    }
-    for (i, c) in data.cached.iter().enumerate() {
-        let mut s = State {
-            year: 0.625,
-            ..Default::default()
-        };
-        if s.view(c.elapsed) != c.before_reload {
-            differences.push(format!("cached {i} before"));
-        }
-        s.reload();
-        if s.view(c.elapsed) != c.after_reload {
-            differences.push(format!("cached {i} after"));
-        }
-    }
-    Ok(
-        serde_json::json!({"grid":data.grid.len(),"lookups":data.lookups.len(),"traces":data.traces.len(),"frames":frames,"reload_pairs":data.cached.len(),"differences":differences}),
-    )
-}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn verify() -> Result<serde_json::Value, String> {
+        #[derive(Deserialize)]
+        struct Lookup {
+            elapsed: f64,
+            state: View,
+        }
+        #[derive(Deserialize)]
+        struct Frame {
+            game_time: f64,
+            elapsed: f64,
+            state: View,
+        }
+        #[derive(Deserialize)]
+        struct Trace {
+            name: String,
+            initial_year: f32,
+            year_days: f32,
+            changing: bool,
+            dt: f32,
+            frames: Vec<Frame>,
+        }
+        #[derive(Deserialize)]
+        struct Cached {
+            elapsed: f64,
+            before_reload: View,
+            after_reload: View,
+        }
+        #[derive(Deserialize)]
+        struct Reference {
+            grid: Vec<View>,
+            lookups: Vec<Lookup>,
+            traces: Vec<Trace>,
+            cached: Vec<Cached>,
+        }
+        let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
+            sc_core::test_fixtures::include_fixture_bytes!("calendar24/reference.json.gz"),
+        ))
+        .map_err(|e| e.to_string())?;
+        let mut differences = Vec::new();
+        let mut frames = 0;
+        for (i, v) in data.grid.iter().enumerate() {
+            let mut s = State {
+                year: v.year,
+                ..Default::default()
+            };
+            s.reload();
+            if s.view(0.) != *v {
+                differences.push(format!("grid {i}: {:?} vs {v:?}", s.view(0.)));
+            }
+        }
+        for (i, l) in data.lookups.iter().enumerate() {
+            let v = &l.state;
+            let mut s = State {
+                year: v.year,
+                mode: v.mode,
+                offset: v.offset,
+                time_enabled: v.time_enabled,
+                ..Default::default()
+            };
+            s.reload();
+            if s.view(l.elapsed) != *v {
+                differences.push(format!("lookup {i}: {:?} vs {v:?}", s.view(l.elapsed)));
+            }
+        }
+        for t in &data.traces {
+            let mut s = State {
+                year: t.initial_year,
+                year_days: t.year_days,
+                changing: t.changing,
+                ..Default::default()
+            };
+            s.reload();
+            let mut elapsed = 0.;
+            for (i, f) in t.frames.iter().enumerate() {
+                elapsed += f64::from(t.dt);
+                s.update_at(f.game_time, t.dt);
+                if elapsed != f.elapsed || s.view(elapsed) != f.state {
+                    differences.push(format!(
+                        "trace {} frame {i}: {:?} vs {:?}",
+                        t.name,
+                        s.view(elapsed),
+                        f.state
+                    ));
+                }
+                frames += 1;
+            }
+        }
+        for (i, c) in data.cached.iter().enumerate() {
+            let mut s = State {
+                year: 0.625,
+                ..Default::default()
+            };
+            if s.view(c.elapsed) != c.before_reload {
+                differences.push(format!("cached {i} before"));
+            }
+            s.reload();
+            if s.view(c.elapsed) != c.after_reload {
+                differences.push(format!("cached {i} after"));
+            }
+        }
+        Ok(
+            serde_json::json!({"grid":data.grid.len(),"lookups":data.lookups.len(),"traces":data.traces.len(),"frames":frames,"reload_pairs":data.cached.len(),"differences":differences}),
+        )
+    }
+
     #[test]
     fn original_year_climate_clock_and_load_cache() {
-        let r = super::verify().unwrap();
+        let r = verify().unwrap();
         assert_eq!(r["differences"], serde_json::json!([]), "{r}");
     }
 }

@@ -203,221 +203,225 @@ pub fn select(
     }
     None
 }
-pub fn verify() -> Result<serde_json::Value, String> {
-    #[derive(Deserialize)]
-    struct Spec {
-        position: [f32; 3],
-        fire: bool,
-        player: bool,
-    }
-    #[derive(Deserialize)]
-    struct SampleBody {
-        input: Spec,
-        duration: Option<f32>,
-        strikes: Option<u64>,
-    }
-    #[derive(Deserialize)]
-    struct Sound {
-        name: String,
-        volume: f32,
-        pitch: f32,
-        time: f64,
-    }
-    #[derive(Deserialize)]
-    struct System {
-        particles: usize,
-    }
-    #[derive(Deserialize)]
-    struct Sample {
-        name: String,
-        seed: i32,
-        time: f64,
-        last: f64,
-        active: bool,
-        living: bool,
-        manual: bool,
-        target: [f32; 3],
-        listeners: Vec<[f32; 3]>,
-        cells: Vec<[i32; 4]>,
-        bodies: Vec<SampleBody>,
-        candidate_order: Vec<usize>,
-        random_after: u64,
-        accepted: bool,
-        sounds: Vec<Sound>,
-        explosions: Vec<crate::explosions::Request>,
-        systems: Vec<System>,
-    }
-    #[derive(Deserialize)]
-    struct Chunk {
-        key: [i32; 2],
-        ready: bool,
-    }
-    #[derive(Deserialize)]
-    struct Step {
-        time: f64,
-        random: u64,
-        position: Option<[f32; 3]>,
-        accepted: bool,
-    }
-    #[derive(Deserialize)]
-    struct Selection {
-        name: String,
-        seed: i32,
-        rain: f32,
-        intensity: f32,
-        busy: bool,
-        dt: f32,
-        chunks: Vec<Chunk>,
-        trace: Vec<Step>,
-    }
-    #[derive(Deserialize)]
-    struct Reference {
-        strikes: Vec<Sample>,
-        selections: Vec<Selection>,
-    }
 
-    let source: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        sc_core::test_fixtures::include_fixture_bytes!("lightning24/reference.json.gz"),
-    ))
-    .map_err(|e| e.to_string())?;
-    let mut differences = Vec::new();
-    let mut bodies = 0;
-    let mut accepted = 0;
-    for s in &source.strikes {
-        let mut state = State::new(s.seed as u32);
-        state.living = s.living;
-        state.last = s.last;
-        if s.active {
-            state.active = Some(View {
-                id: 1,
-                position: [5., 70., 8.],
-                brightness: 0.3,
-                started: 0.,
-                visual_seed: 0,
-                pitch: None,
-            });
-        }
-        let candidates: Vec<_> = s
-            .candidate_order
-            .iter()
-            .map(|&i| Body {
-                id: i as u64,
-                position: s.bodies[i].input.position,
-                fire: s.bodies[i].input.fire,
-                player: s.bodies[i].input.player,
-            })
-            .collect();
-        let leaves = s.cells.iter().any(|p| {
-            (-1..=1).contains(&p[0])
-                && (64..=66).contains(&p[1])
-                && (-1..=1).contains(&p[2])
-                && crate::block_properties::is_leaf(p[3] as u32)
-        });
-        let distance = listener_distance(s.target, s.listeners.iter().copied());
-        let out = state.make(Context {
-            time: s.time,
-            target: s.target,
-            manual: s.manual,
-            listener_distance: distance,
-            bodies: &candidates,
-            leaves,
-            value: 3,
-        });
-        if out.is_some() != s.accepted || state.random.state() != s.random_after {
-            differences.push(format!("{} admission/RNG", s.name));
-        }
-        if let Some(out) = out {
-            accepted += 1;
-            for (i, b) in s.bodies.iter().enumerate() {
-                bodies += 1;
-                let duration = out
-                    .burns
-                    .iter()
-                    .find(|(id, _)| *id == i as u64)
-                    .map_or(0., |(_, v)| *v);
-                if b.duration.is_some_and(|v| v != duration)
-                    || b.strikes
-                        .is_some_and(|n| n != u64::from(out.stats.contains(&(i as u64))))
-                {
-                    differences.push(format!("{} body {i}", s.name));
-                }
-            }
-            let expected = out.pressure.map(|pressure| crate::explosions::Request {
-                cell: [
-                    s.target[0].floor() as i32,
-                    s.target[1].floor() as i32 + 1,
-                    s.target[2].floor() as i32,
-                ],
-                pressure,
-                incendiary: false,
-                silent: true,
-            });
-            if s.explosions != expected.into_iter().collect::<Vec<_>>()
-                || s.systems.iter().map(|v| v.particles).sum::<usize>()
-                    != if out.debris { 125 } else { 0 }
-            {
-                differences.push(format!("{} explosion/debris", s.name));
-            }
-            if let Some((near, volume, delay)) = thunder(distance) {
-                if s.sounds.len() != 1
-                    || s.sounds[0].name
-                        != format!("Audio/Thunder{}/Probe", if near { "Near" } else { "Far" })
-                    || s.sounds[0].volume != volume
-                    || Some(s.sounds[0].pitch) != out.view.pitch
-                    || s.sounds[0].time != s.time + f64::from(delay)
-                {
-                    differences.push(format!("{} thunder", s.name));
-                }
-            } else if !s.sounds.is_empty() {
-                differences.push(format!("{} unwanted thunder", s.name));
-            }
-        }
-    }
-    let mut selection_steps = 0;
-    let mut selected = 0;
-    for s in &source.selections {
-        let mut random = Random::new(s.seed as u32);
-        let chunks: Vec<_> = s.chunks.iter().map(|c| (c.key, c.ready)).collect();
-        for (i, t) in s.trace.iter().enumerate() {
-            selection_steps += 1;
-            let p = select(
-                &mut random,
-                s.rain,
-                s.intensity,
-                t.time,
-                s.dt,
-                &chunks,
-                |x, z| {
-                    if x == 4 && z == 5 {
-                        90
-                    } else if chunks.iter().any(|(k, _)| *k == [x >> 4, z >> 4]) {
-                        64
-                    } else {
-                        0
-                    }
-                },
-            );
-            selected += usize::from(p.is_some());
-            let position = if s.busy { Some([5., 70., 8.]) } else { p };
-            if random.state() != t.random
-                || position != t.position
-                || (p.is_some() && !s.busy) != t.accepted
-            {
-                differences.push(format!("{} selection {i}", s.name));
-            }
-        }
-    }
-    let count = differences.len();
-    differences.truncate(20);
-    Ok(
-        serde_json::json!({"strikes":source.strikes.len(),"accepted":accepted,"body_checks":bodies,"selection_steps":selection_steps,"selected":selected,"difference_count":count,"differences":differences}),
-    )
-}
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn verify() -> Result<serde_json::Value, String> {
+        #[derive(Deserialize)]
+        struct Spec {
+            position: [f32; 3],
+            fire: bool,
+            player: bool,
+        }
+        #[derive(Deserialize)]
+        struct SampleBody {
+            input: Spec,
+            duration: Option<f32>,
+            strikes: Option<u64>,
+        }
+        #[derive(Deserialize)]
+        struct Sound {
+            name: String,
+            volume: f32,
+            pitch: f32,
+            time: f64,
+        }
+        #[derive(Deserialize)]
+        struct System {
+            particles: usize,
+        }
+        #[derive(Deserialize)]
+        struct Sample {
+            name: String,
+            seed: i32,
+            time: f64,
+            last: f64,
+            active: bool,
+            living: bool,
+            manual: bool,
+            target: [f32; 3],
+            listeners: Vec<[f32; 3]>,
+            cells: Vec<[i32; 4]>,
+            bodies: Vec<SampleBody>,
+            candidate_order: Vec<usize>,
+            random_after: u64,
+            accepted: bool,
+            sounds: Vec<Sound>,
+            explosions: Vec<crate::explosions::Request>,
+            systems: Vec<System>,
+        }
+        #[derive(Deserialize)]
+        struct Chunk {
+            key: [i32; 2],
+            ready: bool,
+        }
+        #[derive(Deserialize)]
+        struct Step {
+            time: f64,
+            random: u64,
+            position: Option<[f32; 3]>,
+            accepted: bool,
+        }
+        #[derive(Deserialize)]
+        struct Selection {
+            name: String,
+            seed: i32,
+            rain: f32,
+            intensity: f32,
+            busy: bool,
+            dt: f32,
+            chunks: Vec<Chunk>,
+            trace: Vec<Step>,
+        }
+        #[derive(Deserialize)]
+        struct Reference {
+            strikes: Vec<Sample>,
+            selections: Vec<Selection>,
+        }
+
+        let source: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
+            sc_core::test_fixtures::include_fixture_bytes!("lightning24/reference.json.gz"),
+        ))
+        .map_err(|e| e.to_string())?;
+        let mut differences = Vec::new();
+        let mut bodies = 0;
+        let mut accepted = 0;
+        for s in &source.strikes {
+            let mut state = State::new(s.seed as u32);
+            state.living = s.living;
+            state.last = s.last;
+            if s.active {
+                state.active = Some(View {
+                    id: 1,
+                    position: [5., 70., 8.],
+                    brightness: 0.3,
+                    started: 0.,
+                    visual_seed: 0,
+                    pitch: None,
+                });
+            }
+            let candidates: Vec<_> = s
+                .candidate_order
+                .iter()
+                .map(|&i| Body {
+                    id: i as u64,
+                    position: s.bodies[i].input.position,
+                    fire: s.bodies[i].input.fire,
+                    player: s.bodies[i].input.player,
+                })
+                .collect();
+            let leaves = s.cells.iter().any(|p| {
+                (-1..=1).contains(&p[0])
+                    && (64..=66).contains(&p[1])
+                    && (-1..=1).contains(&p[2])
+                    && crate::block_properties::is_leaf(p[3] as u32)
+            });
+            let distance = listener_distance(s.target, s.listeners.iter().copied());
+            let out = state.make(Context {
+                time: s.time,
+                target: s.target,
+                manual: s.manual,
+                listener_distance: distance,
+                bodies: &candidates,
+                leaves,
+                value: 3,
+            });
+            if out.is_some() != s.accepted || state.random.state() != s.random_after {
+                differences.push(format!("{} admission/RNG", s.name));
+            }
+            if let Some(out) = out {
+                accepted += 1;
+                for (i, b) in s.bodies.iter().enumerate() {
+                    bodies += 1;
+                    let duration = out
+                        .burns
+                        .iter()
+                        .find(|(id, _)| *id == i as u64)
+                        .map_or(0., |(_, v)| *v);
+                    if b.duration.is_some_and(|v| v != duration)
+                        || b.strikes
+                            .is_some_and(|n| n != u64::from(out.stats.contains(&(i as u64))))
+                    {
+                        differences.push(format!("{} body {i}", s.name));
+                    }
+                }
+                let expected = out.pressure.map(|pressure| crate::explosions::Request {
+                    cell: [
+                        s.target[0].floor() as i32,
+                        s.target[1].floor() as i32 + 1,
+                        s.target[2].floor() as i32,
+                    ],
+                    pressure,
+                    incendiary: false,
+                    silent: true,
+                });
+                if s.explosions != expected.into_iter().collect::<Vec<_>>()
+                    || s.systems.iter().map(|v| v.particles).sum::<usize>()
+                        != if out.debris { 125 } else { 0 }
+                {
+                    differences.push(format!("{} explosion/debris", s.name));
+                }
+                if let Some((near, volume, delay)) = thunder(distance) {
+                    if s.sounds.len() != 1
+                        || s.sounds[0].name
+                            != format!("Audio/Thunder{}/Probe", if near { "Near" } else { "Far" })
+                        || s.sounds[0].volume != volume
+                        || Some(s.sounds[0].pitch) != out.view.pitch
+                        || s.sounds[0].time != s.time + f64::from(delay)
+                    {
+                        differences.push(format!("{} thunder", s.name));
+                    }
+                } else if !s.sounds.is_empty() {
+                    differences.push(format!("{} unwanted thunder", s.name));
+                }
+            }
+        }
+        let mut selection_steps = 0;
+        let mut selected = 0;
+        for s in &source.selections {
+            let mut random = Random::new(s.seed as u32);
+            let chunks: Vec<_> = s.chunks.iter().map(|c| (c.key, c.ready)).collect();
+            for (i, t) in s.trace.iter().enumerate() {
+                selection_steps += 1;
+                let p = select(
+                    &mut random,
+                    s.rain,
+                    s.intensity,
+                    t.time,
+                    s.dt,
+                    &chunks,
+                    |x, z| {
+                        if x == 4 && z == 5 {
+                            90
+                        } else if chunks.iter().any(|(k, _)| *k == [x >> 4, z >> 4]) {
+                            64
+                        } else {
+                            0
+                        }
+                    },
+                );
+                selected += usize::from(p.is_some());
+                let position = if s.busy { Some([5., 70., 8.]) } else { p };
+                if random.state() != t.random
+                    || position != t.position
+                    || (p.is_some() && !s.busy) != t.accepted
+                {
+                    differences.push(format!("{} selection {i}", s.name));
+                }
+            }
+        }
+        let count = differences.len();
+        differences.truncate(20);
+        Ok(
+            serde_json::json!({"strikes":source.strikes.len(),"accepted":accepted,"body_checks":bodies,"selection_steps":selection_steps,"selected":selected,"difference_count":count,"differences":differences}),
+        )
+    }
+
     #[test]
     fn original_lightning_strike_outcomes() {
-        let r = super::verify().unwrap();
+        let r = verify().unwrap();
         assert_eq!(r["difference_count"], 0, "{r}");
     }
 }

@@ -123,40 +123,8 @@ pub fn verify_faces() -> Result<serde_json::Value, String> {
         serde_json::json!({"registered_blocks":source.face_profiles.len(),"source_calls":source.face_profiles.len()*262144*6,"source_invalid_index_exceptions":invalid,"replayed_period_queries":queries,"differences":differences}),
     )
 }
-pub fn verify_device() -> Result<serde_json::Value, String> {
-    #[derive(Deserialize)]
-    struct Sample {
-        input: f32,
-        volume: f32,
-        pitch: f32,
-    }
-    #[derive(Deserialize)]
-    struct Reference {
-        cases: Vec<Sample>,
-    }
-    let source: Reference =
-        serde_json::from_slice(sc_core::test_fixtures::include_json!("ladders24/device.json"))
-            .map_err(|e| e.to_string())?;
-    let mut differences = Vec::new();
-    for (i, s) in source.cases.iter().enumerate() {
-        if crate::material_audio::engine_volume(s.input) != s.volume
-            || crate::material_audio::engine_pitch(s.input) != s.pitch
-        {
-            differences.push(i);
-        }
-    }
-    Ok(
-        serde_json::json!({"setter_pairs":source.cases.len(),"differences":differences,"original_device_playback":false}),
-    )
-}
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn original_audio_device_volume_and_pitch_setters() {
-        let report = super::verify_device().unwrap();
-        assert_eq!(report["differences"], serde_json::json!([]), "{report}");
-    }
-
     #[test]
     fn original_packed_face_transparency_periods() {
         let report = super::verify_faces().unwrap();

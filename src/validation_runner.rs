@@ -286,7 +286,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             "--verify-ladders" => {
                 let mut report = ladder_parity::verify()?;
                 report["faces"] = ladders::verify_faces()?;
-                report["device"] = ladders::verify_device()?;
+                report["device"] = ladder_parity::verify_device()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([])
                     || report["faces"]["differences"] != serde_json::json!([])
@@ -366,8 +366,13 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            #[cfg(not(target_arch = "wasm32"))]
             "--verify-death-effects" => {
-                let report = serde_json::json!({"loot":loot::verify()?,"kill":kill_particles::verify()?,"corpse":corpse_pose::verify()?});
+                let report = serde_json::json!({
+                    "loot": loot_parity::verify()?,
+                    "kill": kill_particles::verify()?,
+                    "corpse": corpse_pose_parity::verify()?,
+                });
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["loot"]["differences"] != serde_json::json!([])
                     || report["kill"]["differences"] != serde_json::json!([])
@@ -548,7 +553,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "--verify-footsteps" => {
-                let report = footsteps::verify()?;
+                let report = footsteps_parity::verify()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
                     return Err("Original footsteps mismatch".into());
@@ -558,7 +563,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             "--verify-material-audio" => {
                 let impact = material_audio::verify()?;
                 let queue = audio_queue::verify()?;
-                let pitch = material_audio::verify_pitch()?;
+                let pitch = material_audio_parity::verify_pitch()?;
                 let report = serde_json::json!({"impact":impact,"queue":queue,"pitch":pitch});
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["impact"]["difference_count"] != 0
@@ -576,7 +581,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--verify-block-debris" => {
-                let report = block_debris::verify()?;
+                let report = block_debris_parity::verify()?;
                 let factories = block_properties::verify()?;
                 let drawing = block_debris_view::verify()?;
                 println!(
@@ -594,8 +599,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--verify-miner" => {
-                let timing = miner::verify()?;
-                let times = miner::verify_dig_time()?;
+                let timing = miner_parity::verify()?;
+                let times = miner_parity::verify_dig_time()?;
                 let report = serde_json::json!({"timing":timing,"dig_times":times});
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !report["timing"]["differences"]
