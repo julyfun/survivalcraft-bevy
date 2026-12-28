@@ -20,18 +20,16 @@ pub struct HumanModel {
 
 pub(crate) type ParsedModels = (BTreeMap<String, HumanModel>, BTreeMap<String, Shapeshift>);
 
-pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<ParsedModels, String> {
-    let by = crate::body_profile::guid_index(doc);
+pub(crate) fn from_database(
+    db: &crate::body_profile::EntityDatabase<'_, '_>,
+) -> Result<ParsedModels, String> {
     let mut humans = BTreeMap::new();
     let mut shapeshifters = BTreeMap::new();
-    for entity in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
+    for entity in db.entities() {
         let name = entity.attribute("Name").ok_or("Unnamed entity template")?;
-        let human = crate::body_profile::component(entity, "HumanModel", &by, 0)?;
+        let human = db.component(entity, "HumanModel")?;
         if !human.is_empty() {
-            let number = |key| crate::bird_profile::number(&human, key);
+            let number = |key| crate::body_profile::number(&human, key);
             humans.insert(
                 name.to_owned(),
                 HumanModel {
@@ -41,11 +39,11 @@ pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<ParsedModel
                 },
             );
         }
-        let mut values = crate::body_profile::component(entity, "Shapeshifter", &by, 0)?;
+        let mut values = db.component(entity, "Shapeshifter")?;
         if values.is_empty() {
             continue;
         }
-        let probability = crate::bird_profile::number(&values, "Probability")?;
+        let probability = crate::body_profile::number(&values, "Probability")?;
         if probability > 1. {
             return Err(format!("Invalid {name}.Probability"));
         }

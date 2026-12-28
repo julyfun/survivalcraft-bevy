@@ -96,7 +96,7 @@ fn parameters(node: Node, by: &HashMap<&str, Node>, depth: usize) -> Result<Valu
     }
     Ok(result)
 }
-pub fn component(
+fn component(
     node: Node,
     name: &str,
     by: &HashMap<&str, Node>,
@@ -123,26 +123,80 @@ pub fn component(
     }
     Ok(result)
 }
-pub(crate) fn guid_index<'a, 'input>(
-    doc: &'a Document<'input>,
-) -> HashMap<&'a str, Node<'a, 'input>> {
-    doc.descendants()
-        .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
-        .collect()
+
+pub(crate) struct EntityDatabase<'a, 'input> {
+    entities: Vec<Node<'a, 'input>>,
+    by_guid: HashMap<&'a str, Node<'a, 'input>>,
 }
 
-pub fn load_from_database(doc: &Document<'_>) -> Result<BTreeMap<String, BodyProfile>, String> {
-    let by = guid_index(doc);
+impl<'a, 'input> EntityDatabase<'a, 'input> {
+    pub(crate) fn new(doc: &'a Document<'input>) -> Self {
+        let mut entities = Vec::new();
+        let mut by_guid = HashMap::new();
+        for node in doc.descendants() {
+            if node.has_tag_name("EntityTemplate") {
+                entities.push(node);
+            }
+            if let Some(id) = node.attribute("Guid") {
+                by_guid.insert(id, node);
+            }
+        }
+        Self { entities, by_guid }
+    }
+
+    pub(crate) fn entities(&self) -> impl Iterator<Item = Node<'a, 'input>> + '_ {
+        self.entities.iter().copied()
+    }
+
+    pub(crate) fn component(&self, node: Node, name: &str) -> Result<Values, String> {
+        component(node, name, &self.by_guid, 0)
+    }
+}
+
+pub(crate) fn number(values: &Values, key: &str) -> Result<f32, String> {
+    let value = values
+        .get(key)
+        .ok_or_else(|| format!("Model property {key} is missing"))?
+        .parse::<f32>()
+        .map_err(|error| format!("Invalid model property {key}: {error}"))?;
+    if !value.is_finite() || value < 0. {
+        return Err(format!(
+            "Model property {key} must be finite and nonnegative"
+        ));
+    }
+    Ok(value)
+}
+pub(crate) fn size(values: &Values) -> Result<[f32; 3], String> {
+    let values = values
+        .get("BoxSize")
+        .ok_or("Model BoxSize is missing")?
+        .split(',')
+        .map(|value| {
+            value
+                .trim()
+                .parse::<f32>()
+                .map_err(|error| format!("Invalid model BoxSize: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let size: [f32; 3] = values
+        .try_into()
+        .map_err(|_| "Model BoxSize must have three dimensions")?;
+    if size.iter().any(|value| !value.is_finite() || *value <= 0.) {
+        return Err("Model BoxSize dimensions must be finite and positive".into());
+    }
+    Ok(size)
+}
+
+pub(crate) fn load_from_database(
+    db: &EntityDatabase<'_, '_>,
+) -> Result<BTreeMap<String, BodyProfile>, String> {
     let mut profiles = BTreeMap::new();
-    for entity in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
-        let body = component(entity, "Body", &by, 0)?;
+    for entity in db.entities() {
+        let body = db.component(entity, "Body")?;
         if body.get("Class").map(String::as_str) != Some("Game.ComponentBody") {
             continue;
         }
-        let loco = component(entity, "Locomotion", &by, 0)?;
+        let loco = db.component(entity, "Locomotion")?;
         let parse = |values: &Values, key: &str, default: f32| -> Result<f32, String> {
             values.get(key).map_or(Ok(default), |v| {
                 v.parse().map_err(|_| format!("Invalid body profile {key}"))
@@ -199,19 +253,24 @@ pub fn load_from_database(doc: &Document<'_>) -> Result<BTreeMap<String, BodyPro
 
 pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
     let doc = Document::parse(xml).map_err(|e| e.to_string())?;
-    load_from_database(&doc)
+    load_from_database(&EntityDatabase::new(&doc))
 }
 
-pub(crate) fn player_look_speed(doc: &Document<'_>) -> Result<f32, String> {
-    let by = guid_index(doc);
-    let player = doc
-        .descendants()
-        .find(|n| n.has_tag_name("EntityTemplate") && n.attribute("Name") == Some("Player"))
+pub(crate) fn player_look_speed(db: &EntityDatabase<'_, '_>) -> Result<f32, String> {
+    let player = db
+        .entities()
+        .find(|n| n.attribute("Name") == Some("Player"))
         .ok_or("Missing original Player template")?;
-    let values = component(player, "Locomotion", &by, 0)?;
+    let values = db.component(player, "Locomotion")?;
     values
         .get("LookSpeed")
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v >= 0.)
         .ok_or_else(|| "Invalid original Player locomotion LookSpeed".into())
+}
+
+#[test]
+fn model_size_rejects_nonfinite_dimensions() {
+    let sizes = Values::from([("BoxSize".into(), "1,NaN,2".into())]);
+    assert!(size(&sizes).is_err());
 }

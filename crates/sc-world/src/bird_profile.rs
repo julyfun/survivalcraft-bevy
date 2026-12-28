@@ -1,29 +1,20 @@
 //! Validated immutable inherited bird model properties.
 use crate::bird_model::Profile;
-use std::collections::{BTreeMap, HashMap};
+use crate::body_profile::{EntityDatabase, number, size};
+use std::collections::BTreeMap;
 pub type Profiles = BTreeMap<String, Profile>;
 pub fn from_xml(xml: &str, bones: &str) -> Result<Profiles, String> {
     let doc = roxmltree::Document::parse(xml)
         .map_err(|error| format!("Invalid bird model database: {error}"))?;
-    from_database(&doc, bones)
+    from_database(&EntityDatabase::new(&doc), bones)
 }
 
-pub fn from_database(
-    doc: &roxmltree::Document<'_>,
-    bones: &str,
-) -> Result<Profiles, String> {
+pub(crate) fn from_database(db: &EntityDatabase<'_, '_>, bones: &str) -> Result<Profiles, String> {
     let wings: BTreeMap<String, bool> = serde_json::from_str(bones)
         .map_err(|error| format!("Invalid bird bone catalog: {error}"))?;
-    let by: HashMap<_, _> = doc
-        .descendants()
-        .filter_map(|node| node.attribute("Guid").map(|id| (id, node)))
-        .collect();
     let mut result = BTreeMap::new();
-    for entity in doc
-        .descendants()
-        .filter(|node| node.has_tag_name("EntityTemplate"))
-    {
-        let model = crate::body_profile::component(entity, "BirdModel", &by, 0)?;
+    for entity in db.entities() {
+        let model = db.component(entity, "BirdModel")?;
         let Some(path) = model.get("ModelName").filter(|name| !name.is_empty()) else {
             continue;
         };
@@ -31,8 +22,8 @@ pub fn from_database(
             .strip_prefix("Models/")
             .ok_or("Bird model path must start with Models/")?
             .to_owned();
-        let motion = crate::body_profile::component(entity, "Locomotion", &by, 0)?;
-        let body = crate::body_profile::component(entity, "Body", &by, 0)?;
+        let motion = db.component(entity, "Locomotion")?;
+        let body = db.component(entity, "Body")?;
         let profile = Profile {
             wings: *wings
                 .get(&name)
@@ -54,37 +45,4 @@ pub fn from_database(
         );
     }
     Ok(result)
-}
-pub fn number(values: &BTreeMap<String, String>, key: &str) -> Result<f32, String> {
-    let value = values
-        .get(key)
-        .ok_or_else(|| format!("Model property {key} is missing"))?
-        .parse::<f32>()
-        .map_err(|error| format!("Invalid model property {key}: {error}"))?;
-    if !value.is_finite() || value < 0. {
-        return Err(format!(
-            "Model property {key} must be finite and nonnegative"
-        ));
-    }
-    Ok(value)
-}
-pub fn size(values: &BTreeMap<String, String>) -> Result<[f32; 3], String> {
-    let values = values
-        .get("BoxSize")
-        .ok_or("Model BoxSize is missing")?
-        .split(',')
-        .map(|value| {
-            value
-                .trim()
-                .parse::<f32>()
-                .map_err(|error| format!("Invalid model BoxSize: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let size: [f32; 3] = values
-        .try_into()
-        .map_err(|_| "Model BoxSize must have three dimensions")?;
-    if size.iter().any(|value| !value.is_finite() || *value <= 0.) {
-        return Err("Model BoxSize dimensions must be finite and positive".into());
-    }
-    Ok(size)
 }

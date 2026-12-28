@@ -15,8 +15,8 @@ use sc_world::{
         JoinAccess, DEFAULT_MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
         valid_max_players,
     },
-    world_browser::{PlayerOption, Settings, TEXT_LIMIT, format_size},
-    world_rules::Mode,
+    world_browser::{PlayerOption, Settings, format_size},
+    world_rules::{MAX_WORLD_TEXT_LEN, Mode},
 };
 use sc_world::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
 use sc_sim::authority::edit::PlayerEdit;
@@ -948,12 +948,12 @@ impl Field {
 
     fn limit(self) -> usize {
         match self {
-            Self::Name | Self::Seed => TEXT_LIMIT,
+            Self::Name | Self::Seed => MAX_WORLD_TEXT_LEN,
             Self::Address => 64,
             Self::PlayerName => MAX_PLAYER_NAME_LEN,
             Self::CharacterKey => 96,
             Self::Password | Self::JoinPassword => MAX_PASSWORD_LEN,
-            Self::MaxPlayers => TEXT_LIMIT,
+            Self::MaxPlayers => 32,
             Self::BalanceMelee
             | Self::BalanceHack
             | Self::BalanceShovel

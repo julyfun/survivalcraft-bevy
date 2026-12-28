@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
 pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
-pub const TEXT_LIMIT: usize = 32;
 
 static WORLD_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -329,7 +328,7 @@ impl Settings {
 
     pub fn valid_text(&self) -> bool {
         world_rules::valid_name(&self.name)
-            && self.seed.chars().count() <= TEXT_LIMIT
+            && self.seed.chars().count() <= world_rules::MAX_WORLD_TEXT_LEN
             && self.seed.chars().all(world_rules::valid_name_char)
     }
 

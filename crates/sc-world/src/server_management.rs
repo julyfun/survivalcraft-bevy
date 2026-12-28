@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 pub const DEFAULT_MAX_ONLINE_PLAYERS: u16 = 16;
 pub const MAX_ONLINE_PLAYERS_LIMIT: u16 = 2048;
-pub const MAX_PLAYER_NAME_LEN: usize = crate::world_browser::TEXT_LIMIT;
+pub const MAX_PLAYER_NAME_LEN: usize = 32;
 pub const MIN_PASSWORD_LEN: usize = 6;
 pub const MAX_PASSWORD_LEN: usize = 128;
 

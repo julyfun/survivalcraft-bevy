@@ -2380,8 +2380,6 @@ fn model_catalog_errors_are_reported() {
         )
         .is_err()
     );
-    let sizes = BTreeMap::from([("BoxSize".into(), "1,NaN,2".into())]);
-    assert!(sc_world::bird_profile::size(&sizes).is_err());
     let pose = sc_world::creature_model::View::default();
     for name in ["Leg0", "Leg5", "LegUnknown"] {
         assert_eq!(pose.delta(name, 1.), bevy::math::Mat4::IDENTITY);

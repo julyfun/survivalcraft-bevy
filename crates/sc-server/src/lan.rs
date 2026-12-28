@@ -184,7 +184,7 @@ mod tests {
             version: VERSION,
             world_id: [u8::MAX; 16],
             tcp_port: 41234,
-            name: "🌍".repeat(sc_world::world_browser::TEXT_LIMIT),
+            name: "🌍".repeat(sc_world::world_rules::MAX_WORLD_TEXT_LEN),
             mode: Mode::Challenging,
             players: usize::from(sc_world::server_management::MAX_ONLINE_PLAYERS_LIMIT),
             max_players: sc_world::server_management::MAX_ONLINE_PLAYERS_LIMIT,

@@ -15,18 +15,14 @@ pub enum Response {
 }
 
 pub(crate) fn responses(
-    doc: &roxmltree::Document<'_>,
+    db: &crate::body_profile::EntityDatabase<'_, '_>,
 ) -> Result<BTreeMap<String, Response>, String> {
-    let by = crate::body_profile::guid_index(doc);
     let mut profiles = BTreeMap::new();
-    for entity in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
+    for entity in db.entities() {
         let Some(name) = entity.attribute("Name") else {
             continue;
         };
-        let get = |key| crate::body_profile::component(entity, key, &by, 0);
+        let get = |key| db.component(entity, key);
         if get("SummonBehavior")?
             .get("IsEnabled")
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))

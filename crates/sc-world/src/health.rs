@@ -38,18 +38,16 @@ pub struct Damage {
 
 pub(crate) type ParsedHealth = (BTreeMap<String, Profile>, BTreeMap<String, Damage>, Profile);
 
-pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<ParsedHealth, String> {
-    let by = crate::body_profile::guid_index(doc);
+pub(crate) fn from_database(
+    db: &crate::body_profile::EntityDatabase<'_, '_>,
+) -> Result<ParsedHealth, String> {
     let mut damage = BTreeMap::new();
     let mut entries = BTreeMap::new();
-    for node in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
-        let mut values = crate::body_profile::component(node, "Damage", &by, 0)?;
+    for node in db.entities() {
+        let mut values = db.component(node, "Damage")?;
         let destructible = !values.is_empty();
         if !destructible {
-            values = crate::body_profile::component(node, "Health", &by, 0)?;
+            values = db.component(node, "Health")?;
         }
         if values.is_empty() {
             continue;
@@ -87,7 +85,7 @@ pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<ParsedHealt
             );
             continue;
         }
-        let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
+        let creature = db.component(node, "Creature")?;
         let category = match creature.get("Category").map(String::as_str) {
             Some("LandPredator" | "LandOther") => Category::Land,
             Some("WaterPredator" | "WaterOther") => Category::Water,

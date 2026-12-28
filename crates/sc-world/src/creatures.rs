@@ -177,13 +177,11 @@ fn copy_entry<T: Clone>(map: &mut BTreeMap<String, T>, parent: &str, name: &str)
     }
 }
 
-fn visual_from_database(doc: &Document<'_>) -> Result<BTreeMap<String, Visual>, String> {
-    let by = body_profile::guid_index(doc);
+fn visual_from_database(
+    db: &body_profile::EntityDatabase<'_, '_>,
+) -> Result<BTreeMap<String, Visual>, String> {
     let mut profiles = BTreeMap::new();
-    for entity in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
+    for entity in db.entities() {
         for component in [
             "FourLeggedModel",
             "FishModel",
@@ -192,7 +190,7 @@ fn visual_from_database(doc: &Document<'_>) -> Result<BTreeMap<String, Visual>, 
             "HumanModel",
             "SimpleModel",
         ] {
-            let values = body_profile::component(entity, component, &by, 0)?;
+            let values = db.component(entity, component)?;
             let Some(model) = values.get("ModelName").filter(|name| !name.is_empty()) else {
                 continue;
             };
@@ -258,18 +256,19 @@ fn validate_fear_profile(
 impl CreatureDefs {
     pub fn load(xml: &str) -> Result<Self, String> {
         let doc = Document::parse(xml).map_err(|e| format!("Invalid entity database: {e}"))?;
-        let bodies = body_profile::load_from_database(&doc)?;
+        let db = body_profile::EntityDatabase::new(&doc);
+        let bodies = body_profile::load_from_database(&db)?;
         if !bodies.contains_key("Player") {
             return Err("Entity database has no Player body profile".into());
         }
-        let (health_map, damage, health_fallback) = health::from_database(&doc)?;
-        let player_look_speed = body_profile::player_look_speed(&doc)?;
-        let ignition = on_fire::from_database(&doc)?;
-        let (rider_offset, mounts, saddled) = riding::from_database(&doc)?;
-        let (humans, shapeshifters) = models::from_database(&doc)?;
-        let birds = bird_profile::from_database(&doc, include_str!("../../../data/bird_bones24.json"))?;
-        let fish = fish_profile::from_database(&doc)?;
-        let visual = visual_from_database(&doc)?;
+        let (health_map, damage, health_fallback) = health::from_database(&db)?;
+        let player_look_speed = body_profile::player_look_speed(&db)?;
+        let ignition = on_fire::from_database(&db)?;
+        let (rider_offset, mounts, saddled) = riding::from_database(&db)?;
+        let (humans, shapeshifters) = models::from_database(&db)?;
+        let birds = bird_profile::from_database(&db, include_str!("../../../data/bird_bones24.json"))?;
+        let fish = fish_profile::from_database(&db)?;
+        let visual = visual_from_database(&db)?;
 
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -514,15 +513,10 @@ impl CreatureDefs {
             })
             .collect();
 
-        let mut templates = BTreeSet::new();
-        for node in doc
-            .descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-        {
-            if let Some(name) = node.attribute("Name") {
-                templates.insert(name.to_owned());
-            }
-        }
+        let mut templates: BTreeSet<_> = db
+            .entities()
+            .filter_map(|node| node.attribute("Name").map(str::to_owned))
+            .collect();
         for key in bodies
             .keys()
             .chain(health_map.keys())
@@ -564,7 +558,7 @@ impl CreatureDefs {
             chase,
             escape,
             fear: raw_fear.profiles,
-            whistle: crate::herding::responses(&doc)?,
+            whistle: crate::herding::responses(&db)?,
             roaming,
             eggs: raw_eggs.profiles,
             egg_types: raw_eggs.types,

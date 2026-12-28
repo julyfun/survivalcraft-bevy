@@ -1,10 +1,9 @@
 use crate::navigation::Orders;
 use crate::{
-    body_profile::{component, guid_index},
+    body_profile::EntityDatabase,
     catalog::parse_vec3,
 };
 use bevy::math::{Quat, Vec2, Vec3};
-use roxmltree::Document;
 use sc_core::noise::Random;
 use std::collections::HashMap;
 
@@ -83,15 +82,13 @@ pub struct Mount {
 
 pub(crate) type ParsedRiding = ([f32; 3], BTreeMap<String, Mount>, BTreeMap<String, String>);
 
-pub(crate) fn from_database(doc: &Document<'_>) -> Result<ParsedRiding, String> {
-    let by = guid_index(doc);
-    let templates: HashMap<_, _> = doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
+pub(crate) fn from_database(db: &EntityDatabase<'_, '_>) -> Result<ParsedRiding, String> {
+    let templates: HashMap<_, _> = db
+        .entities()
         .filter_map(|n| Some((n.attribute("Name")?, n)))
         .collect();
     let player = *templates.get("Player").ok_or("Missing Player template")?;
-    let rider = component(player, "Rider", &by, 0)?;
+    let rider = db.component(player, "Rider")?;
     let rider_offset = parse_vec3(
         rider.get("RiderOffset").ok_or("Missing RiderOffset")?,
         "RiderOffset",
@@ -106,7 +103,7 @@ pub(crate) fn from_database(doc: &Document<'_>) -> Result<ParsedRiding, String> 
         if let Some(base) = base {
             saddled.insert(base.to_owned(), name.to_owned());
         }
-        let get = |key| component(node, key, &by, 0);
+        let get = |key| db.component(node, key);
         let mount = get("Mount")?;
         if mount.is_empty() {
             continue;

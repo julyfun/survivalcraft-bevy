@@ -4,17 +4,15 @@ use bevy::math::{IVec3, Vec3};
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<BTreeMap<String, bool>, String> {
-    let by = crate::body_profile::guid_index(doc);
+pub(crate) fn from_database(
+    db: &crate::body_profile::EntityDatabase<'_, '_>,
+) -> Result<BTreeMap<String, bool>, String> {
     let mut entries = BTreeMap::new();
-    for node in doc
-        .descendants()
-        .filter(|n| n.has_tag_name("EntityTemplate"))
-    {
+    for node in db.entities() {
         let name = node
             .attribute("Name")
             .ok_or("OnFire template name is missing")?;
-        let values = crate::body_profile::component(node, "OnFire", &by, 0)?;
+        let values = db.component(node, "OnFire")?;
         entries.insert(
             name.to_owned(),
             values

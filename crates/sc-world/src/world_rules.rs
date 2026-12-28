@@ -153,6 +153,7 @@ pub enum DeathAction {
     Menu,
     RestartAdventure,
 }
+pub const MAX_WORLD_TEXT_LEN: usize = 32;
 pub const INVALID_NAME: &str =
     "World names must contain 1–32 characters with no surrounding whitespace, controls or line breaks";
 
@@ -163,7 +164,7 @@ pub fn valid_name_char(c: char) -> bool {
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
-        && name.chars().count() <= crate::world_browser::TEXT_LIMIT
+        && name.chars().count() <= MAX_WORLD_TEXT_LEN
         && name.chars().all(valid_name_char)
 }
 
