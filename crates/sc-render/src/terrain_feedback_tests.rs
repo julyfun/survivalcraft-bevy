@@ -285,6 +285,33 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
     assert_eq!(replica.dirty, affected, "changed light at a corner");
 }
 #[test]
+fn partial_mesh_keeps_adjacent_ground_and_separate_water_draws() {
+    let mut world = empty();
+    let mut routes = SurfaceRoutes::default();
+    routes.fluid[18] = layers::PACK_WATER_ROUTE;
+    for y in [65, 81, 129] {
+        world.edit(IVec3::new(5, y, 5), 3);
+        world.edit(IVec3::new(9, y, 9), 18);
+    }
+    let k = IVec2::ZERO;
+    let batch = MeshBatch::build(&world, k, &[5], &routes);
+    let ground = batch.parts[&4].mesh(LayerId::Opaque).unwrap();
+    assert_eq!(ground.count_vertices(), 48);
+    assert_eq!(ground.indices().unwrap().iter().max(), Some(47));
+    assert!(!batch.parts.contains_key(&8));
+    for sy in [4, 5] {
+        assert_eq!(batch.parts[&sy].mesh(LayerId::PackWater).unwrap().count_vertices(), 24);
+    }
+
+    world.edit(IVec3::new(5, 81, 5), 0);
+    let edited = MeshBatch::build(&world, k, &[5], &routes);
+    let remaining = edited.parts[&4].mesh(LayerId::Opaque).unwrap();
+    assert_eq!(remaining.count_vertices(), 24);
+    assert!(MeshBatch::replaces(&edited.sections, 4));
+    assert!(!MeshBatch::replaces(&edited.sections, 8));
+}
+
+#[test]
 fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     use bevy::tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
     use std::time::{Duration, Instant};
@@ -326,7 +353,7 @@ fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
     assert_eq!(after_edit[0].0, k);
     assert_eq!(after_edit[0].1.sections, [4, 5]);
     assert!(after_edit[0].1.parts[&4].mesh(LayerId::Cutout).is_some());
-    assert!(after_edit[0].1.parts[&5].mesh(LayerId::Opaque).is_some());
+    assert!(after_edit[0].1.parts[&mesh_band(5)].mesh(LayerId::Opaque).is_some());
     assert!(!world.mesh_pending(k));
 
     world.edit(grass, 0);

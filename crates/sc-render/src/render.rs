@@ -1892,6 +1892,7 @@ fn fire_mesh(world: &Terrain, k: IVec2, points: impl Iterator<Item = IVec3>) -> 
 // Limit browser work and uploads to one complete chunk at a time.
 const MAX_MESH_JOBS: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
 
+#[derive(Default)]
 struct ChunkMesh {
     layers: Vec<(LayerId, Mesh)>,
     lamps: Vec<(IVec3, u8, u8)>,
@@ -1929,16 +1930,44 @@ struct MeshBatch {
     sections: Vec<i32>,
     parts: BTreeMap<i32, ChunkMesh>,
 }
+
+// Four sections share a ground mesh. A partial edit must rebuild the whole
+// band, including when it removes the last block in a section.
+fn mesh_band(sy: i32) -> i32 {
+    sy & !3
+}
+
 impl MeshBatch {
+    fn replaces(sections: &[i32], sy: i32) -> bool {
+        sections.is_empty() || sections.iter().any(|&s| mesh_band(s) == mesh_band(sy))
+    }
+
     fn build(world: &Terrain, k: IVec2, sections: &[i32], routes: &SurfaceRoutes) -> Self {
-        let full = sections.is_empty();
-        let mut parts = BTreeMap::new();
+        let mut parts = BTreeMap::<i32, ChunkMesh>::new();
         let fires = world.chunks[&k].positions_of(104);
         for sy in world.chunks[&k]
             .matching_sections(|_| true)
-            .filter(|sy| full || sections.contains(sy))
+            .filter(|&sy| Self::replaces(sections, sy))
         {
-            parts.insert(sy, ChunkMesh::build(world, k, sy, &fires, routes));
+            let chunk = ChunkMesh::build(world, k, sy, &fires, routes);
+            if !chunk.lamps.is_empty() {
+                parts.entry(sy).or_default().lamps = chunk.lamps;
+            }
+            for (id, mesh) in chunk.layers {
+                // Other layers can be blended and need their own depth sort keys.
+                let key = match id {
+                    LayerId::Opaque | LayerId::Cutout => mesh_band(sy),
+                    _ => sy,
+                };
+                let layers = &mut parts.entry(key).or_default().layers;
+                if let Some((_, existing)) = layers.iter_mut().find(|(layer, _)| *layer == id) {
+                    if let Err(error) = existing.merge(&mesh) {
+                        unreachable!("inconsistent {id:?} terrain mesh layout: {error}");
+                    }
+                } else {
+                    layers.push((id, mesh));
+                }
+            }
         }
         Self {
             sections: sections.to_vec(),
@@ -2479,7 +2508,7 @@ pub fn stream(
             .find_map(|(e, _)| displayed.get(e).ok())
             .map(|(tag, &visibility, _)| (MeshTag::new(tag.value & !255), visibility))
             .unwrap_or((MeshTag::default(), Visibility::Hidden));
-        let replace = |sy: &i32| batch.sections.is_empty() || batch.sections.contains(sy);
+        let replace = |sy: &i32| MeshBatch::replaces(&batch.sections, *sy);
         chunk.layers.retain(|(layer, sy), entity| {
             let keep = !replace(sy)
                 || batch
