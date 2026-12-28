@@ -635,7 +635,7 @@ fn advance(world: &mut World) {
 }
 #[derive(bevy::ecs::system::SystemParam)]
 struct BlastBodies<'w, 's> {
-    connected: Res<'w, ConnectedPlayers>,
+    active: Query<'w, 's, (), With<Simulated>>,
     identities: Res<'w, Identities>,
     residents: ResMut<'w, residents::Registry>,
     catalog: Res<'w, Catalog>,
@@ -658,11 +658,9 @@ impl BlastBodies<'_, '_> {
         shake: Option<&kernel::Shake>,
         survival: Option<bool>,
     ) -> Result<(), String> {
-        let order = self
-            .connected
-            .0
-            .iter()
-            .map(|&id| (BodyId::Player(id), self.identities.players.get(&id)))
+        let order = self.identities.players.iter()
+            .filter(|&(_, &e)| self.active.contains(e))
+            .map(|(&id, entity)| (BodyId::Player(id), Some(entity)))
             .chain(
                 self.residents
                     .0

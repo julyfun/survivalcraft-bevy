@@ -68,12 +68,8 @@ pub(super) fn run(
 }
 
 fn ids(world: &World) -> impl Iterator<Item = BodyId> + '_ {
-    world
-        .resource::<ConnectedPlayers>()
-        .0
-        .iter()
-        .copied()
-        .map(BodyId::Player)
+    players::active(world)
+        .map(|(id, _)| BodyId::Player(id))
         .chain(
             world
                 .resource::<residents::Registry>()

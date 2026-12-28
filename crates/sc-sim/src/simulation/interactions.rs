@@ -248,17 +248,9 @@ pub(super) fn nearest_body(
         .get(&owner)
         .and_then(|&e| world.get::<riding::Rider>(e))
         .map(|r| r.mount);
-    world
-        .resource::<ConnectedPlayers>()
-        .0
-        .iter()
-        .filter(|&&id| id != owner)
-        .filter_map(|&id| {
-            identities
-                .players
-                .get(&id)
-                .map(|&entity| (BodyId::Player(id), entity))
-        })
+    players::active(world)
+        .filter(|&(id, _)| id != owner)
+        .map(|(id, entity)| (BodyId::Player(id), entity))
         .chain(
             world
                 .resource::<residents::Registry>()
@@ -470,12 +462,9 @@ fn placement_request(
     block: BlockUse,
 ) -> Option<placement::Request> {
     let item = block.held?;
-    let peers = world
-        .resource::<ConnectedPlayers>()
-        .0
-        .iter()
-        .filter(|&&id| id != player)
-        .filter_map(|&id| players::read(world, id))
+    let peers = players::active(world)
+        .filter(|&(id, _)| id != player)
+        .filter_map(|(_, entity)| players::read_entity(world, entity))
         .map(|actor| {
             let (min, max) = actor.bounds(0.2);
             placement::Bounds { min, max }

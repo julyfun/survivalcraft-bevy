@@ -51,9 +51,11 @@ pub mod terrain_changes;
 mod terrain_lighting;
 pub mod tick;
 pub mod timeflow;
+pub mod villagers;
 pub mod weapons;
 
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
+use villagers::Villager;
 use entities::{CharacterValues, Conditions, Controller, Identity, Life, Metabolism, PhysicalBody};
 use sc_world::{
     body_space::BodySpace,
@@ -253,6 +255,7 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<entities::Identities>()
             .init_resource::<residents::Registry>()
             .init_resource::<ConnectedPlayers>()
+            .init_resource::<villagers::Population>()
             .init_resource::<SaveRequest>()
             .init_resource::<AdventureRestart>();
         {

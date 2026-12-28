@@ -332,7 +332,9 @@ impl AuthorityWorld {
         &mut self.world.resource_mut::<Outbox>().into_inner().0
     }
     pub fn drain_outbox(&mut self) -> Vec<(PlayerId, ServerMessage)> {
-        std::mem::take(&mut self.world.resource_mut::<Outbox>().0)
+        let mut messages = std::mem::take(&mut self.world.resource_mut::<Outbox>().0);
+        messages.retain(|(id, _)| *id < villagers::FIRST_ID);
+        messages
     }
     pub fn material_audio(&self) -> Option<&material_audio::State> {
         self.world.resource::<reactions::Audio>().0.as_ref()

@@ -79,6 +79,7 @@ pub fn configure(app: &mut App) {
                 stage(vital_notices),
                 stage(synchronize_lightning),
                 stage(finalize_deaths),
+                villagers::retire.into_configs(),
                 stage(timeflow::activity.pipe(record_activity)),
                 stage(run_substeps).run_if(active),
                 spoilage::scan.run_if(spoilage::scan_due).into_configs(),
@@ -145,6 +146,7 @@ pub fn configure(app: &mut App) {
             (
                 stage(reactions::dispatch_food),
                 stage(update_pickups),
+                villagers::drive.into_configs(),
                 stage(prepare_players),
                 stage(reactions::dispatch_food),
                 stage(update_population),
@@ -352,25 +354,18 @@ fn update_pickups(world: &mut World) -> Result<(), String> {
 }
 
 fn prepare_players(
-    connected: Res<ConnectedPlayers>,
     identities: Res<entities::Identities>,
-    bodies: Query<Has<entities::BodyPending>, With<PhysicalBody>>,
+    bodies: Query<Has<entities::BodyPending>, (With<PhysicalBody>, With<Simulated>)>,
     mut commands: Commands,
     mut state: ResMut<TickState>,
 ) -> Result<(), String> {
-    for &id in &connected.0 {
-        let entity = identities
-            .players
-            .get(&id)
-            .ok_or_else(|| format!("Connected player {id} is missing"))?;
-        let pending = bodies
-            .get(*entity)
-            .map_err(|_| format!("Connected player {id} has no body"))?;
+    for (&id, &entity) in &identities.players {
+        let Ok(pending) = bodies.get(entity) else { continue };
         if pending {
-            commands.entity(*entity).remove::<entities::BodyPending>();
+            commands.entity(entity).remove::<entities::BodyPending>();
         }
+        state.players.push(id);
     }
-    state.players.extend(connected.0.iter().copied());
     Ok(())
 }
 

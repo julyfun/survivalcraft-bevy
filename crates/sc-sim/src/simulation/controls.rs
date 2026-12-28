@@ -90,7 +90,7 @@ fn admit(
     identities: Res<Identities>,
     rules: Res<Rules>,
     frame: Res<Frame>,
-    mut players: Query<PlayerData>,
+    mut players: Query<PlayerData, Without<Villager>>,
 ) {
     results.0.clear();
     for command in std::mem::take(&mut queue.0) {
@@ -211,7 +211,7 @@ fn connections(
     frame: Res<Frame>,
     mut commands: Commands,
     (mut spatial, mut roster): (ResMut<SpatialIndex>, ResMut<ConnectedPlayers>),
-    mut players: Query<(&mut Controller, &mut Actions, &mut PlayerProjection, &Conditions)>,
+    mut players: Query<(&mut Controller, &mut Actions, &mut PlayerProjection, &Conditions), Without<Villager>>,
 ) {
     results.0.clear();
     for change in std::mem::take(&mut requests.0) {

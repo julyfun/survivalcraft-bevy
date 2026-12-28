@@ -270,6 +270,12 @@ impl serde::Serialize for Read<'_> {
         self.saved().serialize(serializer)
     }
 }
+pub(crate) fn active(world: &World) -> impl Iterator<Item = (PlayerId, Entity)> + '_ {
+    world.resource::<Identities>().players.iter().filter_map(|(&id, &entity)| {
+        world.get::<Simulated>(entity).map(|_| (id, entity))
+    })
+}
+
 pub(super) fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
     let entity = *world.resource::<Identities>().players.get(&id)?;
     let mut player = read_entity(world, entity)?;
@@ -430,13 +436,13 @@ impl AuthorityWorld {
             .filter_map(|&id| read(&self.world, id))
     }
     pub fn player_ids(&self) -> impl DoubleEndedIterator<Item = PlayerId> + '_ {
-        self.world.resource::<Identities>().players.keys().copied()
+        self.world.resource::<Identities>().players.range(..villagers::FIRST_ID).map(|(&id, _)| id)
     }
     pub fn player_frame(&self, id: PlayerId) -> Option<sc_world::creatures::chase::Body> {
         brains::body_frame(&self.world, BodyId::Player(id))
     }
     pub fn player_count(&self) -> usize {
-        self.world.resource::<Identities>().players.len()
+        self.player_ids().count()
     }
     pub fn saved_players(&self) -> BTreeMap<PlayerId, Actor> {
         self.players().map(|p| (p.view.id, p.saved())).collect()
@@ -639,7 +645,7 @@ impl AuthorityWorld {
             .players
             .get(&id)
             .copied();
-        if connected && entity.is_none() {
+        if id >= villagers::FIRST_ID || (connected && entity.is_none()) {
             return Err("Unknown player".into());
         }
         let changed = {

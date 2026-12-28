@@ -341,7 +341,7 @@ struct Environment<'w, 's> {
     spatial: ResMut<'w, SpatialIndex>,
     events: ResMut<'w, Events>,
     creatures: Query<'w, 's, CreatureData, With<Simulated>>,
-    players: Query<'w, 's, PlayerData, With<Simulated>>,
+    players: Query<'w, 's, PlayerData, (With<Simulated>, Without<Villager>)>,
     riders: Query<'w, 's, &'static riding::Rider>,
     commands: Commands<'w, 's>,
 }

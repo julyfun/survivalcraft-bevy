@@ -252,6 +252,10 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     signs: Vec<([i32; 3], sc_world::sign::SignData)>,
     players: BTreeMap<PlayerId, Actor>,
+    #[serde(default)]
+    villagers: BTreeMap<PlayerId, crate::simulation::villagers::Villager>,
+    #[serde(default)]
+    population: crate::simulation::villagers::Population,
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     online: Option<sc_world::server_management::Identity>,
@@ -342,7 +346,7 @@ impl Core {
     pub fn players(
         &self,
     ) -> impl DoubleEndedIterator<Item = crate::simulation::players::Read<'_>> {
-        self.simulation.players()
+        self.simulation.player_ids().filter_map(|id| self.player(id))
     }
     pub fn player_entries(
         &self,
@@ -686,7 +690,7 @@ impl Core {
             }
             core.simulation.set_revision(saved.revision);
             let mut players = saved.players;
-            core.local_owner = saved.local_owner.filter(|id| players.contains_key(id));
+            core.local_owner = saved.local_owner.filter(|id| players.contains_key(id) && !saved.villagers.contains_key(id));
             if let Some(next) = saved.next_creature
                 && (next == 0
                     || next > u64::MAX / 2
@@ -772,7 +776,7 @@ impl Core {
                 creatures.push(a);
             }
             core.simulation.restore_creatures(creatures)?;
-            for actor in players.values_mut() {
+            for (&id, actor) in &mut players {
                 if actor
                     .inactive_inventory
                     .as_ref()
@@ -847,11 +851,14 @@ impl Core {
                 if core.simulation.survival() && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
                 }
-                let Some(token) = sc_world::server_management::normalize_token(&actor.token)
-                else {
-                    return Err("Invalid saved player".into());
-                };
-                actor.token = token;
+                let ai = saved.villagers.contains_key(&id);
+                if ai != (id >= crate::simulation::villagers::FIRST_ID) {
+                    return Err("Invalid character identity".into());
+                }
+                if !ai {
+                    actor.token = sc_world::server_management::normalize_token(&actor.token)
+                        .ok_or("Invalid saved player")?;
+                }
                 if !Vec3::from_array(actor.view.position).is_finite()
                     || !actor.view.crouch.is_finite()
                     || !(0. ..=1.).contains(&actor.view.crouch)
@@ -862,7 +869,7 @@ impl Core {
                 {
                     return Err("Invalid saved player".into());
                 }
-                if !core.simulation.survival() {
+                if !ai && !core.simulation.survival() {
                     actor.view.inventory.enable_creative();
                 }
                 if actor.body.as_ref().is_some_and(|b| !b.valid()) {
@@ -885,6 +892,8 @@ impl Core {
                 actor.view.dig_time = 0.;
             }
             core.simulation.restore_players(players)?;
+            core.simulation.world.insert_resource(saved.population);
+            core.simulation.restore_villagers(saved.villagers)?;
             for (position, mut table) in saved.tables {
                 if !table.valid()
                     || table.size != 3
@@ -1173,7 +1182,7 @@ impl Core {
             return Err("Usage: /spawn <template> [dx dy dz]".into());
         }
         let template = parts[0];
-        if !self
+        if template != "villager" && !self
             .simulation
             .catalog()
             .creatures
@@ -1200,6 +1209,10 @@ impl Core {
         }
         let cell = pos.floor().as_ivec3();
         self.simulation.terrain_mut().ensure(key(cell));
+        if template == "villager" {
+            let id = self.simulation.spawn_villager(pos)?;
+            return Ok(format!("Spawned villager #{id}"));
+        }
         let spawned_id = self.simulation.spawn_creature_from_template(
             self.simulation.seed(),
             template,
@@ -1780,13 +1793,10 @@ impl Core {
             elapsed: self.simulation.time().elapsed,
             revision: self.revision(),
             you,
-            others: self
-                .simulation
-                .connected()
-                .iter()
-                .filter(|&&other| other != id)
-                .filter_map(|other| {
-                    let player = self.player(*other)?;
+            others: crate::simulation::players::active(&self.simulation.world)
+                .filter(|&(other, _)| other != id)
+                .filter_map(|(other, _)| {
+                    let player = self.player(other)?;
                     if !near(player.view.position) {
                         return None;
                     }
@@ -2039,6 +2049,8 @@ impl Core {
                 chunks
             },
             players: self.simulation.saved_players(),
+            villagers: self.simulation.saved_villagers(),
+            population: self.simulation.world.resource::<crate::simulation::villagers::Population>().clone(),
             creatures: self
                 .creatures()
                 .map(|resident| {
@@ -2170,6 +2182,7 @@ impl Core {
             }
         }
         saved.players.retain(|&id, actor| {
+            if saved.villagers.contains_key(&id) { return true; }
             let Some(current) = self
                 .player(id)
                 .filter(|player| player.token == &actor.token)

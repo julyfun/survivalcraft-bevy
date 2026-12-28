@@ -200,3 +200,32 @@ fn kit_skips_missing_scope_but_requires_all_base_items() {
     );
     assert!(!core.simulation.save_requested());
 }
+
+#[test]
+fn villager_is_simulated_and_saved_without_becoming_a_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_core(&dir, false);
+    let (id, token) = core.join("Alice".into(), None).unwrap();
+    core.send_chat(id, None, "/spawn villager".into()).unwrap();
+    let bot = crate::simulation::villagers::FIRST_ID;
+    assert_eq!(core.characters().len(), 1);
+    assert_eq!(core.simulation.connected().len(), 1);
+    assert!(matches!(core.snapshot(id), ServerMessage::Snapshot { others, .. }
+        if others.len() == 1 && others[0].id == bot && others[0].name.ends_with(" (AI)")));
+    assert!(core.command(bot, 1, core.tick(), Intent::Respawn).is_err());
+    core.command(id, 1, core.tick(), Intent::Input(Input { active: true, ..Default::default() })).unwrap();
+    core.step();
+    assert_eq!(core.player(bot).unwrap().last_input, core.tick());
+    core.disconnect(id);
+    let time = core.simulation.time().elapsed;
+    core.step();
+    assert_eq!(core.simulation.time().elapsed, time);
+    core.save().unwrap();
+    let mut restored = open_core(&dir, false);
+    restored.join("Alice".into(), Some(&token)).unwrap();
+    assert_eq!(restored.join("Bob".into(), None).unwrap().0, 2);
+    assert!(!restored.player(bot).unwrap().view.inventory.creative);
+    restored.configure_player(bot, |a| a.view.health = 0.);
+    restored.step();
+    assert!(restored.player(bot).is_none());
+}

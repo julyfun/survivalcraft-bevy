@@ -99,7 +99,7 @@ type PlayerData = (
     &'static Conditions,
     &'static Actions,
 );
-type Players<'w, 's> = Query<'w, 's, PlayerData, With<Simulated>>;
+type Players<'w, 's> = Query<'w, 's, PlayerData, (With<Simulated>, Without<Villager>)>;
 
 fn validate_time(state: &WorldTime, frame: &Frame) -> Result<(), String> {
     if !valid(state, frame) {
@@ -194,7 +194,7 @@ fn process(
     mut frame: ResMut<Frame>,
     mut requests: ResMut<Requests>,
     mut events: ResMut<Events>,
-    players: Query<PlayerData, With<Simulated>>,
+    players: Players,
 ) {
     *events = Events::default();
     if let Err(error) = validate_time(&state, &frame) {
