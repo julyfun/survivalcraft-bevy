@@ -285,6 +285,7 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
         world.init_resource::<sc_ui_hud::edit_ui::State>();
         world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
         world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
+        world.init_resource::<sc_client::bridge::ChatInputState>();
         world.spawn((
             sc_client::Player::default(),
             Transform::from_xyz(0.5, 65. + sc_world::locomotion::EYE, 2.5)

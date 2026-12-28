@@ -193,6 +193,7 @@ fn weapon_editor_g_respects_active_item_editability_and_modal_toggle() {
         world.init_resource::<sc_ui_hud::edit_ui::State>();
         world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
         world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
+        world.init_resource::<sc_client::bridge::ChatInputState>();
         world.insert_resource(sc_world::terrain::Terrain::new(42, true));
         world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
         world.spawn((sc_client::Player::default(), Transform::default()));

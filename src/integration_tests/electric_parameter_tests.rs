@@ -111,6 +111,7 @@ fn open_editor(
     world.init_resource::<edit_ui::State>();
     world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
     world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
+    world.init_resource::<sc_client::bridge::ChatInputState>();
     world.spawn((sc_client::Player::default(), camera));
     world.run_system_once(edit_ui::navigation)
 }
@@ -237,6 +238,7 @@ fn piston_g_commits_only_to_the_visible_block_in_reach_or_the_held_item() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
+            .init_resource::<bevy::input_focus::InputFocus>()
             .add_message::<WindowEvent>()
             .insert_resource(sc_client::CaptureWindow(false))
             .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())

@@ -150,7 +150,7 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
                 match slot {
                     0 => 16,
                     1 => 96,
-                    _ => 16,
+                    _ => 1 << 3, // The musket retains its bullet type after discharge.
                 }
             );
             assert_eq!(
