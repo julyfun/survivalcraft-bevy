@@ -80,6 +80,7 @@ pub fn configure(app: &mut App) {
                 stage(synchronize_lightning),
                 stage(finalize_deaths),
                 villagers::retire.into_configs(),
+                villagers::activate.into_configs(),
                 stage(timeflow::activity.pipe(record_activity)),
                 stage(run_substeps).run_if(active),
                 spoilage::scan.run_if(spoilage::scan_due).into_configs(),
@@ -146,6 +147,7 @@ pub fn configure(app: &mut App) {
             (
                 stage(reactions::dispatch_food),
                 stage(update_pickups),
+                stage(update_villagers),
                 villagers::drive.into_configs(),
                 stage(prepare_players),
                 stage(reactions::dispatch_food),
@@ -367,6 +369,11 @@ fn prepare_players(
         state.players.push(id);
     }
     Ok(())
+}
+
+fn update_villagers(world: &mut World) -> Result<(), String> {
+    let policy = *world.resource::<Policy>();
+    villagers::update(world, policy.natural_spawning && policy.living_environment)
 }
 
 fn update_population(world: &mut World) -> Result<(), String> {

@@ -468,6 +468,7 @@ pub(super) fn discard_distant_chunks(world: &mut World, loose_enabled: bool) -> 
         chunks.0.retain(|key| retained.contains(key));
     }
     result?;
+    super::villagers::activate(world);
     fires::run_action(world, loose_enabled, fires::Operation::Sync).map(|_| ())
 }
 

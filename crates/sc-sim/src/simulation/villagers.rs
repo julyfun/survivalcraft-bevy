@@ -1,6 +1,11 @@
 //! Server-driven characters use the same bodies, inventories and actions as humans.
 use super::{entities::*, *};
-use sc_core::noise::Random;
+use sc_core::noise::{Random, hash};
+use sc_world::{
+    generation::settlement::{self, House},
+    locomotion::EYE,
+    terrain::key,
+};
 use sc_world::{
     inventory::{Inventory, Slot},
     item_processing,
@@ -30,6 +35,14 @@ pub(crate) struct Villager {
 pub(crate) struct Population {
     pub births: u64,
     pub members: BTreeMap<PlayerId, FactionId>,
+    towns: Vec<Town>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Town {
+    center: [i32; 2],
+    faction: FactionId,
+    settled: BTreeSet<[i32; 3]>,
 }
 
 impl Population {
@@ -98,49 +111,189 @@ impl AuthorityWorld {
             if !Vec3::from_array(resident.home).is_finite() {
                 return Err("Invalid villager home".into());
             }
-            self.world.entity_mut(entity).insert((resident, Simulated));
+            self.world.entity_mut(entity).insert(resident);
         }
         Ok(())
     }
 
     pub(crate) fn spawn_villager(&mut self, position: Vec3) -> Result<PlayerId, String> {
-        let serial = self.world.resource::<Population>().births;
-        let id = FIRST_ID
-            .checked_add(serial)
-            .filter(|&id| id < 2 * FIRST_ID)
-            .ok_or("Character identity exhausted")?;
-        let seed = self.seed() ^ (id as u32).wrapping_mul(0x9e37_79b9);
-        let mut rng = Random::new(seed);
-        let skin = SKINS[rng.range(0, SKINS.len() as i32 - 1) as usize];
-        let inventory = loadout(&mut rng, self.catalog())?;
-        let level = self
-            .world
-            .resource::<sc_world::miner::Profiles>()
-            .all()
-            .get(&((inventory.slot(0).value & 1023) as u16))
-            .map_or(1, |profile| profile.level.max(1));
-        let spawn = PlayerSpawn {
-            id,
-            name: format!("{} (AI)", skin.name),
-            female: skin.female,
-            skin: skin.id.into(),
-            token: String::new(),
-            position: position.to_array(),
-            inventory,
-            clothing: outfit(seed, &mut rng),
-        };
-        let mut bundle = PlayerBundle::born(spawn, self.tick(), self.seed());
-        bundle.values.level = level as f32;
-        bundle.values.statistics.spawn(self.time().elapsed, false);
-        let e = spawn_player_bundle(&mut self.world, bundle, false, true)?;
-        self.world.entity_mut(e).insert(Villager {
-            home: position.to_array(),
+        let seed = self.seed()
+            ^ (self.world.resource::<Population>().births as u32).wrapping_mul(0x9e37_79b9);
+        spawn(&mut self.world, position, FactionId(0), seed, seed & 1 == 0)
+    }
+}
+
+fn spawn(
+    world: &mut World,
+    position: Vec3,
+    faction: FactionId,
+    seed: u32,
+    female: bool,
+) -> Result<PlayerId, String> {
+    let serial = world.resource::<Population>().births;
+    let id = FIRST_ID
+        .checked_add(serial)
+        .filter(|&id| id < 2 * FIRST_ID)
+        .ok_or("Character identity exhausted")?;
+    let mut rng = Random::new(seed);
+    let skins: Vec<_> = SKINS.iter().filter(|s| s.female == female).collect();
+    let skin = skins[rng.range(0, skins.len() as i32 - 1) as usize];
+    let inventory = loadout(&mut rng, world.resource::<Catalog>())?;
+    let level = world
+        .resource::<sc_world::miner::Profiles>()
+        .all()
+        .get(&((inventory.slot(0).value & 1023) as u16))
+        .map_or(1, |profile| profile.level.max(1));
+    let spawn = PlayerSpawn {
+        id,
+        name: format!("{} (AI)", skin.name),
+        female: skin.female,
+        skin: skin.id.into(),
+        token: String::new(),
+        position: position.to_array(),
+        inventory,
+        clothing: outfit(seed, &mut rng),
+    };
+    let mut bundle = PlayerBundle::born(
+        spawn,
+        world.resource::<Frame>().tick,
+        world.resource::<Terrain>().seed,
+    );
+    bundle.values.level = level as f32;
+    bundle
+        .values
+        .statistics
+        .spawn(world.resource::<Frame>().age, false);
+    let e = spawn_player_bundle(world, bundle, false, faction == FactionId(0))?;
+    world.entity_mut(e).insert(Villager {
+        home: position.to_array(),
+    });
+    let mut population = world.resource_mut::<Population>();
+    population.births += 1;
+    population.members.insert(id, faction);
+    world.resource_mut::<SaveRequest>().record(true);
+    Ok(id)
+}
+
+fn house_seed(seed: u32, house: House) -> u32 {
+    hash(seed ^ hash(house.door.x as u32) ^ hash(house.door.z as u32).rotate_left(13))
+}
+
+fn birth_position(terrain: &Terrain, house: House) -> Option<Vec3> {
+    let floor = house.at(0, 0, 1);
+    let ground = terrain.loaded_value(floor)? & 1023;
+    if !terrain.collidable[ground as usize] || matches!(ground, 0 | 18 | 92) {
+        return None;
+    }
+    let eye = floor.as_vec3() + Vec3::new(0.5, 1.125 + EYE, 0.5);
+    (!super::spawn::blocked(eye, terrain)).then_some(eye)
+}
+
+fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(), String> {
+    let seed = world.resource::<Terrain>().seed;
+    homes.sort_by_key(|&h| house_seed(seed, h));
+    let count = (homes.len() * 21 + 50) / 100;
+    let count = count.clamp(if homes.len() >= 6 { 2 } else { 0 }, 20);
+    let mut population = world.resource_mut::<Population>();
+    let index = population
+        .towns
+        .iter()
+        .position(|s| s.center == center.to_array())
+        .unwrap_or_else(|| {
+            let index = population.towns.len();
+            population.towns.push(Town {
+                center: center.to_array(),
+                faction: FactionId(index as u64 + 1),
+                settled: default(),
+            });
+            index
         });
-        let mut population = self.world.resource_mut::<Population>();
-        population.births += 1;
-        population.members.insert(id, FactionId(0));
-        self.request_save(true);
-        Ok(id)
+    let faction = population.towns[index].faction;
+    for (rank, &house) in homes.iter().take(count).enumerate() {
+        let door = house.door.to_array();
+        if world.resource::<Population>().towns[index]
+            .settled
+            .contains(&door)
+        {
+            continue;
+        }
+        let Some(position) = birth_position(world.resource::<Terrain>(), house) else {
+            continue;
+        };
+        let roll = house_seed(seed, house);
+        let female = if rank < 2 {
+            (rank == 0) == (seed & 1 == 0)
+        } else {
+            hash(roll) & 1 == 0
+        };
+        spawn(world, position, faction, roll, female)?;
+        world.resource_mut::<Population>().towns[index]
+            .settled
+            .insert(door);
+    }
+    Ok(())
+}
+
+fn viewers(world: &World) -> Vec<Vec3> {
+    world
+        .resource::<ConnectedPlayers>()
+        .0
+        .iter()
+        .filter_map(|&id| players::read(world, id).map(|p| Vec3::from_array(p.view.position)))
+        .collect()
+}
+
+pub(super) fn update(world: &mut World, generate: bool) -> Result<(), String> {
+    if !generate || world.resource::<Frame>().tick % 20 != 1 {
+        return Ok(());
+    }
+    let viewers = viewers(world);
+    let mut visited = BTreeSet::new();
+    for pos in viewers {
+        let k = key(pos.floor().as_ivec3());
+        for x in [-4, 0, 4] {
+            for z in [-4, 0, 4] {
+                let sample = k + IVec2::new(x, z);
+                let terrain = world.resource::<Terrain>();
+                if terrain.chunks.contains_key(&sample)
+                    && let Some((center, houses)) = settlement::housing(terrain, sample)
+                    && visited.insert(center.to_array())
+                {
+                    settle(world, center, houses)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn activate(world: &mut World) {
+    let viewers = viewers(world);
+    let mut residents = world.query_filtered::<(Entity, &Identity, &PhysicalBody, &Life, Has<Simulated>), With<Villager>>();
+    let terrain = world.resource::<Terrain>();
+    let changes: Vec<_> = residents
+        .iter(world)
+        .filter_map(|(e, id, body, life, active)| {
+            let pos = Vec3::from_array(body.body.position);
+            let nearby = life.health > 0.
+                && viewers.iter().any(|p| p.distance_squared(pos) <= 96. * 96.)
+                && [-1., 1.].into_iter().all(|x| {
+                    [-1., 1.].into_iter().all(|z| {
+                        terrain
+                            .chunks
+                            .contains_key(&key((pos + Vec3::new(x, 0., z)).floor().as_ivec3()))
+                    })
+                });
+            (nearby != active).then_some((e, id.id, nearby))
+        })
+        .collect();
+    for (e, id, nearby) in changes {
+        if nearby {
+            world.entity_mut(e).insert(Simulated);
+        } else {
+            world.entity_mut(e).remove::<Simulated>();
+            world.resource_mut::<SpatialIndex>().0.remove(id);
+        }
     }
 }
 
@@ -185,4 +338,38 @@ pub(super) fn retire(
             commands.entity(entity).despawn();
         }
     }
+}
+
+#[test]
+fn settlement_once_across_chunk_loads_and_reload() {
+    let mut sim = AuthorityWorld::new().unwrap();
+    let mut terrain = Terrain::new(42, false);
+    terrain.configure_blocks(sim.catalog());
+    let (center, homes) = settlement::housing(&terrain, IVec2::new(33, 71)).unwrap();
+    assert_eq!(homes.len(), 38);
+    for h in homes.iter().filter(|h| h.door.x <= center.x) {
+        terrain.ensure(key(h.at(0, 0, 1)));
+    }
+    sim.set_terrain(terrain);
+    settle(&mut sim.world, center, homes.clone()).unwrap();
+    let first = sim.saved_villagers();
+    assert!((1..8).contains(&first.len()));
+
+    let people = sim.saved_players();
+    let state = serde_json::to_vec(sim.world.resource::<Population>()).unwrap();
+    sim.restore_players(people).unwrap();
+    sim.world
+        .insert_resource(serde_json::from_slice::<Population>(&state).unwrap());
+    sim.restore_villagers(first).unwrap();
+    for h in homes.iter().rev() {
+        sim.world
+            .resource_mut::<Terrain>()
+            .ensure(key(h.at(0, 0, 1)));
+    }
+    settle(&mut sim.world, center, homes.clone()).unwrap();
+    settle(&mut sim.world, center, homes).unwrap();
+    let female = sim.players().filter(|p| p.view.female).count();
+    assert!((1..8).contains(&female));
+    assert_eq!(sim.saved_villagers().len(), 8);
+    assert_eq!(players::active(&sim.world).count(), 0);
 }

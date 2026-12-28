@@ -494,6 +494,7 @@ type PlayerDriveData = (
     &'static mut Metabolism,
     &'static mut Controller,
     Has<riding::Rider>,
+    Has<Villager>,
     &'static mut entities::Equipment,
     &'static mut MotorControl,
     &'static mut entities::PlayerProjection,
@@ -526,6 +527,7 @@ fn drive_players(
         mut metabolism,
         mut controller,
         riding,
+        villager,
         mut equipment,
         mut motor,
         mut projection,
@@ -557,11 +559,13 @@ fn drive_players(
         } else if input.toggle_flight {
             values.flying = !values.flying;
         }
-        let center =
-            sc_world::terrain::key(Vec3::from_array(physical.body.position).floor().as_ivec3());
-        for x in -1..=1 {
-            for z in -1..=1 {
-                terrain.ensure(center + IVec2::new(x, z));
+        if !villager {
+            let center =
+                sc_world::terrain::key(Vec3::from_array(physical.body.position).floor().as_ivec3());
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    terrain.ensure(center + IVec2::new(x, z));
+                }
             }
         }
         let body = &mut physical.body;

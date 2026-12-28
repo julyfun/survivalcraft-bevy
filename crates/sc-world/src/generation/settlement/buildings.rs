@@ -122,6 +122,18 @@ fn square(c: &mut [u32], x: i32, z: i32) {
     }
 }
 
+impl Piece {
+    pub(super) fn walls(self) -> (i32, i32, i32) {
+        let half = self.width / 2;
+        let end = self.length - 1;
+        match self.kind {
+            "hut" => (0, end, half),
+            "smith" => (3, end - 1, half - 1),
+            _ => (1, end - 1, half - 1),
+        }
+    }
+}
+
 fn house(c: &mut [u32], p: Piece, x: i32, z: i32) {
     let h = p.width / 2;
     let a = x.abs();
@@ -131,11 +143,7 @@ fn house(c: &mut [u32], p: Piece, x: i32, z: i32) {
     let store = p.kind == "store";
     let hut = p.kind == "hut";
     let wide = hall || store || forge;
-    let (front, back, wall) = if hut {
-        (0, end, h)
-    } else {
-        (if forge { 3 } else { 1 }, end - 1, h - 1)
-    };
+    let (front, back, wall) = p.walls();
     let eave = if hall { 5 } else { 4 };
     let dir = IVec2::from(p.dir);
     let side = dir.perp();

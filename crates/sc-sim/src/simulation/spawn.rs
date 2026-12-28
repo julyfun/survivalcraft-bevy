@@ -116,7 +116,7 @@ impl AuthorityWorld {
     }
 }
 
-fn blocked(eye: Vec3, terrain: &Terrain) -> bool {
+pub(super) fn blocked(eye: Vec3, terrain: &Terrain) -> bool {
     let min = eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.);
     let max = eye + Vec3::new(WIDTH / 2., HEIGHT - EYE, WIDTH / 2.);
     let lo = min.floor().as_ivec3();

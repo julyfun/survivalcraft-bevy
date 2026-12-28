@@ -1,6 +1,6 @@
 //! One candidate per region. Plan from undecorated surfaces, then stamp only the requested chunk.
 use crate::{generation::continent_through_pass, geography::Geography, terrain::Chunk};
-use bevy::math::{IVec2, ivec2};
+use bevy::math::{IVec2, IVec3, ivec2};
 use sc_core::noise::{Random, hash};
 use serde::Serialize;
 use std::{
@@ -309,7 +309,28 @@ fn plan(seed: u32, center: IVec2, ground: &mut dyn FnMut(IVec2) -> u32) -> Vec<P
 
 // Bound the cache per geography. A shared OnceLock lets parallel chunk jobs
 // wait for the same survey without blocking unrelated sites on the cache lock.
-type Village = HashMap<IVec2, Patch>;
+#[derive(Default)]
+struct Village {
+    patches: HashMap<IVec2, Patch>,
+    homes: Vec<House>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct House {
+    pub door: IVec3,
+    pub forward: IVec2,
+    pub half_width: i32,
+    pub depth: i32,
+    pub eave: i32,
+}
+
+impl House {
+    pub fn at(self, x: i32, y: i32, z: i32) -> IVec3 {
+        let offset = self.forward * z + self.forward.perp() * x;
+        self.door + IVec3::new(offset.x, y, offset.y)
+    }
+}
+
 type Entry = (u32, IVec2, Arc<OnceLock<Village>>);
 
 #[derive(Clone, Default)]
@@ -381,14 +402,25 @@ fn survey(geo: &Geography, seed: u32, center: IVec2) -> Village {
         })[col as usize]
     };
     let pieces = plan(seed, center, &mut sample);
-    let mut result = Village::new();
+    let mut result = Village::default();
     if pieces.is_empty() {
         return result;
     }
     for &piece in &pieces {
+        if !matches!(piece.kind, "road" | "plaza" | "farm") {
+            let (front, back, half_width) = piece.walls();
+            let door = origin + piece.at(0, front);
+            result.homes.push(House {
+                door: IVec3::new(door.x, height(sample(piece.at(0, 0))), door.y),
+                forward: piece.dir.into(),
+                half_width,
+                depth: back - front,
+                eave: if piece.kind == "hall" { 5 } else { 4 },
+            });
+        }
         piece.build(&mut sample, |pos, ground, floor, cells| {
             let k = (origin + pos) >> 4;
-            result.entry(k).or_default().columns.push(Column {
+            result.patches.entry(k).or_default().columns.push(Column {
                 pos: pos & IVec2::splat(15),
                 ground,
                 floor,
@@ -430,7 +462,7 @@ fn survey(geo: &Geography, seed: u32, center: IVec2) -> Village {
                         }
                         let q = p + ivec2(dx, dz);
                         let id = if q == p && dy <= 4 { 9 } else { 12 };
-                        result.entry((origin + q) >> 4).or_default().trees.push((
+                        result.patches.entry((origin + q) >> 4).or_default().trees.push((
                             q & IVec2::splat(15),
                             height(soil) + dy,
                             id,
@@ -443,15 +475,28 @@ fn survey(geo: &Geography, seed: u32, center: IVec2) -> Village {
     result
 }
 
-pub(super) fn decorate(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
+fn center_for(seed: u32, k: IVec2) -> Option<IVec2> {
     let region = (k - IVec2::splat(ORIGIN / 16)).div_euclid(IVec2::splat(REGION));
     let site = candidate(seed, region);
-    // The candidate inset contains the full footprint, even at negative coordinates.
-    if (k - site).abs().max_element() <= SEPARATION / 2 {
-        let center = site * 16 + IVec2::splat(8);
+    ((k - site).abs().max_element() <= SEPARATION / 2).then_some(site * 16 + IVec2::splat(8))
+}
+
+pub fn housing(terrain: &crate::terrain::Terrain, k: IVec2) -> Option<(IVec2, Vec<House>)> {
+    if terrain.flat || terrain.source.is_some() || terrain.replica {
+        return None;
+    }
+    let center = center_for(terrain.seed, k)?;
+    let geo = terrain.geography();
+    let entry = geo.settlements.get(terrain.seed, center);
+    let village = entry.get_or_init(|| survey(geo, terrain.seed, center));
+    (!village.homes.is_empty()).then(|| (center, village.homes.clone()))
+}
+
+pub(super) fn decorate(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
+    if let Some(center) = center_for(seed, k) {
         let entry = geo.settlements.get(seed, center);
         let village = entry.get_or_init(|| survey(geo, seed, center));
-        if let Some(patch) = village.get(&k) {
+        if let Some(patch) = village.patches.get(&k) {
             super::decorate(geo, seed, k, chunk, true);
             patch.apply(chunk);
             return;
