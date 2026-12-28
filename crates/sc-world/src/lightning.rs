@@ -188,7 +188,7 @@ pub fn select(
     chunks: &[([i32; 2], bool)],
     height: impl FnMut(i32, i32) -> i32,
 ) -> Option<[f32; 3]> {
-    if rain != 1. || !crate::spread::periodic(time, dt, 1.) {
+    if rain != 1. || !sc_core::periodic(time, dt, 1., 0.) {
         return None;
     }
     for _ in 0..chunks.len() {

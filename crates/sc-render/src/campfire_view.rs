@@ -193,7 +193,7 @@ pub fn update(
         e.drawable = e.pool.draw(camera.translation, *camera.forward());
         true
     });
-    if sc_world::spread::periodic(time.elapsed_secs_f64(), dt, 0.5) {
+    if sc_core::periodic(time.elapsed_secs_f64(), dt, 0.5, 0.) {
         let d = display
             .campfires
             .iter()

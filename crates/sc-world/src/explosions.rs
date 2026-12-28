@@ -396,22 +396,7 @@ impl Kernel {
         sound: bool,
         dynamics: &mut Dynamics,
     ) -> Postprocess {
-        let mut out = Postprocess::default();
-        let mut nearest = f32::MAX;
-        for (p, pressure) in self.pressures.ordered() {
-            out.total_pressure += pressure;
-            let distance = length(listener - p.as_vec3());
-            if distance < nearest {
-                nearest = distance;
-                out.sound_position = p.to_array();
-            }
-            let reduction = 0.001 * pow(out.total_pressure, 0.5);
-            let strength =
-                (pressure / 15. - reduction).clamp(0., 1.) * (0.2 + 0.8 * self.random.unit());
-            if strength > 0.1 {
-                out.particles.push((p.to_array(), strength));
-            }
-        }
+        let mut out = self.particles(listener);
         for (p, exposure) in self.surrounding.ordered() {
             // Original obtains the contents before notifying handlers.
             let value = world.value(p);
@@ -427,31 +412,7 @@ impl Kernel {
             }
         }
         world.refresh_dynamics(dynamics);
-        self.affect_dynamics(world, dynamics);
-        for request in std::mem::take(&mut self.shakes) {
-            apply_shaking(&request, &mut dynamics.bodies);
-        }
-        let total = out.total_pressure;
-        (out.sound, out.noise_range) = if total > 2_000_000. {
-            (7, 130.)
-        } else if total > 400_000. {
-            (6, 100.)
-        } else if total > 80_000. {
-            (5, 70.)
-        } else if total > 16_000. {
-            (4, 50.)
-        } else if total > 3500. {
-            (3, 40.)
-        } else if total > 80. {
-            (2, 35.)
-        } else if total > 0. {
-            (1, 30.)
-        } else {
-            (0, 0.)
-        };
-        if out.sound != 0 && sound {
-            out.pitch = Some(-0.1 + 0.2 * self.random.unit());
-        }
+        self.finish_post(world, sound, dynamics, &mut out);
         out
     }
     pub fn particles(&mut self, listener: Vec3) -> Postprocess {

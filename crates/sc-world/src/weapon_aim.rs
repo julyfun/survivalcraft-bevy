@@ -296,11 +296,6 @@ fn sound(
 fn set(value: u32, data: u32) -> u32 {
     (value & 1023) | (data << 14)
 }
-fn periodic(time: f64, dt: f32) -> bool {
-    const PERIOD: f64 = 0.10000000149011612;
-    let boundary = (time / PERIOD).floor() * PERIOD;
-    time >= boundary && time - f64::from(dt) < boundary
-}
 impl State {
     /// `fire` executes at the original call site; blocked launches retain bow/bolt ammo.
     pub fn step(
@@ -363,7 +358,7 @@ impl State {
                     200 => (Vec3::new(-0.44, 0.3, 0.2), Vec3::new(-0.7, 0., 0.)),
                     _ => (Vec3::new(-0.42, 0.3, 0.16), Vec3::new(-0.7, 0., 0.)),
                 });
-                if id == 191 && periodic(c.time, c.dt) {
+                if id == 191 && sc_core::periodic(c.time, c.dt, f64::from(0.1_f32), 0.) {
                     out.value = set(c.value, (data & !15) | ((data & 15) + 1).min(15));
                 }
             }

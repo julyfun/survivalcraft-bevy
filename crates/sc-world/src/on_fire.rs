@@ -204,7 +204,7 @@ impl State {
                 self.extinguish();
                 world.sizzle(Vec3::from_array(self.particle_position));
             }
-            if crate::spread::periodic(real_time, frame_dt, 0.5) {
+            if sc_core::periodic(real_time, frame_dt, 0.5, 0.) {
                 let d = world.listener(body.feet);
                 self.sound_volume = if d > 2. {
                     2. / (2. + (5. * (d - 2.)).max(0.))
@@ -246,7 +246,7 @@ impl State {
         if body.magma && body.immersion > 0. {
             health = (health - 2. * body.immersion * dt).clamp(0., 1.);
         }
-        if crate::spread::periodic(time, dt, 1.) && (self.duration > 0. || self.touches) {
+        if sc_core::periodic(time, dt, 1., 0.) && (self.duration > 0. || self.touches) {
             health =
                 (health - (1. / params.fire_resilience) / params.level_resilience).clamp(0., 1.);
         }

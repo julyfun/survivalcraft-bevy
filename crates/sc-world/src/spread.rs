@@ -45,10 +45,6 @@ pub struct Spread {
     #[serde(skip)]
     pub removed_pistons: Vec<(IVec3, u32)>,
 }
-pub fn periodic(time: f64, dt: f32, period: f64) -> bool {
-    let boundary = (time / period).floor() * period;
-    time >= boundary && time - f64::from(dt) < boundary
-}
 impl Spread {
     pub fn has_work(&self) -> bool {
         !self.modified.is_empty() || self.pending.iter().any(|v| !v.is_empty())
@@ -158,7 +154,7 @@ impl Spread {
     pub fn update(&mut self, world: &mut Terrain, catalog: &Catalog, time: f64, dt: f32) {
         self.process_modified(world);
         for (k, period) in [0.25, 2.].into_iter().enumerate() {
-            if periodic(time, dt, period) {
+            if sc_core::periodic(time, dt, period, 0.) {
                 let mut context = Context {
                     state: self,
                     world,

@@ -145,7 +145,7 @@ pub fn update(
         e.drawable = e.pool.draw(camera.translation, *camera.forward());
         true
     });
-    let check_sound = sc_world::spread::periodic(time.elapsed_secs_f64(), dt, 0.5);
+    let check_sound = sc_core::periodic(time.elapsed_secs_f64(), dt, 0.5, 0.);
     for e in &mut display.systems {
         if let Some(v) = client.burning.iter().find(|v| v.id == e.id && v.emitting)
             && !e.pool.stopped

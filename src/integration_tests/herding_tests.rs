@@ -74,7 +74,7 @@ fn original_herding_periodic_phases_and_all_five_way_selector_weights() {
         let offset = f64::from(row["phase"].as_u64().unwrap() as f32 / 256.);
         for (i, time) in times.into_iter().enumerate() {
             assert_eq!(
-                sc_world::vitals::periodic(time, f(&row["dt"]), 1., offset),
+                sc_core::periodic(time, f(&row["dt"]), 1., offset),
                 row["flags"][i].as_bool().unwrap()
             );
         }

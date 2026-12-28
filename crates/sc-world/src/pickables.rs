@@ -450,7 +450,7 @@ impl Pickables {
             } else if surface.is_none() {
                 item.splash = false;
             }
-            if crate::spread::periodic(time - (item.id % 100) as f64 / 100., dt, 1.)
+            if sc_core::periodic(time, dt, 1., (item.id % 100) as f64 / 100.)
                 && on_fire(world, sample)
             {
                 self.random.unit();

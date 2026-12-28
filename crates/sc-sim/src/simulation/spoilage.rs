@@ -95,7 +95,7 @@ pub(super) fn scan(
 pub(super) fn poll_due(frame: Res<Frame>, rules: Res<Rules>) -> bool {
     enabled(&rules)
         && frame.age >= MINUTE
-        && sc_world::spread::periodic(frame.age, frame.dt, MINUTE)
+        && sc_core::periodic(frame.age, frame.dt, MINUTE, 0.)
         && ((frame.age / MINUTE) as u64 - 1).is_multiple_of(u64::from(food::PUMPKIN_ROT_PERIOD))
 }
 

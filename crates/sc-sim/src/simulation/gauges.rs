@@ -255,7 +255,7 @@ fn update(mut environment: Environment, mut gauges: Query<&mut Gauge>) {
     }
     if environment.store.index < environment.store.copy.len() {
         let period = ((4 / environment.store.copy.len()) as f64).max(0.5);
-        if sc_world::spread::periodic(environment.frame.age, environment.frame.dt, period) {
+        if sc_core::periodic(environment.frame.age, environment.frame.dt, period, 0.) {
             let point = environment.store.copy[environment.store.index];
             if let Some(&slot) = environment.store.cells.get(&point)
                 && let Some(entity) = environment.store.slots[slot]

@@ -209,11 +209,6 @@ fn is_water(world: &impl World, p: Vec3) -> bool {
 fn is_magma(world: &impl World, p: Vec3) -> bool {
     world.value(p.floor().as_ivec3()) & 1023 == 92
 }
-pub fn periodic(time: f64, dt: f32, offset: f64) -> bool {
-    let t = time - offset;
-    let boundary = t.floor();
-    t >= boundary && t - f64::from(dt) < boundary
-}
 fn noise(world: &mut impl World, item: &mut Projectile, time: f64) {
     if time - item.last_noise > 0.5 {
         world.effect(Effect::Noise {
@@ -558,7 +553,7 @@ impl Projectile {
             try_explode(world, self);
         }
         let sample = Vec3::new(next.x, next.y + 0.1, next.z).floor().as_ivec3();
-        if periodic(time, dt, (self.id % 100) as f64 / 100.)
+        if sc_core::periodic(time, dt, 1., (self.id % 100) as f64 / 100.)
             && (world.on_fire(sample) || world.on_fire(sample - IVec3::Y))
         {
             world.effect(Effect::Sound {

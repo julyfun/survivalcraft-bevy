@@ -238,7 +238,7 @@ impl Steed {
         {
             if time >= self.stubborn_end_time
                 && p > 0.
-                && crate::vitals::periodic(time, dt, 1., self.stubborn_offset)
+                && sc_core::periodic(time, dt, 1., self.stubborn_offset)
                 && self.random.unit() < p
             {
                 self.stubborn_end_time = time + 60. + 60. * f64::from(self.random.unit());

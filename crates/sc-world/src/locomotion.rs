@@ -395,9 +395,7 @@ impl Body {
         } else {
             self.motion.stopped += dt;
             // Original wall-clock periodic work uses shared server time here.
-            let periodic =
-                (game_time / 0.25).floor() != ((game_time - f64::from(dt)) / 0.25).floor();
-            if self.motion.stopped > 0.5 && !periodic {
+            if self.motion.stopped > 0.5 && !sc_core::periodic(game_time, dt, 0.25, 0.) {
                 self.velocity = velocity.to_array();
                 return Outcome::default();
             }

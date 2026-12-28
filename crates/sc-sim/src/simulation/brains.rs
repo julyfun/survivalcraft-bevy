@@ -1125,7 +1125,7 @@ impl Engine<'_> {
                     &mut b.path,
                     &sc_world::herding::Context {
                         active: selected == Some(Herd),
-                        periodic: sc_world::vitals::periodic(
+                        periodic: sc_core::periodic(
                             self.frame.game_time,
                             dt,
                             1.,
@@ -1172,7 +1172,7 @@ impl Engine<'_> {
                     time: self.frame.game_time,
                     dt,
                     active: selected == Some(Eat),
-                    periodic: sc_world::vitals::periodic(
+                    periodic: sc_core::periodic(
                         self.frame.game_time,
                         dt,
                         0.25,

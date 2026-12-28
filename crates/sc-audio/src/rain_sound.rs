@@ -45,7 +45,7 @@ impl State {
             intensity,
             listeners,
         } = input;
-        if sc_world::spread::periodic(time, frame_dt, 0.33000001311302185) {
+        if sc_core::periodic(time, frame_dt, 0.33000001311302185, 0.) {
             let mut sum = 0.;
             if intensity > 0. {
                 for listener in listeners {

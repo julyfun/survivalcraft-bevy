@@ -126,7 +126,7 @@ fn execute(world: &mut World, operation: Operation) -> Result<Events, String> {
                 clock.validate()?;
             }
             let order = world.resource::<Bombs>().order.clone();
-            let periodic = clock.is_some_and(|c| sc_world::spread::periodic(c.time, c.dt, 0.1));
+            let periodic = clock.is_some_and(|c| sc_core::periodic(c.time, c.dt, 0.1, 0.));
             for entity in order {
                 let projectile = world
                     .get::<ProjectileBody>(entity)

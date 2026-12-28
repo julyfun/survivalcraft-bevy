@@ -94,7 +94,7 @@ pub(super) fn update(
                 time: frame.age,
             };
             let query =
-                vitals::periodic(frame.age, frame.dt, 1., (id % 1000) as f64 / 1000.).then(|| {
+                sc_core::periodic(frame.age, frame.dt, 1., (id % 1000) as f64 / 1000.).then(|| {
                     thermal::calculate(
                         &world,
                         point,

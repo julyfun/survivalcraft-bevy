@@ -296,7 +296,7 @@ impl Source {
     pub fn update(&mut self, world: &mut impl SourceWorld, time: f64, dt: f32) {
         if self.index < self.copy.len() {
             let period = ((4 / self.copy.len()) as f64).max(0.5);
-            if sc_world::spread::periodic(time, dt, period) {
+            if sc_core::periodic(time, dt, period, 0.) {
                 let p = IVec3::from_array(self.copy[self.index]);
                 self.simulate(world, p);
                 self.index += 1;

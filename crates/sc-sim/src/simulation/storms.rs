@@ -27,7 +27,7 @@ pub enum Operation {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StormStep;
 pub fn can_sample(weather: &sc_world::weather::State, frame: &Frame) -> bool {
-    weather.precipitation == 1. && sc_world::spread::periodic(frame.game_time, frame.dt, 1.)
+    weather.precipitation == 1. && sc_core::periodic(frame.game_time, frame.dt, 1., 0.)
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Storm>()

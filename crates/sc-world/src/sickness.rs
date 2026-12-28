@@ -166,7 +166,7 @@ impl State {
             self.duration = (self.duration - c.dt).max(0.);
             if c.health > 0.
                 && !c.sleeping
-                && crate::vitals::periodic(c.time, c.dt, 3., f64::from(-0.01f32))
+                && sc_core::periodic(c.time, c.dt, 3., f64::from(-0.01f32))
                 && self.last_nausea.is_none_or(|t| c.time - t > 15.)
             {
                 effects.extend(self.nausea(c, stats));

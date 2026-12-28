@@ -117,9 +117,6 @@ impl Default for State {
         }
     }
 }
-pub fn periodic(time: f64, dt: f32, period: f64, offset: f64) -> bool {
-    crate::spread::periodic(time - offset, dt, period)
-}
 impl State {
     pub fn valid(&self) -> bool {
         [
@@ -237,7 +234,7 @@ impl State {
             mechanics,
         } = input;
         let insulation = self.insulation(clothes, mode);
-        let reminder = periodic(time, dt, 300., 17.);
+        let reminder = sc_core::periodic(time, dt, 300., 17.);
         if let Some(q) = query {
             self.target = q.target;
             self.flux = q.flux;
@@ -258,7 +255,7 @@ impl State {
                 cause: "Froze to death",
             });
         } else if self.temperature < 3. {
-            if periodic(time, dt, 10., 0.) {
+            if sc_core::periodic(time, dt, 10., 0.) {
                 out.push(Effect::Injury {
                     amount: 0.05,
                     cause: "Hypothermia",
@@ -296,7 +293,7 @@ impl State {
             out.push(Effect::Flash);
         }
         if self.temperature >= 24. {
-            if periodic(time, dt, 10., 0.) {
+            if sc_core::periodic(time, dt, 10., 0.) {
                 out.push(message("It's too hot, run away!", true, false));
                 out.push(Effect::Injury {
                     amount: 0.05,
@@ -304,11 +301,11 @@ impl State {
                 });
                 out.push(Effect::Flash);
             }
-            if periodic(time, dt, 8., 0.) {
+            if sc_core::periodic(time, dt, 8., 0.) {
                 self.blackout_duration = self.blackout_duration.max(6.);
                 out.push(Effect::Moan);
             }
-        } else if self.temperature > 20. && periodic(time, dt, 10., 0.) {
+        } else if self.temperature > 20. && sc_core::periodic(time, dt, 10., 0.) {
             out.push(message("You feel hot", true, false));
             self.blackout_duration = self.blackout_duration.max(3.);
             out.push(Effect::Flash);

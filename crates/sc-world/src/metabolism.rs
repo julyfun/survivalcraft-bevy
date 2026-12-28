@@ -1,6 +1,7 @@
 //! Original VitalStats food/stamina methods. Clock and random stream are explicit
 //! server dependencies; sleep/disease progression and Eat remain separate systems.
-use crate::{level, vitals::periodic};
+use crate::level;
+use sc_core::periodic;
 use sc_core::noise::{self, Random};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -645,7 +645,7 @@ impl Flight {
                         .floor()
                         .as_ivec3();
                     self.stage = Stage::Done;
-                    if kernel::periodic(time, dt, (p.id % 100) as f64 / 100.)
+                    if sc_core::periodic(time, dt, 1., (p.id % 100) as f64 / 100.)
                         && (crate::blast::terrain_on_fire(terrain, sample)
                             || crate::blast::terrain_on_fire(terrain, sample - IVec3::Y))
                     {

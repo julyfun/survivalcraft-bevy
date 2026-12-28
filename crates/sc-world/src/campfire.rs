@@ -221,7 +221,7 @@ impl State {
         false
     }
     pub fn advance_idle(&mut self, time: f64, dt: f32) -> bool {
-        if crate::spread::periodic(time, dt, 5.) {
+        if sc_core::periodic(time, dt, 5., 0.) {
             self.index = self.index.wrapping_add(1);
             true
         } else {
@@ -250,7 +250,7 @@ impl State {
                 self.resize(world, IVec3::from_array(p), -1, true);
             }
         }
-        if crate::spread::periodic(real_time, real_dt, 0.5) {
+        if sc_core::periodic(real_time, real_dt, 0.5, 0.) {
             let d = self
                 .cells()
                 .map(|p| world.listener_squared(IVec3::from_array(*p)))

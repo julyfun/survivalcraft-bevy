@@ -219,7 +219,7 @@ impl State {
         self.update_at(self.game_time, dt);
     }
     fn update_at(&mut self, time: f64, dt: f32) {
-        if self.changing && crate::vitals::periodic(time, dt, 10., 5.) {
+        if self.changing && sc_core::periodic(time, dt, 10., 5.) {
             let duration = self.year_days * 1200.;
             self.year = norm(self.year + 10. / duration);
         }

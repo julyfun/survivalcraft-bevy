@@ -1,4 +1,4 @@
-//! Slab and stair CPU meshes and collision boxes.
+//! Block CPU meshes and collision boxes.
 use bevy::math::{IVec3, Vec3};
 use sc_electric::piston;
 use serde::Deserialize;
@@ -64,11 +64,33 @@ fn registry() -> Result<&'static Registry, &'static String> {
                 serde_json::from_str(include_str!("../../../data/pumpkin-shapes24.json"))
                     .map_err(|error| format!("Cannot load pumpkin geometry: {error}"))?;
             blocks.extend(pumpkins.into_iter().map(|b| (b.id, b)));
-            let placed = load_mounted_shapes(
-                include_bytes!("../../../data/placed-shapes24.json.gz"),
-                "placed block",
-            )?;
-            blocks.extend(placed.into_iter().map(|b| (b.id, b)));
+            for (name, geometry) in [
+                (
+                    "placed block",
+                    include_bytes!("../../../data/placed-shapes24.json.gz").as_slice(),
+                ),
+                (
+                    "converter",
+                    include_bytes!("../../../data/converters-shapes24.json.gz"),
+                ),
+                (
+                    "stateful electric",
+                    include_bytes!("../../../data/stateful-electric-shapes24.json.gz"),
+                ),
+                (
+                    "delay gate",
+                    include_bytes!("../../../data/delay-gates-shapes24.json.gz"),
+                ),
+                (
+                    "logic gate",
+                    include_bytes!("../../../data/logic-gates-shapes24.json.gz"),
+                ),
+            ] {
+                let mounted: Vec<BlockShape> =
+                    serde_json::from_reader(flate2::read::GzDecoder::new(geometry))
+                        .map_err(|error| format!("Cannot load {name} geometry: {error}"))?;
+                blocks.extend(mounted.into_iter().map(|b| (b.id, b)));
+            }
             Ok(Registry {
                 blocks,
                 palette: export.palette,
@@ -80,21 +102,9 @@ fn registry() -> Result<&'static Registry, &'static String> {
 
 pub fn validate_metadata() -> Result<(), String> {
     registry().map_err(String::clone)?;
-    crate::converter_shapes::validate_metadata()?;
-    crate::stateful_shapes::validate_metadata()?;
-    crate::delay_shapes::validate_metadata()?;
-    crate::logic_shapes::validate_metadata()?;
     crate::electric_shapes::validate_metadata()?;
     crate::ladders::validate_metadata()?;
     Ok(())
-}
-
-pub fn load_mounted_shapes(
-    compressed: &[u8],
-    name: &str,
-) -> Result<Vec<BlockShape>, String> {
-    serde_json::from_reader(flate2::read::GzDecoder::new(compressed))
-        .map_err(|error| format!("Cannot load {name} geometry: {error}"))
 }
 
 fn uses_electric_shapes(id: u16) -> bool {
@@ -102,18 +112,6 @@ fn uses_electric_shapes(id: u16) -> bool {
 }
 
 pub fn block(id: u16) -> Option<&'static BlockShape> {
-    if sc_electric::signal_converter::supported(u32::from(id)) {
-        return crate::converter_shapes::block(id);
-    }
-    if sc_electric::stateful_electric::supported(u32::from(id)) {
-        return crate::stateful_shapes::block(id);
-    }
-    if sc_electric::delay_gates::supported(u32::from(id)) {
-        return crate::delay_shapes::block(id);
-    }
-    if sc_electric::logic_gates::supported(u32::from(id)) {
-        return crate::logic_shapes::block(id);
-    }
     if uses_electric_shapes(id) {
         return crate::electric_shapes::block(id);
     }
@@ -128,18 +126,6 @@ pub fn palette(index: usize) -> Option<[u8; 3]> {
     registry().ok()?.palette.get(index).copied()
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
-    if sc_electric::signal_converter::supported(value) {
-        return crate::converter_shapes::variant(value);
-    }
-    if sc_electric::stateful_electric::supported(value) {
-        return crate::stateful_shapes::variant(value);
-    }
-    if sc_electric::delay_gates::supported(value) {
-        return crate::delay_shapes::variant(value);
-    }
-    if sc_electric::logic_gates::supported(value) {
-        return crate::logic_shapes::variant(value);
-    }
     let id = (value & 1023) as u16;
     if uses_electric_shapes(id) {
         return crate::electric_shapes::variant(value);
@@ -475,5 +461,99 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             id | (((data & !7) | rotation | upside) << 14),
             false,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_core::test_fixtures::{read_gz_fixture, workspace_path};
+    use serde_json::{Value, json};
+
+    fn check_geometry(name: &str, expected_rays: usize, expected_vertices: usize) {
+        let data = read_gz_fixture(&format!("{name}24/reference.json"));
+        let r: Value = serde_json::from_slice(&data).unwrap();
+        let shapes = r["shapes"].as_array().unwrap();
+        let mut variants = 0;
+        let mut terrain = crate::terrain::Terrain::new(42, true);
+        let cell = IVec3::new(8, 80, 8);
+        let mut rays = 0;
+        let mut vertices = 0;
+        for b in shapes {
+            for v in b["variants"].as_array().unwrap() {
+                variants += 1;
+                let value =
+                    b["id"].as_u64().unwrap() as u32 | (v["data"].as_u64().unwrap() as u32) << 14;
+                let actual = variant(value).unwrap();
+                let boxes: Vec<[f32; 6]> = serde_json::from_value(v["boxes"].clone()).unwrap();
+                assert_eq!(crate::shapes::boxes(value), boxes);
+                let expected: Vec<[f32; 6]> =
+                    serde_json::from_value(v["vertices"].clone()).unwrap();
+                assert_eq!(actual.vertices.len(), expected.len());
+                for (a, e) in actual.vertices.iter().zip(&expected) {
+                    for (a, e) in a.iter().zip(e) {
+                        assert_eq!(a.to_bits(), e.to_bits());
+                    }
+                }
+                assert_eq!(
+                    actual.indices,
+                    serde_json::from_value::<Vec<u32>>(v["indices"].clone()).unwrap()
+                );
+                assert_eq!(
+                    actual.transparent_faces,
+                    serde_json::from_value::<[bool; 6]>(v["transparent_faces"].clone()).unwrap()
+                );
+                vertices += expected.len();
+                terrain.edit(cell, value);
+                for ray in v["rays"].as_array().unwrap() {
+                    let vector =
+                        |v: &Value| Vec3::from_array(serde_json::from_value(v.clone()).unwrap());
+                    let hit = crate::raycast::cast(
+                        &terrain,
+                        cell.as_vec3() + vector(&ray["start"]),
+                        vector(&ray["direction"]),
+                        crate::raycast::Mode::Interaction,
+                        4.,
+                    );
+                    let expected = ray["distance"].as_f64().map(|v| v as f32);
+                    assert_eq!(hit.is_some(), expected.is_some(), "{value} {ray}");
+                    if let Some(hit) = hit {
+                        assert!((hit.distance - expected.unwrap()).abs() < 0.00001);
+                        assert_eq!(hit.box_index, ray["box_index"].as_u64().unwrap() as usize);
+                    }
+                    rays += 1;
+                }
+            }
+        }
+        assert_eq!((rays, vertices), (expected_rays, expected_vertices));
+        let report = json!({
+            "blocks": shapes.len(), "variants": variants, "vertices": vertices,
+            "rays": rays, "differences": 0
+        });
+        std::fs::write(
+            workspace_path(format!("validation/{name}-source-geometry.json")),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn original_converters_meshes_collision_and_rays() {
+        check_geometry("converters", 1152, 1152);
+    }
+
+    #[test]
+    fn original_stateful_electric_meshes_collision_and_rays() {
+        check_geometry("stateful-electric", 1152, 1152);
+    }
+
+    #[test]
+    fn original_delay_gate_meshes_collision_and_rays() {
+        check_geometry("delay-gates", 1152, 864);
+    }
+
+    #[test]
+    fn original_logic_gate_meshes_collision_and_rays() {
+        check_geometry("logic-gates", 3456, 6864);
     }
 }

@@ -106,7 +106,7 @@ pub(super) fn drive(
         }
         if boat.update(&mut physical.body, &mut facing.0, axes, frame.dt)
             && rowing != 0
-            && sc_world::spread::periodic(frame.game_time, frame.dt, 1. / ROWING_HZ)
+            && sc_core::periodic(frame.game_time, frame.dt, 1. / ROWING_HZ, 0.)
         {
             let position = Vec3::from_array(physical.body.position);
             let clock = frame.game_time;

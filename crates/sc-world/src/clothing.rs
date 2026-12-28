@@ -315,7 +315,7 @@ impl State {
         wet: f32,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if !creative && mechanics && crate::spread::periodic(time, dt, 0.5) {
+        if !creative && mechanics && sc_core::periodic(time, dt, 0.5, 0.) {
             for slot in 0..4 {
                 let mut values = self.layers[slot].clone();
                 values.retain(|v| {
@@ -335,7 +335,7 @@ impl State {
                 self.set(slot, values);
             }
         }
-        if !creative && mechanics && crate::spread::periodic(time, dt, 2.) && moving {
+        if !creative && mechanics && sc_core::periodic(time, dt, 2., 0.) && moving {
             if let Some(previous) = self.last_time {
                 for slot in 0..4 {
                     let mut values = self.layers[slot].clone();

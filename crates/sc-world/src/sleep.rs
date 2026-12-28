@@ -2,7 +2,7 @@
 //! input, statistics and the shared VitalStats random stream are explicit inputs.
 //! Runtime adapters own protocol, storage and presentation; this model owns no devices.
 use sc_core::noise::Random;
-use crate::vitals::periodic;
+use sc_core::periodic;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

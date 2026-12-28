@@ -54,7 +54,7 @@ fn original_bomb_registration_and_periodic_strict_five_second_expiry_all_120_bou
         let now = row["time"].as_f64().unwrap();
         let dt = row["dt"].as_f64().unwrap() as f32;
         let removed =
-            crate::spread::periodic(now, dt, 0.1) && expired(&p, row["elapsed"].as_f64().unwrap());
+            sc_core::periodic(now, dt, 0.1, 0.) && expired(&p, row["elapsed"].as_f64().unwrap());
         assert_eq!(removed, row["removed"].as_bool().unwrap(), "{row}");
         let queue = row["explosions"].as_array().unwrap();
         assert_eq!(queue.len(), usize::from(removed));

@@ -342,7 +342,7 @@ impl State {
         }
     }
     fn random_spawn_due(time: f64, dt: f32, season: u8) -> bool {
-        crate::vitals::periodic(time, dt, if season == 2 { 120. } else { 60. }, 2.)
+        sc_core::periodic(time, dt, if season == 2 { 120. } else { 60. }, 2.)
     }
     pub fn work(&self, time: f64, dt: f32, season: u8, living: bool) -> Work {
         if time >= self.next[2]

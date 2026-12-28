@@ -211,7 +211,7 @@ pub(in crate::simulation) fn run_pistons(world: &mut World, enabled: bool) -> Re
         .resource::<circuits::Runtime>()
         .piston_requests
         .is_empty()
-        || !sc_world::spread::periodic(frame.game_time, frame.dt, 0.125)
+        || !sc_core::periodic(frame.game_time, frame.dt, 0.125, 0.)
     {
         return Ok(());
     }

@@ -327,7 +327,7 @@ impl State {
                 .red
                 .max((1.1 + 0.1 * (12. * c.time).sin() as f32) * 1.5 * c.immersion);
         }
-        let periodic = |period| crate::vitals::periodic(c.time, c.dt, period, 0.);
+        let periodic = |period| sc_core::periodic(c.time, c.dt, period, 0.);
         if c.crushed > 0. {
             if periodic(1.) && c.crushed > 0.2 {
                 self.injure(health, 0.2, c.invulnerable, true, "Crushed");

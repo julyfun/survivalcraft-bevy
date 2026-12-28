@@ -386,7 +386,7 @@ impl State {
                 self.sound_intensity = 0.;
             }
         }
-        if crate::spread::periodic(time, dt, 5.) {
+        if sc_core::periodic(time, dt, 5., 0.) {
             let (mut particles, mut sounds) = (0, 0);
             for (p, expand) in std::mem::take(&mut self.burn) {
                 let p = IVec3::from_array(p);
