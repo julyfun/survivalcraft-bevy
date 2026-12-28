@@ -9,8 +9,17 @@ pub(super) struct Alert {
     at: Vec3,
 }
 impl Population {
-    pub(in crate::simulation) fn attacked(&mut self, victim: PlayerId, source: BodyId, at: Vec3) {
+    pub(in crate::simulation) fn attacked(
+        &mut self,
+        victim: PlayerId,
+        source: BodyId,
+        at: Vec3,
+        now: f64,
+    ) {
         if let Some(&team) = self.members.get(&victim) {
+            if let Some(town) = self.towns.iter_mut().find(|t| t.faction == team) {
+                town.next_birth = town.next_birth.max(now + 120.);
+            }
             self.alerts.push(Alert {
                 team,
                 victim,
@@ -122,6 +131,7 @@ type Actors = (
 
 pub(in crate::simulation) fn drive(
     frame: Res<Frame>,
+    time: Res<timeflow::WorldTime>,
     terrain: Res<Terrain>,
     ids: Res<Identities>,
     mut population: ResMut<Population>,
@@ -141,6 +151,7 @@ pub(in crate::simulation) fn drive(
             .map(|(b, _)| b)
     };
     let now = frame.age;
+    let daylight = time.calendar.view(now).sky > 0.4;
     for (identity, resident, values, equipment, actions, conditions, mut brain, mut controller) in
         &mut actors
     {
@@ -195,7 +206,15 @@ pub(in crate::simulation) fn drive(
             if brain.threat.take().is_some() {
                 brain.repath = now;
             }
-            brain.walk(&terrain, now, body, home, input);
+            let phase = (now as u64 / 18 + id) % 4;
+            let mut goal = home;
+            if daylight && phase != 0 && !conditions.fatigue.as_ref().is_some_and(|f| f.rest < 0.3)
+            {
+                let [x, z] = resident.outward;
+                let front = Vec3::new(x as f32, 0., z as f32);
+                goal += front * 5. + front.cross(Vec3::Y) * ((phase as f32 - 2.) * 3.);
+            }
+            brain.walk(&terrain, now, body, goal, input);
             continue;
         };
         let (lo, hi) = enemy.body.bounds();

@@ -30,7 +30,8 @@ pub(crate) struct FactionId(pub u64);
 #[derive(Component, Clone, Serialize, Deserialize)]
 #[require(InfiniteAmmo, UnbreakableTools, combat::Brain)]
 pub(crate) struct Villager {
-    pub home: [f32; 3],
+    home: [f32; 3],
+    outward: [i32; 2],
 }
 
 #[derive(Resource, Clone, Default, Serialize, Deserialize)]
@@ -47,6 +48,7 @@ struct Town {
     center: [i32; 2],
     faction: FactionId,
     settled: BTreeSet<[i32; 3]>,
+    next_birth: f64,
 }
 
 impl Population {
@@ -123,13 +125,22 @@ impl AuthorityWorld {
     pub(crate) fn spawn_villager(&mut self, position: Vec3) -> Result<PlayerId, String> {
         let seed = self.seed()
             ^ (self.world.resource::<Population>().births as u32).wrapping_mul(0x9e37_79b9);
-        spawn(&mut self.world, position, FactionId(0), seed, seed & 1 == 0)
+        spawn(
+            &mut self.world,
+            Villager {
+                home: position.to_array(),
+                outward: [0, 0],
+            },
+            FactionId(0),
+            seed,
+            seed & 1 == 0,
+        )
     }
 }
 
 fn spawn(
     world: &mut World,
-    position: Vec3,
+    resident: Villager,
     faction: FactionId,
     seed: u32,
     female: bool,
@@ -154,7 +165,7 @@ fn spawn(
         female: skin.female,
         skin: skin.id.into(),
         token: String::new(),
-        position: position.to_array(),
+        position: resident.home,
         inventory,
         clothing: outfit(seed, &mut rng),
     };
@@ -169,9 +180,7 @@ fn spawn(
         .statistics
         .spawn(world.resource::<Frame>().age, false);
     let e = spawn_player_bundle(world, bundle, false, faction == FactionId(0))?;
-    world.entity_mut(e).insert(Villager {
-        home: position.to_array(),
-    });
+    world.entity_mut(e).insert(resident);
     let mut population = world.resource_mut::<Population>();
     population.births += 1;
     population.members.insert(id, faction);
@@ -183,18 +192,36 @@ fn house_seed(seed: u32, house: House) -> u32 {
     hash(seed ^ hash(house.door.x as u32) ^ hash(house.door.z as u32).rotate_left(13))
 }
 
-fn birth_position(terrain: &Terrain, house: House) -> Option<Vec3> {
+fn housing(terrain: &Terrain, house: House) -> Option<Villager> {
     let floor = house.at(0, 0, 1);
     let ground = terrain.loaded_value(floor)? & 1023;
     if !terrain.collidable[ground as usize] || matches!(ground, 0 | 18 | 92) {
         return None;
     }
     let eye = floor.as_vec3() + Vec3::new(0.5, 1.125 + EYE, 0.5);
-    (!super::spawn::blocked(eye, terrain)).then_some(eye)
+    (!super::spawn::blocked(eye, terrain)).then_some(Villager {
+        home: eye.to_array(),
+        outward: (-house.forward).to_array(),
+    })
+}
+
+fn occupied(world: &World, resident: &Villager) -> bool {
+    let (min, max) = sc_world::locomotion::Body::from_eye(Vec3::from_array(resident.home)).bounds();
+    let ids = world.resource::<Identities>();
+    ids.players
+        .values()
+        .chain(ids.creatures.values())
+        .filter(|&&e| world.get::<Simulated>(e).is_some() || world.get::<Villager>(e).is_some())
+        .filter_map(|&e| world.get::<PhysicalBody>(e))
+        .any(|body| {
+            let (lo, hi) = body.body.bounds();
+            min.cmplt(hi).all() && max.cmpgt(lo).all()
+        })
 }
 
 fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(), String> {
     let seed = world.resource::<Terrain>().seed;
+    let now = world.resource::<Frame>().age;
     homes.sort_by_key(|&h| house_seed(seed, h));
     let count = (homes.len() * 21 + 50) / 100;
     let count = count.clamp(if homes.len() >= 6 { 2 } else { 0 }, 20);
@@ -209,6 +236,7 @@ fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(),
                 center: center.to_array(),
                 faction: FactionId(index as u64 + 1),
                 settled: default(),
+                next_birth: now + 480. + f64::from(hash(seed ^ center.x as u32) % 421),
             });
             index
         });
@@ -221,9 +249,12 @@ fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(),
         {
             continue;
         }
-        let Some(position) = birth_position(world.resource::<Terrain>(), house) else {
+        let Some(position) = housing(world.resource::<Terrain>(), house) else {
             continue;
         };
+        if !habitable(world.resource::<Terrain>(), house) || occupied(world, &position) {
+            continue;
+        }
         let roll = house_seed(seed, house);
         let female = if rank < 2 {
             (rank == 0) == (seed & 1 == 0)
@@ -235,6 +266,85 @@ fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(),
             .settled
             .insert(door);
     }
+    grow(world, index, &homes, now)
+}
+
+fn habitable(terrain: &Terrain, house: House) -> bool {
+    let solid = |p| {
+        terrain
+            .loaded_value(p)
+            .is_some_and(|v| v & 1023 != 0 && terrain.collidable[(v & 1023) as usize])
+    };
+    let middle = house.depth / 2;
+    let wall = house.half_width;
+    // Sample the floor, three walls and both roof slopes. Repairs can use other materials.
+    solid(house.at(0, 0, middle))
+        && solid(house.at(0, 1, house.depth))
+        && [-1, 1].into_iter().all(|side| {
+            solid(house.at(side * wall, 1, middle))
+                && (house.eave..=house.eave + wall + 1).any(|y| solid(house.at(side, y, middle)))
+        })
+        && terrain
+            .loaded_value(house.at(0, 1, 0))
+            .is_some_and(|v| v & 1023 == 0)
+}
+
+fn grow(world: &mut World, index: usize, homes: &[House], now: f64) -> Result<(), String> {
+    let mut population = world.resource_mut::<Population>();
+    let town = &mut population.towns[index];
+    if now < town.next_birth {
+        return Ok(());
+    }
+    town.next_birth = now + 30.;
+    let faction = town.faction;
+    let population = world.resource::<Population>();
+    let mut residents = Vec::new();
+    for (&id, &team) in &population.members {
+        if team != faction {
+            continue;
+        }
+        let Some(&e) = world.resource::<Identities>().players.get(&id) else {
+            continue;
+        };
+        let Some(bot) = world.get::<Villager>(e) else {
+            continue;
+        };
+        if world.get::<Life>(e).unwrap().health <= 0. {
+            continue;
+        }
+        let pos = Vec3::from_array(world.get::<PhysicalBody>(e).unwrap().body.position);
+        let female = world.get::<CharacterValues>(e).unwrap().female;
+        residents.push((bot.home, pos, female, world.get::<Simulated>(e).is_some()));
+    }
+    if !residents.iter().any(|(_, a, female, active)| {
+        *active
+            && *female
+            && residents
+                .iter()
+                .any(|(_, b, f, awake)| *awake && !f && a.distance_squared(*b) < 40. * 40.)
+    }) {
+        return Ok(());
+    }
+    let terrain = world.resource::<Terrain>();
+    // Unloaded buildings cannot justify a birth. Existing residents keep their homes.
+    let available: Vec<_> = homes
+        .iter()
+        .copied()
+        .filter(|&h| habitable(terrain, h))
+        .filter_map(|h| housing(terrain, h))
+        .collect();
+    if residents.len() >= available.len().div_ceil(2).min(20) {
+        return Ok(());
+    }
+    let Some(position) = available
+        .into_iter()
+        .find(|p| residents.iter().all(|(home, ..)| *home != p.home) && !occupied(world, p))
+    else {
+        return Ok(());
+    };
+    let seed = hash(terrain.seed ^ population.births as u32);
+    spawn(world, position, faction, seed, seed & 1 == 0)?;
+    world.resource_mut::<Population>().towns[index].next_birth = now + 480. + f64::from(seed % 421);
     Ok(())
 }
 
@@ -328,6 +438,15 @@ pub(super) fn retire(
     }
 }
 
+#[cfg(test)]
+fn load_house(terrain: &mut Terrain, h: House) {
+    for x in [-h.half_width, h.half_width] {
+        for z in [0, h.depth] {
+            terrain.ensure(key(h.at(x, 0, z)));
+        }
+    }
+}
+
 #[test]
 fn settlement_once_across_chunk_loads_and_reload() {
     let mut sim = AuthorityWorld::new().unwrap();
@@ -336,7 +455,7 @@ fn settlement_once_across_chunk_loads_and_reload() {
     let (center, homes) = settlement::housing(&terrain, IVec2::new(33, 71)).unwrap();
     assert_eq!(homes.len(), 38);
     for h in homes.iter().filter(|h| h.door.x <= center.x) {
-        terrain.ensure(key(h.at(0, 0, 1)));
+        load_house(&mut terrain, *h);
     }
     sim.set_terrain(terrain);
     settle(&mut sim.world, center, homes.clone()).unwrap();
@@ -350,9 +469,7 @@ fn settlement_once_across_chunk_loads_and_reload() {
         .insert_resource(serde_json::from_slice::<Population>(&state).unwrap());
     sim.restore_villagers(first).unwrap();
     for h in homes.iter().rev() {
-        sim.world
-            .resource_mut::<Terrain>()
-            .ensure(key(h.at(0, 0, 1)));
+        load_house(&mut sim.world.resource_mut::<Terrain>(), *h);
     }
     settle(&mut sim.world, center, homes.clone()).unwrap();
     settle(&mut sim.world, center, homes).unwrap();
@@ -360,4 +477,43 @@ fn settlement_once_across_chunk_loads_and_reload() {
     assert!((1..8).contains(&female));
     assert_eq!(sim.saved_villagers().len(), 8);
     assert_eq!(players::active(&sim.world).count(), 0);
+}
+
+#[test]
+fn growth_requires_housing_a_nearby_pair_and_peace() {
+    let mut sim = AuthorityWorld::new().unwrap();
+    let mut terrain = Terrain::new(42, false);
+    terrain.configure_blocks(sim.catalog());
+    let (center, homes) = settlement::housing(&terrain, IVec2::new(33, 71)).unwrap();
+    for &h in &homes {
+        load_house(&mut terrain, h);
+        assert!(habitable(&terrain, h), "{h:?}");
+    }
+    let h = homes[0];
+    for y in h.eave..=h.eave + h.half_width + 1 {
+        terrain.edit(h.at(1, y, h.depth / 2), 0);
+    }
+    assert!(!habitable(&terrain, h));
+    sim.set_terrain(terrain);
+    settle(&mut sim.world, center, homes.clone()).unwrap();
+    let count = sim.saved_villagers().len();
+    assert!(occupied(&sim.world, &sim.saved_villagers()[&FIRST_ID]));
+    grow(&mut sim.world, 0, &homes, 1000.).unwrap();
+    assert_eq!(sim.saved_villagers().len(), count);
+    let ids: Vec<_> = sim.players().map(|p| p.entity).collect();
+    for (i, &e) in ids.iter().enumerate() {
+        sim.world.entity_mut(e).insert(Simulated);
+        sim.world.get_mut::<CharacterValues>(e).unwrap().female = i == 0;
+        sim.world.get_mut::<PhysicalBody>(e).unwrap().body.position = [536. + i as f32, 75., 1144.];
+    }
+    sim.world
+        .resource_mut::<Population>()
+        .attacked(FIRST_ID, BodyId::Player(1), Vec3::ZERO, 1030.);
+    grow(&mut sim.world, 0, &homes, 1100.).unwrap();
+    assert_eq!(sim.saved_villagers().len(), count);
+    grow(&mut sim.world, 0, &homes[..10], 1200.).unwrap();
+    assert_eq!(sim.saved_villagers().len(), count);
+    grow(&mut sim.world, 0, &homes, 1300.).unwrap();
+    grow(&mut sim.world, 0, &homes, 1301.).unwrap();
+    assert_eq!(sim.saved_villagers().len(), count + 1);
 }

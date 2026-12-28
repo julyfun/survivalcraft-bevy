@@ -288,7 +288,7 @@ fn process(
                 && let Some(source) = &request.source
                 && let BodyId::Player(victim) = request.target
             {
-                population.attacked(victim, source.id, Vec3::from_array(report.position));
+                population.attacked(victim, source.id, Vec3::from_array(report.position),frame.age);
                 if health.health < report.health && let Some(values) = values.as_deref_mut() {
                     values.statistics.hits_received += 1;
                 }
