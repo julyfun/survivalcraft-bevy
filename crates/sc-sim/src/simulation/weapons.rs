@@ -138,6 +138,8 @@ type PlayerData = (
     &'static mut Actions,
     &'static mut PlayerProjection,
     Option<&'static BodyPending>,
+    Has<villagers::InfiniteAmmo>,
+    Has<villagers::UnbreakableTools>,
 );
 #[derive(bevy::ecs::system::SystemParam)]
 struct Context<'w> {
@@ -181,6 +183,8 @@ fn process(
                 mut actions,
                 mut projection,
                 pending,
+                infinite_ammo,
+                unbreakable,
             ) = players
                 .get_mut(*entity)
                 .map_err(|_| "Weapon owner components are missing")?;
@@ -195,6 +199,8 @@ fn process(
                 controller,
                 actions: &mut actions,
                 pending: pending.is_some(),
+                infinite_ammo,
+                unbreakable,
             };
             let mut runtime = Runtime {
                 frame: &context.frame,
@@ -268,6 +274,8 @@ struct Pawn<'a> {
     controller: &'a Controller,
     actions: &'a mut Actions,
     pending: bool,
+    infinite_ammo: bool,
+    unbreakable: bool,
 }
 struct Runtime<'a> {
     frame: &'a Frame,
@@ -283,6 +291,7 @@ struct Runtime<'a> {
     shots: &'a mut Vec<Projectile>,
 }
 struct Launch<'a> {
+    infinite_ammo: bool,
     frame: &'a Frame,
     terrain: &'a Terrain,
     projectiles: &'a sc_world::projectiles::Profiles,
@@ -310,7 +319,7 @@ fn launch(
         position: position.to_array(),
         velocity: shot.velocity.to_array(),
         angular: shot.angular.to_array(),
-        stop: u8::from(shot.disappear || fire),
+        stop: u8::from(shot.disappear || fire || (runtime.infinite_ammo && shot.value & 1023 == 192)),
         incendiary: fire,
         trail: fire.then_some(sc_world::explosions::Trail {
             size: 0.5,
@@ -334,9 +343,18 @@ fn apply_output(
     value: u32,
     eye: Vec3,
     completed: bool,
-    out: weapon_aim::Output,
+    mut out: weapon_aim::Output,
     runtime: &mut Runtime<'_>,
 ) -> Result<bool, String> {
+    // Preserve the load, never the draw or cocked hammer.
+    if pawn.infinite_ammo && completed {
+        let ammo = match value & 1023 {
+            191 | 200 => 0xf0,
+            212 => 0x3b,
+            _ => 0,
+        };
+        out.value |= value & (ammo << 14);
+    }
     if out.remove > 0 {
         pawn.equipment.inventory.remove_slot(slot, out.remove);
         runtime.events.save_requested = true;
@@ -351,6 +369,7 @@ fn apply_output(
         }
     }
     if let Some(wear) = out.wear
+        && !pawn.unbreakable
         && !pawn.equipment.inventory.creative
         && let Some((value, position, velocity)) = items::damage_selected_with_salvage(
             &mut pawn.equipment.inventory,
@@ -493,6 +512,7 @@ fn call(
     let before = random.state();
     let out = {
         let mut launch_context = Launch {
+            infinite_ammo: pawn.infinite_ammo,
             frame: runtime.frame,
             terrain: runtime.terrain,
             projectiles: runtime.projectiles,
@@ -691,13 +711,14 @@ fn update_scoped(
                 let c = weapon_context(pawn, item, Phase::Completed, direction, runtime);
                 let bounds = pawn.body.bounds();
                 let mut launch_context = Launch {
+                    infinite_ammo: pawn.infinite_ammo,
                     frame: runtime.frame,
                     terrain: runtime.terrain,
                     projectiles: runtime.projectiles,
                     launcher: runtime.launcher,
                     shots: runtime.shots,
                 };
-                let consume_scope = !pawn.equipment.inventory.creative;
+                let consume_scope = !pawn.unbreakable && !pawn.equipment.inventory.creative;
                 let out = {
                     let ranged = &mut pawn.actions.ranged;
                     let mut fire = make_fire_closure(

@@ -232,6 +232,7 @@ fn finish(
         &CharacterValues,
         &PhysicalBody,
         &mut PlayerProjection,
+        Has<villagers::UnbreakableTools>,
     )>,
 ) {
     let Some(request) = active.request else {
@@ -245,7 +246,7 @@ fn finish(
             .players
             .get(&request.player)
             .ok_or("Melee source disappeared")?;
-        let (mut actions, mut equipment, values, body, mut projection) = players
+        let (mut actions, mut equipment, values, body, mut projection, unbreakable) = players
             .get_mut(*entity)
             .map_err(|_| "Melee completion components are missing")?;
         if let Some(damage) = &active.damage {
@@ -256,7 +257,7 @@ fn finish(
                     .ok_or("Melee statistics are missing")?
                     .kills += 1;
             }
-            if rules.survival
+            if rules.survival && !unbreakable
                 && let Some((value, position, velocity)) = items::damage_selected_with_salvage(
                     &mut equipment.inventory,
                     usize::from(values.selected),

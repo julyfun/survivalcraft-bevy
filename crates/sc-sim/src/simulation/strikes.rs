@@ -108,6 +108,7 @@ struct Context<'w> {
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     policy: Res<'w, Policy>,
+    population: Res<'w, villagers::Population>,
     catalog: Res<'w, Catalog>,
     identities: Res<'w, Identities>,
 }
@@ -124,6 +125,7 @@ fn process(
         frame,
         rules,
         policy,
+        population,
         catalog,
         identities,
     } = context;
@@ -179,12 +181,16 @@ fn process(
             let shared = state
                 .0
                 .get_or_insert_with(|| kernel::Shared::new(rules.seed));
-            let blocked = player
-                && request
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| matches!(source.id, BodyId::Player(_)))
-                && (!shared.friendly_fire || !policy.friendly_fire);
+            let blocked = match (request.source.as_ref().map(|s| s.id), request.target) {
+                (Some(BodyId::Player(a)), BodyId::Player(b)) => {
+                    // PvP settings govern human duels. Factions govern allied NPCs.
+                    population.allies(a, b)
+                        || (a < villagers::FIRST_ID
+                            && b < villagers::FIRST_ID
+                            && (!shared.friendly_fire || !policy.friendly_fire))
+                }
+                _ => false,
+            };
             let mut report = Report {
                 outcome: kernel::Result::default(),
                 blocked,

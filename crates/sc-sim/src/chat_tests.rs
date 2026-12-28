@@ -208,6 +208,10 @@ fn villager_is_simulated_and_saved_without_becoming_a_peer() {
     let (id, token) = core.join("Alice".into(), None).unwrap();
     core.send_chat(id, None, "/spawn villager".into()).unwrap();
     let bot = crate::simulation::villagers::FIRST_ID;
+    let resident = core.player(bot).unwrap();
+    assert!(matches!(resident.view.inventory.item(0).unwrap() & 1023, 191 | 212));
+    assert_eq!(resident.view.inventory.slot(1).count, 10);
+    assert!(resident.clothing.as_ref().unwrap().valid());
     assert_eq!(core.characters().len(), 1);
     assert_eq!(core.simulation.connected().len(), 1);
     assert!(matches!(core.snapshot(id), ServerMessage::Snapshot { others, .. }

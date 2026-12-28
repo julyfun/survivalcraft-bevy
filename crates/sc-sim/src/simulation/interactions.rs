@@ -118,13 +118,14 @@ pub(super) fn edit(
         &CharacterValues,
         &PhysicalBody,
         &mut PlayerProjection,
+        Has<villagers::UnbreakableTools>,
     )>,
 ) -> Result<bool, String> {
     let entity = *identities
         .players
         .get(&id)
         .ok_or("Interaction player is missing")?;
-    let (mut actions, mut equipment, values, body, mut projection) = players
+    let (mut actions, mut equipment, values, body, mut projection, unbreakable) = players
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
     let slot = usize::from(values.selected);
@@ -149,6 +150,7 @@ pub(super) fn edit(
             true
         }
         Edit::RemoveSelected(count) => equipment.inventory.remove_slot(slot, count) > 0,
+        Edit::DamageSelected if unbreakable => true,
         Edit::DamageSelected => {
             if let Some((value, position, velocity)) = items::damage_selected_with_salvage(
                 &mut equipment.inventory,

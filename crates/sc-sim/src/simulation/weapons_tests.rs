@@ -683,3 +683,18 @@ fn current_save_restores_throw_stream_and_retains_original_weapon_session_seedin
         );
     }
 }
+
+#[test]
+fn infinite_ammo_keeps_load_but_requires_a_fresh_draw_or_hammer() {
+    for (item, reset) in [(BOW, 15), (212 | (15 << 14), 4)] {
+        let (mut app, actor) = fixture(item);
+        let entity = spawn_player(app.world_mut(), actor, true).unwrap();
+        app.world_mut().entity_mut(entity).insert((villagers::InfiniteAmmo, villagers::UnbreakableTools));
+        assert!(run(&mut app, Operation::Update));
+        let shots = projectiles(&mut app);
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].stop, 1);
+        let held = app.world().get::<Equipment>(entity).unwrap().inventory.slot(0);
+        assert_eq!(held.value, item & !(reset << 14));
+    }
+}

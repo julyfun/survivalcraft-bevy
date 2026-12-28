@@ -207,6 +207,7 @@ fn update_metabolism(
     rules: Res<Rules>,
     preset: Res<sc_world::balance::Preset>,
     mut players: Query<MetabolicData, With<Simulated>>,
+    villagers: Query<(), With<Villager>>,
     mut events: ResMut<Events>,
 ) {
     let mut ordered: Vec<_> = players.iter().map(|(e, id, ..)| (id.id, e)).collect();
@@ -243,8 +244,11 @@ fn update_metabolism(
             }
             continue;
         }
-        let factors =
+        let mut factors =
             conditions.calculate_level_factors(&values, equipment, &metabolism, rules.mode);
+        if villagers.contains(entity) {
+            factors.hunger = 0.;
+        }
         let Some(clothing) = &equipment.clothing else {
             events.error = Some("Player clothing is missing".into());
             return;
