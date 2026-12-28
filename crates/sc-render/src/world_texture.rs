@@ -151,7 +151,10 @@ fn touch_matching<M: Asset>(
         .map(|(id, _)| id)
         .collect();
     for id in dirty {
-        let _ = materials.get_mut(id);
+        if let Some(material) = materials.get_mut(id) {
+            // Only a mutable borrow emits Modified and rebinds the texture view.
+            material.into_inner();
+        }
     }
 }
 
@@ -377,6 +380,32 @@ fn mip_levels_never_combine_tiles_and_keep_pixel_magnification() {
     let original = bytes.clone();
     prepare(&mut image).unwrap();
     assert_eq!(image.data.as_ref().unwrap(), &original);
+}
+
+#[test]
+fn reloading_a_texture_invalidates_only_materials_using_it() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<StandardMaterial>();
+    let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+    let textured = materials.add(StandardMaterial {
+        base_color_texture: Some(Handle::default()),
+        ..default()
+    });
+    let _plain = materials.add(StandardMaterial::default());
+    touch_matching(Some(&mut materials), |m| m.base_color_texture.is_some());
+    app.update();
+
+    let events = app
+        .world()
+        .resource::<Messages<AssetEvent<StandardMaterial>>>();
+    let modified = events
+        .iter_current_update_messages()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        });
+    assert!(modified.eq([textured.id()]));
 }
 
 #[test]

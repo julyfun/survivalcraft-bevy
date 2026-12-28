@@ -195,8 +195,24 @@ pub fn install(app: &mut App) {
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
             .init_resource::<PendingPatch>()
-            .add_systems(ExtractSchedule, extract_patch)
+            .add_systems(ExtractSchedule, (invalidate_atlas, extract_patch))
             .add_systems(Render, upload_patch.in_set(RenderSystems::PrepareResources));
+    }
+}
+
+fn invalidate_atlas(
+    atlas: Extract<Option<Res<crate::world_texture::WorldAtlas>>>,
+    mut events: Extract<MessageReader<AssetEvent<Image>>>,
+    mut images: ResMut<RenderAssets<GpuImage>>,
+) {
+    // Bevy's same-size texture update writes only mip 0. Recreate the full mip chain
+    // on pack changes, leaving the per-frame fluid uploads alone.
+    if let Some(atlas) = atlas.as_ref()
+        && events
+            .read()
+            .any(|event| event.is_modified(atlas.image.id()))
+    {
+        images.remove(&atlas.image);
     }
 }
 
