@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>聚落图志 · Survivalcraft</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172c2c;--dim:#62716c;--paper:#f7f6ed;--line:#d7d9cd;--rust:#b24929;--mono:Consolas,monospace}
+body{margin:0;color:var(--ink);background:var(--paper);font:14px/1.45 system-ui,"Microsoft YaHei",sans-serif}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 11px;border-radius:6px;font-weight:550;white-space:nowrap}
+button:hover:not(:disabled){background:#193d3520}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid #e48d47}
+button[aria-pressed=true],.solid{background:var(--ink);color:var(--paper)}
+button.solid:hover:not(:disabled),button[aria-pressed=true]:hover{background:#305753}
+input{min-width:0}
+svg{vertical-align:middle}
+h1,h2,p{margin:0}
+h1{font:700 23px/1.2 "Songti SC",SimSun,serif;letter-spacing:3px}
+h2{font-size:16px;letter-spacing:.06em}
+header,#brand,form,.row,.line,.panel,.legend,.switch,.tools,footer,.info{display:flex;align-items:center;gap:10px}
+header,.line,.panel,footer{justify-content:space-between}
+header{min-height:72px;padding:12px 25px;background:var(--ink);color:var(--paper)}
+#brand{gap:14px}
+small{color:var(--dim);font-size:12px}
+#brand small{display:block;margin-top:3px;font:10px var(--mono);letter-spacing:2px;color:#bcc9bb}
+form{gap:7px}
+form label{color:#c9d4c9;font-size:13px;margin-right:6px}
+form input{width:133px;background:#fff1;border:1px solid #fff4;border-radius:6px;padding:9px 11px;color:white;font:16px var(--mono)}
+form button{background:#ffffff12;border:1px solid #ffffff35;height:38px}
+form button:hover:not(:disabled){background:#ffffff30}
+#go{background:#efbe7d;color:var(--ink);padding:0 17px}
+#go:hover{background:#ffd293}
+main{display:grid;grid-template-columns:clamp(312px,27vw,390px) minmax(0,1fr);height:calc(100dvh - 72px);min-height:650px}
+aside{border-right:1px solid var(--line);padding:21px;display:flex;flex-direction:column;gap:14px;overflow:auto}
+.pill{color:#45645a;background:#e5ebdf;font:13px var(--mono);border-radius:4px;padding:4px 8px}
+#region{position:relative;aspect-ratio:1;flex:none;background:#c8cbb2;isolation:isolate;border-radius:6px}
+canvas{display:block;width:100%;height:100%}
+#region canvas{position:absolute;inset:0;border-radius:6px}
+#pins button{position:absolute;transform:translate(-50%,-50%);width:23%;height:23%;border-radius:0;padding:0;background:none}
+#pins button:hover{background:#fff1}
+#pins button[aria-pressed=true]{z-index:1}
+#pins span{position:absolute;display:grid;place-items:center;width:21px;height:21px;background:var(--ink);border:1.5px solid var(--paper);color:white;font:600 12px var(--mono);border-radius:50%;box-shadow:0 1px 4px #18251ca0;transform:translate(-50%,-50%)}
+#pins .bad span{background:#fcf5e2b8;color:#5a4935;width:16px;height:16px;border:none;font-size:16px}
+#pins button:hover span,#pins button[aria-pressed=true] span{background:#bd4623;color:white;outline:2px solid #fffcdf;outline-offset:2px;z-index:2}
+.legend{flex-wrap:wrap;font-size:12px;gap:6px 13px;color:#4c5d56}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ink);display:inline-block}
+hr{border:none;border-top:1px solid var(--line);margin:2px 0}
+#name{font-size:19px;letter-spacing:0}
+#coords,#step,#metrics,.numbers{font:14px var(--mono)}
+#coords{margin-top:6px;color:var(--dim)}
+.switch{gap:2px}
+.switch button,.tools button{padding:6px 10px;font:18px/1.1 system-ui;border:1px solid #22382930}
+.info{gap:0}
+.info div{flex:1}
+.info b{display:block;font:20px var(--mono);margin-top:4px}
+#reason{font-size:13px;color:#496458;line-height:1.7}
+#reason.fail{color:var(--rust)}
+#summary{display:grid;gap:8px}
+#distribution{display:flex;border-radius:3px;height:6px;overflow:hidden}
+#distribution i{height:100%;display:block}
+details{margin-top:auto;color:var(--dim);font-size:12px;line-height:1.8}
+summary{cursor:pointer;color:var(--ink)}
+section{min-width:0;display:flex;flex-direction:column}
+.panel,footer{padding:12px 20px;flex-wrap:wrap}
+#metrics{font:13px system-ui;color:var(--dim)}
+#scene{position:relative;flex:1;overflow:hidden;isolation:isolate;background:#c4c9aa}
+#plan{position:absolute;inset:0;touch-action:none;cursor:grab}
+#plan:active{cursor:grabbing}
+#north,.tools,#scale,#hover,#busy,#explain{position:absolute}
+#north{top:16px;left:18px;text-align:center;font:bold 14px var(--mono);filter:drop-shadow(0 1px 2px #ffffda)}
+.tools,#scale,#explain{border:1px solid #39413235;background:#fffcf0ec;border-radius:6px;box-shadow:0 2px 5px #17291e12}
+.tools{right:16px;top:16px;gap:0;flex-direction:column}
+.tools button{border:none;width:36px;height:36px;font:22px var(--mono)}
+#scale{bottom:13px;left:16px;font:12px var(--mono);padding:6px 10px}
+#bar{height:6px;border:solid var(--ink);border-width:0 1px 2px;display:inline-block;margin-left:7px}
+#hover,#busy{padding:8px 12px;background:#132a29ed;color:var(--paper);pointer-events:none;border-radius:5px;font-size:12px;line-height:1.65}
+#hover{max-width:calc(100% - 20px)}
+#busy{left:50%;top:50%;transform:translate(-50%,-50%);font-size:14px;max-width:90%}
+#explain{right:14px;bottom:13px;padding:7px 10px;font-size:12px}
+footer{flex-direction:column;align-items:stretch;gap:12px;padding:14px 20px}
+#timeline{display:flex;gap:12px;align-items:center}
+#progress{flex:1;accent-color:var(--rust);cursor:pointer}
+#step{min-width:70px;text-align:right}
+#play{width:89px}
+.key{width:12px;height:10px;display:inline-block;border-radius:2px;border:1px solid #38291868}
+#phase{color:var(--dim);font-size:12px;white-space:nowrap}
+@media(max-width:960px){.panel{padding:10px 12px}.panel h2{font-size:14px}#metrics{font-size:12px}aside{padding:15px;gap:12px}main{grid-template-columns:286px minmax(0,1fr)}footer{padding:12px}.row{gap:4px}}
+@media(max-width:760px){
+header{padding:12px 14px;flex-wrap:wrap}form{flex:1;justify-content:flex-end}form input{width:115px}main{display:flex;flex-direction:column;height:auto;min-height:0}
+aside{display:grid;grid-template-columns:minmax(150px,42%) 1fr;align-items:start;overflow:visible;gap:9px 14px}
+aside>.line:first-child{grid-column:1/-1}#region{grid-row:2/6;width:100%}aside hr,aside details,#summary{display:none}
+aside .legend{grid-row:6;grid-column:1/-1}.info b{font-size:16px}#name{font-size:15px}#coords,#reason{font-size:12px}
+#scene{height:74vw;min-height:350px;flex:none}.panel{border-top:1px solid var(--line)}footer .line{flex-wrap:wrap}
+#pins span{width:16px;height:16px;font-size:10px}#pins .bad span{width:13px;height:13px}#explain{max-width:62%;font-size:10px}
+}
+@media(max-width:530px){#brand small{display:none}form{flex-basis:100%;justify-content:space-between;gap:4px}form input{flex:1}.info{gap:6px}#metrics{display:block}.panel .row:first-child{align-items:flex-start;flex-direction:column}.switch{display:none}#timeline{gap:6px}#play{width:auto}#step{min-width:52px;font-size:12px}#reason{line-height:1.4}#explain{display:none}#pins span{outline-offset:0!important}}
+</style>
+<header>
+  <div id="brand">
+    <svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="#efbe7d" stroke-width="1.65" stroke-linejoin="round">
+      <path d="M3 30V15L14 6l12 10-12 10-11-9m11 9v10l12-10V16m-12 20L3 28M23 8l5-4 9 8v14l-11 9-4-3M27 21l10-8M9 22V12l6 5v7"/>
+    </svg>
+    <div><h1>聚落图志</h1><small>SURVIVALCRAFT · ATLAS</small></div>
+  </div>
+  <form id="seeds">
+    <label for="seed">世界种子</label>
+    <input id="seed" value="42" type="number" min="0" max="4294967295" step="1" required>
+    <button id="go">生成</button>
+    <button type="button" id="shuffle" title="随机种子"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="16" height="16" rx="4"/><path d="M6 6h1m2.5 4h1m2.5 4h1" stroke-width="2.5" stroke-linecap="round"/></svg>随机</button>
+  </form>
+</header>
+<main>
+  <aside>
+    <div class="line"><h2>村址分布</h2><span class="pill" id="count"></span></div>
+    <div id="region"><canvas id="overview"></canvas><div id="pins"></div></div>
+    <div class="legend"><span><i class="dot" style="background:#bd4623"></i>当前</span><span><i class="dot"></i>可建</span><span>✕ 未通过</span><span>点击区域查看</span></div>
+    <hr>
+    <div class="line"><div><h2 id="name">正在勘测</h2><div id="coords"></div></div>
+      <div class="switch"><button id="prev" aria-label="上一个合格村址">‹</button><button id="next" aria-label="下一个合格村址">›</button></div>
+    </div>
+    <div class="info" id="stats"></div>
+    <p id="reason"></p>
+    <div id="summary"></div>
+    <details><summary>地形与选址规则</summary>
+      默认大陆，北向为 −Z。总览每 4 格采样一次，划分为 4 × 4 个区域。每区 34 × 34 区块，用独立随机数选一个候选点。局部地表采用游戏第 3 阶段的实际区块，尚未生成植被。道路宽 3 格，最多延伸 4 层，建筑入口与街面高差不超过 1 格。仅预览布局，不写入世界。
+    </details>
+  </aside>
+  <section>
+    <div class="panel">
+      <div class="row"><h2>村庄布局</h2><span id="metrics"></span></div>
+      <div class="row"><button id="grid" aria-pressed="false">区块</button><button id="links" aria-pressed="false">接口</button><button id="bare" aria-pressed="false">纯地形</button></div>
+    </div>
+    <div id="scene">
+      <canvas id="plan" aria-label="村庄平面图，可拖动、缩放，悬停查看地表及建筑"></canvas>
+      <div id="north">N<br><svg width="22" height="32" viewBox="0 0 22 32"><path fill="#15322f" d="M11 0L21 31 11 24 1 31Z"/><path fill="#fff8da" d="M11 6V23L18 28Z"/></svg></div>
+      <div class="tools"><button id="in" aria-label="放大">+</button><button id="out" aria-label="缩小">−</button><button id="fit" title="恢复全景" aria-label="恢复全景">⌖</button></div>
+      <div id="scale"><span id="units"></span><span id="bar"></span></div>
+      <div id="explain">拖动平移 · 滚轮缩放 · 悬停查看</div>
+      <div id="hover" hidden></div>
+      <div id="busy" role="status">正在采样大陆地形…</div>
+    </div>
+    <footer>
+      <div id="timeline"><button id="play" class="solid">▶ 回放</button><input type="range" id="progress" min="0" max="1" value="1" aria-label="拼接进度"><span id="step"></span></div>
+      <div class="line"><div class="legend" id="key"></div><span id="phase"></span></div>
+    </footer>
+  </section>
+</main>
+<script id="engine" type="text/plain">
+/* BINDINGS */
+wasm_bindgen.initSync({module:Uint8Array.from(atob('__WASM__'), c=>c.charCodeAt(0))});
+onmessage=({data:{seed,id,seq}})=>{
+  try {
+    const result=id===null?wasm_bindgen.overview(seed):wasm_bindgen.detail(seed,id);
+    postMessage({seq,id,result:JSON.parse(result)});
+  } catch(e) { postMessage({seq,error:e.message}); }
+};
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const engine=new Worker(URL.createObjectURL(new Blob([$('engine').textContent],{type:'text/javascript'})));
+const canvas=$('plan'),ctx=canvas.getContext('2d'),progress=$('progress');
+const kinds={
+ plaza:['中心广场','#6fadb6'], road:['道路','#eed5a7'],cottage:['民居','#bf5c37'],
+ hall:['会堂','#845543'],smith:['铁匠铺','#4c6975'],farm:['农田','#c6a849'],
+ store:['仓库','#8d763f'],hut:['小屋','#d7824c']
+};
+let world,local,selected,seed,seq=0,timer,ground,drag;
+const camera={x:0,z:0,k:1};
+const active=id=>$(id).getAttribute('aria-pressed')==='true';
+const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
+const square=(x,z,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,z,w,h)};
+const water=v=>[18,92].includes(v>>>20);
+const elev=v=>(v&4095)/16;
+const temp=v=>(v>>12)&15, moisture=v=>(v>>16)&15;
+const label=i=>String.fromCharCode(65+Math.floor(i/world.grid))+(i%world.grid+1);
+
+
+function raster(tiles,w,detailed){
+  const h=tiles.length/w, image=document.createElement('canvas');
+  image.width=w; image.height=h;
+  const c=image.getContext('2d'),pixels=c.createImageData(w,h);
+  const at=(x,z)=>tiles[clamp(z,0,h-1)*w+clamp(x,0,w-1)];
+  const mix=(a,b,u)=>a.map((v,i)=>v+(b[i]-v)*clamp(u,0,1));
+  for(let z=0;z<h;z++)for(let x=0;x<w;x++){
+    const i=x+z*w,v=tiles[i], y=elev(v),t=temp(v),m=moisture(v),id=v>>>20;
+    const left=at(x-1,z),up=at(x,z-1);
+    let color,light=((Math.imul(i^i<<12,1597334677)>>>23)/512-.5)*(detailed?13:8);
+    if(water(v)){
+      color=mix([94,163,171],[40,95,124],(64-y)/10);
+      if(!water(left)||!water(up)) light+=35;
+      if(detailed&&((x+z*73)%31)<3) light+=8;
+    } else {
+      color=mix([214,189,120],[114,161,101],m/15);
+      color=mix(color,[173,190,172],(5-t)/6);
+      color=mix(color,[148,136,109],(y-70)/32);
+      color=mix(color,[232,229,210],(y-108)/39);
+      if(id===7||id===6)color=mix(color,[227,201,143],.75);
+      if(id===62)color=[223,226,212];
+      if(water(left)||water(up))color=mix(color,[248,225,167],.64);
+      const slope=elev(at(x+1,z))+elev(at(x,z+1))-elev(left)-elev(up);
+      light+=clamp(slope*(detailed?9:4.5),-56,47);
+      if(detailed&&Math.floor(y/3)!==Math.floor(elev(up)/3)) light-=12;
+    }
+    for(let k=0;k<3;k++)pixels.data[i*4+k]=color[k]+light;
+    pixels.data[i*4+3]=255;
+  }
+  c.putImageData(pixels,0,0);
+  return image;
+}
+
+function regional(){
+  const {sites,tiles,span,origin,grid}=world;
+  const map=$('overview'),w=Math.sqrt(tiles.length);
+  map.width=map.height=w;
+  const c=map.getContext('2d');
+  c.drawImage(raster(tiles,w,false),0,0);
+  c.strokeStyle='#fffae79e';c.lineWidth=1.5;c.setLineDash([6,5]);
+  for(let i=1;i<grid;i++){
+    const a=i*w/grid;c.beginPath();c.moveTo(a,0);c.lineTo(a,w);c.moveTo(0,a);c.lineTo(w,a);c.stroke();
+  }
+  $('pins').replaceChildren();
+  sites.forEach(({site:s,ok},i)=>{
+    const button=document.createElement('button'),dot=document.createElement('span');
+    const rx=i%grid,rz=Math.floor(i/grid);
+    button.style.cssText='left:'+((rx+.5)*100/grid)+'%;top:'+((rz+.5)*100/grid)+'%;width:'+100/grid+'%;height:'+100/grid+'%';
+    button.title=label(i)+' · '+(ok?'可建':s.water?'广场涉水':'地势过陡')+'  X '+s.x+'  Z '+s.z;
+    button.setAttribute('aria-label',button.title);
+    button.className=ok?'':'bad';
+    dot.textContent=ok?label(i):'×';
+    dot.style.left=((s.x-origin)*grid/span-rx)*100+'%';
+    dot.style.top=((s.z-origin)*grid/span-rz)*100+'%';
+    button.append(dot);$('pins').append(button);
+    button.onclick=()=>select(i);
+  });
+  const n=sites.filter(s=>s.ok).length,m=sites.filter(s=>s.site.water).length;
+  $('count').textContent=n+' / '+sites.length+' 可建';
+  $('prev').disabled=$('next').disabled=n===0;
+  const totals=[['可建',n,'#447a55'],['涉水',m,'#498898'],['过陡',sites.length-n-m,'#ba8254']];
+  $('summary').innerHTML='<div id="distribution">'+totals.map(([,v,c])=>'<i style="background:'+c+';width:'+100*v/sites.length+'%"></i>').join('')+
+    '</div><div class="legend">'+totals.map(([l,v,c])=>'<span><i class="dot" style="background:'+c+'"></i>'+l+' '+v+'</span>').join('')+'</div>';
+}
+
+// Pieces use a common local frame: the first tile at the door is (0,0).
+function piece(p){
+  const {width:w,length:h,kind:k,door:[x,z],dir:[dx,dz]}=p;
+  ctx.save();
+  ctx.transform(dz,-dx,dx,dz,x+.5,z+.5);
+  ctx.translate(-w/2,-.5);
+  const color=kinds[k][1];
+  if(k==='plaza'||k==='road'){
+    square(0,0,w,h,color);
+    for(let y=0;y<h;y++)for(let a=0;a<w;a++){
+      square(a+.05,y+.04,.89,.87,(y*13+a*7)%5<2?'#fffae42b':'#936b3a14');
+    }
+    if(k==='plaza'){
+      for(const a of [.45,w-1.45])for(const b of [.45,w-1.45]){
+        square(a,b,1,1,'#88795c');square(a+.12,b+.1,.7,.7,'#f8dfaf');
+      }
+      for(const [r,c] of [[3.4,'#ac885d'],[3.1,'#fff0ca'],[2.6,'#6f7870'],[2.25,'#459799'],[1.85,'#73bcb6'],[.8,'#fff2c6'],[.48,'#718d83']]){
+        ctx.beginPath();ctx.arc(w/2,h/2,r,0,Math.PI*2);ctx.fillStyle=c;ctx.fill();
+      }
+    }
+  }else if(k==='farm'){
+    square(.1,.1,w-.2,h-.2,'#715536');
+    square(.35,.35,w-.7,h-.7,'#ae8b4b');
+    for(let n=1;n<w;n++){
+      square(n-.29,.65,.58,h-1.3,n===4?'#6cabb9':n%2?'#edc856':'#96aa52');
+      for(let a=1;a<h;a++)square(n-.29,a,.58,.12,'#42382345');
+    }
+    for(const a of [.18,w-.55])for(const b of [.18,h-.55])square(a,b,.37,.37,'#f8dd96');
+  }else{
+    const rw=w-.55,rh=h-1.1;
+    square(w/2-.8,0,1.6,1,'#dec298');
+    square(.12,.5,w-.24,h-.62,'#4d3c2d');
+    square(.28,.65,rw,rh,color);
+    square(.28,.65,rw/2,rh,'#ffda9930');
+    square(w/2,.65,rw/2,rh,'#1d242949');
+    for(let y=.9;y<h-.6;y+=.61)square(.31,y,rw-.08,.09,'#25190e42');
+    square(w/2-.19,.43,.38,h-.68,'#472d2080');
+    square(w/2-.15,.43,.19,h-.68,'#ffdaa6ba');
+    if(k==='hall'||k==='smith'){
+      square(.06,h/2-1.55,w-.12,3.1,'#533624');
+      square(.17,h/2-1.42,w-.34,2.85,color);
+      square(.17,h/2-1.42,w-.34,1.38,'#ffdfad5b');
+    }
+    if(k!=='hut'){
+      square(w-2.1,h-2.25,1.13,1.18,'#413933');square(w-2.25,h-2.38,1,1,'#d4c1a1');
+      square(w-2.07,h-2.23,.62,.61,'#4c463a');
+    }
+    square(w/2-.62,.26,1.24,.51,'#513524');
+    square(w/2-.54,.21,1.08,.25,'#f5d195');
+  }
+  ctx.restore();
+}
+
+function draw(){
+  if(!local)return;
+  const {x,z,k}=camera,W=canvas.clientWidth,H=canvas.clientHeight;
+  const dpr=window.devicePixelRatio||1;
+  if(canvas.width!==Math.round(W*dpr)||canvas.height!==Math.round(H*dpr)){
+    canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+  }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  square(0,0,W,H,'#b1bba0');
+  ctx.translate(W/2-x*k,H/2-z*k);ctx.scale(k,k);
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(ground,0,0);
+  const shown=active('bare')?[]:local.pieces.slice(0,+progress.value);
+  for(const p of shown){
+    const [a,b,w,h]=p.rect;
+    if(p.kind==='road'||p.kind==='plaza')square(a-.2,b-.2,w+.4,h+.4,'#926c42');
+    else square(a+.46,b+.61,w,h,'#19261953');
+  }
+  shown.forEach(piece);
+  if(!world.sites[selected].ok && !active('bare')){
+    const n=local.plaza;
+    ctx.fillStyle='#bd38282a';ctx.strokeStyle='#a23421';ctx.lineWidth=2/k;
+    ctx.setLineDash([6/k,3/k]);
+    ctx.beginPath();ctx.rect(ground.width/2-Math.floor(n/2),ground.height/2-Math.floor(n/2),n,n);ctx.fill();ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if(active('grid')){
+    ctx.beginPath();ctx.lineWidth=1/k;ctx.strokeStyle='#213d4255';
+    for(let n=0;n<=ground.width;n+=16){ctx.moveTo(n,0);ctx.lineTo(n,ground.height)}
+    for(let n=0;n<=ground.height;n+=16){ctx.moveTo(0,n);ctx.lineTo(ground.width,n)}
+    ctx.stroke();
+  }
+  if(active('links')){
+    for(const p of shown.slice(1)){
+      const [a,b]=p.door,[u,v]=p.dir;
+      ctx.beginPath();ctx.moveTo(a+.5-1.6*u,b+.5-1.6*v);ctx.lineTo(a+.5,b+.5);
+      ctx.lineWidth=Math.max(.24,2/k);ctx.strokeStyle='#123c3b';ctx.stroke();
+      ctx.beginPath();ctx.arc(a+.5,b+.5,Math.max(.55,3.4/k),0,Math.PI*2);
+      ctx.fillStyle=p.kind==='road'?'#36e2c0':'#ffed9d';ctx.fill();ctx.stroke();
+    }
+  }
+  const unit=[1,2,5,10,20,50].filter(n=>n*k<=90).pop()||1;
+  $('units').textContent=unit+' 格';$('bar').style.width=unit*k+'px';
+  const roads=shown.filter(p=>p.kind==='road').length, farms=shown.filter(p=>p.kind==='farm').length;
+  $('metrics').textContent=active('bare')?'原始地表':roads+' 段道路 · '+Math.max(0,shown.length-roads-farms-1)+' 栋建筑 · '+farms+' 片农田';
+  $('step').textContent=progress.value+' / '+local.pieces.length;
+  const last=shown.at(-1);
+  $('phase').textContent=active('bare')?'生成第 3 阶段':!world.sites[selected].ok?'虚线为候选广场':!last?'待放置广场':
+    shown.length===local.pieces.length?'布局完成':'第 '+last.depth+' 层 · '+kinds[last.kind][0];
+  $('explain').textContent=active('links')&&!active('bare')?'青色 · 道路连接　黄色 · 建筑入口':'拖动平移 · 滚轮缩放 · 悬停查看';
+}
+
+function bound(){
+  const {k}=camera;
+  for(const [key,n,v] of [['x',ground.width,canvas.clientWidth],['z',ground.height,canvas.clientHeight]]){
+    const pad=Math.min(n/2,v/(2*k));
+    camera[key]=clamp(camera[key],pad,n-pad);
+  }
+  draw();
+}
+
+function fit(){
+  if(!local)return;
+  let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
+  for(const {rect:[x,z,w,h]} of local.pieces){
+    l=Math.min(l,x);r=Math.max(r,x+w);t=Math.min(t,z);b=Math.max(b,z+h);
+  }
+  camera.x=local.pieces.length?(l+r)/2:ground.width/2;
+  camera.z=local.pieces.length?(t+b)/2:ground.height/2;
+  const pad=canvas.clientWidth<530?90:30;
+  camera.k=Math.min((canvas.clientWidth-pad)/Math.max(84,r-l+12),canvas.clientHeight/Math.max(78,b-t+22));
+  bound();
+}
+function zoom(f,dx=0,dz=0){
+  if(!local)return;
+  const prev=camera.k;
+  camera.k=clamp(prev*f,Math.min(canvas.clientWidth/ground.width,canvas.clientHeight/ground.height),65);
+  camera.x+=dx*(1/prev-1/camera.k);camera.z+=dz*(1/prev-1/camera.k);bound();
+}
+
+function stop(){
+  clearInterval(timer);timer=null;
+  $('play').textContent=+progress.value===+progress.max?'▶ 回放':'▶ 继续';
+}
+function loading(id){
+  stop();local=null;
+  $('hover').hidden=true;$('busy').hidden=false;
+  $('busy').textContent=id===null?'正在采样大陆地形…':'正在生成区块与聚落…';
+  $('play').disabled=progress.disabled=true;
+  $('metrics').textContent=$('phase').textContent=$('step').textContent='';
+  canvas.style.opacity='.35';
+  engine.postMessage({id,seed,seq:++seq});
+}
+function generate(){
+  seed=Number($('seed').value);
+  world=null;
+  $('pins').replaceChildren();$('count').textContent='…';
+  $('name').textContent='正在勘测';
+  $('coords').textContent=$('reason').textContent='';
+  $('stats').replaceChildren();$('summary').replaceChildren();
+  loading(null);
+}
+function select(i){
+  selected=i;
+  [...$('pins').children].forEach((b,n)=>b.setAttribute('aria-pressed',i===n));
+  const {site:s,ok}=world.sites[i];
+  $('name').textContent=label(i)+' · '+(ok?'可建村址':s.water?'广场涉水':'坡度过大');
+  $('coords').textContent='X '+s.x+'　Z '+s.z;
+  $('stats').innerHTML=[['海拔',s.y],['广场高差',s.relief],['村址',ok?'通过':'淘汰']].map(([l,v])=>'<div><small>'+l+'</small><b>'+v+'</b></div>').join('');
+  $('reason').className=ok?'':'fail';
+  $('reason').textContent=ok?'广场无积水，高差不超过 2 格。':s.water?'候选广场覆盖水面，跳过拼接。':'广场高差超过 2 格，跳过拼接。';
+  $('bare').setAttribute('aria-pressed','false');
+  loading(i);
+}
+function error(message){$('busy').hidden=false;$('busy').textContent='生成失败 · '+message}
+engine.onerror=e=>error(e.message);
+engine.onmessage=({data})=>{
+  if(data.seq!==seq)return;
+  if(data.error)return error(data.error);
+  if(data.id===null){
+    world=data.result;regional();
+    const best=Math.min(...world.sites.filter(s=>s.ok).map(s=>s.site.relief));
+    select(Math.max(0,world.sites.findIndex(s=>s.ok&&s.site.relief===best)));
+    return;
+  }
+  local=data.result;
+  ground=raster(local.tiles,local.width,true);
+  for(const p of local.pieces){
+    const [x,z]=p.door,[dx,dz]=p.dir,w=dx?p.length:p.width,h=dz?p.length:p.width;
+    p.rect=[x+dx*(p.length-1)/2-(w-1)/2,z+dz*(p.length-1)/2-(h-1)/2,w,h];
+  }
+  progress.max=local.pieces.length;
+  progress.value=local.pieces.length;
+  $('play').disabled=progress.disabled=!local.pieces.length;
+  if(local.pieces.length && !local.pieces.some(p=>p.kind!=='road'&&p.kind!=='plaza')){
+    $('reason').textContent='广场通过检查，但周围未能放下建筑。';
+  }
+  $('busy').hidden=true;canvas.style.opacity='1';
+  stop();fit();
+};
+$('seeds').onsubmit=e=>{e.preventDefault();generate()};
+$('shuffle').onclick=()=>{$('seed').value=Math.floor(Math.random()*4294967296);generate()};
+for(const [id,dir] of [['prev',-1],['next',1]]){
+  $(id).onclick=()=>{
+    if(!world)return;
+    const n=world.sites.length;
+    for(let step=1;step<=n;step++){
+      const i=(selected+step*dir+n)%n;
+      if(world.sites[i].ok){select(i);return}
+    }
+  };
+}
+for(const id of ['links','grid','bare']){
+  $(id).onclick=()=>{
+    if(id==='bare')stop();
+    $(id).setAttribute('aria-pressed',String(!active(id)));
+    draw();
+  };
+}
+progress.oninput=()=>{stop();$('bare').setAttribute('aria-pressed','false');draw()};
+$('play').onclick=()=>{
+  if(timer){stop();return}
+  $('bare').setAttribute('aria-pressed','false');
+  if(+progress.value>=+progress.max)progress.value=0;
+  $('play').textContent='Ⅱ 暂停';draw();
+  timer=setInterval(()=>{
+    progress.value=Number(progress.value)+1;
+    if(+progress.value>=+progress.max)stop();
+    draw();
+  },clamp(11000/Math.max(1,+progress.max),100,550));
+};
+$('in').onclick=()=>zoom(1.3);
+$('out').onclick=()=>zoom(1/1.3);
+$('fit').onclick=fit;
+canvas.onwheel=e=>{
+  e.preventDefault();$('hover').hidden=true;
+  zoom(e.deltaY>0?.86:1/.86,e.offsetX-canvas.clientWidth/2,e.offsetY-canvas.clientHeight/2);
+};
+canvas.onpointerdown=e=>{
+  canvas.setPointerCapture(e.pointerId);
+  drag={x:e.clientX,z:e.clientY};
+  $('hover').hidden=true;
+};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+canvas.onpointerleave=()=>$('hover').hidden=true;
+canvas.onpointermove=e=>{
+  if(!local)return;
+  if(drag){
+    camera.x-=(e.clientX-drag.x)/camera.k;camera.z-=(e.clientY-drag.z)/camera.k;
+    drag={x:e.clientX,z:e.clientY};bound();return;
+  }
+  const x=Math.floor(camera.x+(e.offsetX-canvas.clientWidth/2)/camera.k);
+  const z=Math.floor(camera.z+(e.offsetY-canvas.clientHeight/2)/camera.k);
+  const tip=$('hover');
+  if(x<0||z<0||x>=ground.width||z>=ground.height){tip.hidden=true;return}
+  const v=local.tiles[z*ground.width+x],s=world.sites[selected].site;
+  const p=!active('bare')&&local.pieces.slice(0,+progress.value).find(({rect:[a,b,w,h]})=>x>=a&&z>=b&&x<a+w&&z<b+h);
+  const feature=p?kinds[p.kind][0]+' · '+p.width+' × '+p.length+' 格 · 第 '+p.depth+' 层':water(v)?'水面':'地表';
+  tip.innerHTML=feature+'<br>X '+(s.x+x-ground.width/2)+'　Y '+elev(v)+'　Z '+(s.z+z-ground.height/2)+'<br>气温 '+temp(v)+'　湿度 '+moisture(v);
+  tip.hidden=false;
+  tip.style.left=Math.max(6,Math.min(e.offsetX+16,canvas.clientWidth-tip.offsetWidth-6))+'px';
+  tip.style.top=Math.max(6,Math.min(e.offsetY+16,canvas.clientHeight-tip.offsetHeight-6))+'px';
+};
+$('key').innerHTML=Object.values(kinds).map(([name,c])=>'<span><i class="key" style="background:'+c+'"></i>'+name+'</span>').join('');
+new ResizeObserver(fit).observe(canvas);
+generate();
+</script>

@@ -7,6 +7,10 @@ rust-version.workspace = true
 [lib]
 doctest = false
 
+[[example]]
+name = "settlement"
+crate-type = ["cdylib"]
+
 [features]
 dev = ["bevy/dynamic_linking"]
 web-preview = []
