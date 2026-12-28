@@ -108,7 +108,7 @@ struct Context<'w> {
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     policy: Res<'w, Policy>,
-    population: Res<'w, villagers::Population>,
+    population: ResMut<'w, villagers::Population>,
     catalog: Res<'w, Catalog>,
     identities: Res<'w, Identities>,
 }
@@ -125,7 +125,7 @@ fn process(
         frame,
         rules,
         policy,
-        population,
+        mut population,
         catalog,
         identities,
     } = context;
@@ -284,11 +284,14 @@ fn process(
                 false,
                 target.cause.as_deref().unwrap_or(""),
             );
-            if health.health < report.health
-                && request.source.is_some()
-                && let Some(values) = values.as_deref_mut()
+            if request.power > 0.
+                && let Some(source) = &request.source
+                && let BodyId::Player(victim) = request.target
             {
-                values.statistics.hits_received += 1;
+                population.attacked(victim, source.id, Vec3::from_array(report.position));
+                if health.health < report.health && let Some(values) = values.as_deref_mut() {
+                    values.statistics.hits_received += 1;
+                }
             }
             if outcome.attacked && player {
                 let conditions = conditions

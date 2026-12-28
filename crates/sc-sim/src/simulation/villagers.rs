@@ -1,5 +1,7 @@
 //! Server-driven characters use the same bodies, inventories and actions as humans.
+mod combat;
 use super::{entities::*, *};
+pub(super) use combat::drive;
 use sc_core::noise::{Random, hash};
 use sc_world::{
     generation::settlement::{self, House},
@@ -26,7 +28,7 @@ pub(super) struct UnbreakableTools;
 pub(crate) struct FactionId(pub u64);
 
 #[derive(Component, Clone, Serialize, Deserialize)]
-#[require(InfiniteAmmo, UnbreakableTools)]
+#[require(InfiniteAmmo, UnbreakableTools, combat::Brain)]
 pub(crate) struct Villager {
     pub home: [f32; 3],
 }
@@ -36,6 +38,8 @@ pub(crate) struct Population {
     pub births: u64,
     pub members: BTreeMap<PlayerId, FactionId>,
     towns: Vec<Town>,
+    #[serde(skip)]
+    alerts: Vec<combat::Alert>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -294,22 +298,6 @@ pub(super) fn activate(world: &mut World) {
             world.entity_mut(e).remove::<Simulated>();
             world.resource_mut::<SpatialIndex>().0.remove(id);
         }
-    }
-}
-
-pub(super) fn drive(
-    frame: Res<Frame>,
-    mut villagers: Query<(&CharacterValues, &mut Controller), (With<Villager>, With<Simulated>)>,
-) {
-    for (values, mut controller) in &mut villagers {
-        controller.input = Input {
-            active: true,
-            yaw: values.yaw,
-            pitch: values.pitch,
-            selected: values.selected,
-            ..default()
-        };
-        controller.last_input = frame.tick;
     }
 }
 

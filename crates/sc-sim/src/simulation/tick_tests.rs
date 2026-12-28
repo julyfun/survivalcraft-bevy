@@ -375,3 +375,62 @@ fn tick_counter_error_skips_later_tick_phases_and_is_cleared_on_retry() {
     assert_eq!(authority.time().elapsed, f64::from(DT));
     assert!(authority.lighting().last_sky.is_some());
 }
+
+#[test]
+fn attacked_villagers_warn_allies_and_fire_through_player_actions() {
+    let mut sim = active_fixture();
+    let eye = Vec3::from_array(sim.player(1).unwrap().view.position);
+    let victim = sim.spawn_villager(eye + Vec3::new(3., 0., 10.)).unwrap();
+    let ally = sim.spawn_villager(eye + Vec3::new(-3., 0., 10.)).unwrap();
+    for id in [victim, ally] {
+        sim.configure_player(id, |a| {
+            a.view.inventory.remove_slot(0, 1);
+            a.view.inventory.add_slot(0, 191 | (16 << 14), 1);
+        })
+        .unwrap();
+    }
+    let strike = |from| strikes::Request {
+        source: Some(strikes::Source {
+            id: BodyId::Player(from),
+            mass: 70.,
+            name: "Player".into(),
+            verbs: vec!["hit".into()],
+        }),
+        target: BodyId::Player(victim),
+        power: 2.,
+        direction: Vec3::Z,
+        melee: false,
+        experience: false,
+    };
+    assert!(
+        strikes::apply(&mut sim.world, strike(ally))
+            .unwrap()
+            .unwrap()
+            .blocked
+    );
+    assert!(
+        !strikes::apply(&mut sim.world, strike(1))
+            .unwrap()
+            .unwrap()
+            .blocked
+    );
+    let player = sim.player(1).unwrap().entity;
+    for step in 0..115 {
+        let tick = sim.tick();
+        sim.world
+            .get_mut::<entities::Controller>(player)
+            .unwrap()
+            .last_input = tick;
+        sim.run_authority_tick().unwrap();
+        if step == 55 {
+            for id in [victim, ally] {
+                assert!(sim.player(id).unwrap().weapon.binding.is_some());
+            }
+        }
+    }
+    for id in [victim, ally] {
+        let bot = sim.player(id).unwrap();
+        assert!(bot.ranged.as_ref().is_some_and(|r| r.attacks > 0));
+        assert_eq!(bot.view.inventory.slot(1).count, 10);
+    }
+}
