@@ -59,6 +59,11 @@ impl RenderGraph {
             )
                 .chain_weak(),
         );
+        schedule.add_systems(
+            flush_uploads_without_draws
+                .after(RenderGraphSystems::Render)
+                .before(RenderGraphSystems::Submit),
+        );
         schedule
     }
 }
@@ -74,6 +79,14 @@ pub enum RenderGraphSystems {
     Submit,
     /// Runs after rendering and submit. Used for per-frame finalization.
     Finish,
+}
+
+// The core pipeline skips submission when there are no command buffers (e.g. an
+// occluded window). Queue writes still need a submission to release staging memory.
+fn flush_uploads_without_draws(pending: Res<PendingCommandBuffers>, queue: Res<RenderQueue>) {
+    if pending.is_empty() {
+        queue.submit([]);
+    }
 }
 
 /// The main render system that drives the rendering process. This system runs the [`RenderGraph`]
