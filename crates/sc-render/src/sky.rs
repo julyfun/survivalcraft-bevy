@@ -1,7 +1,8 @@
 //! Original sky dome, stars, cloud grid, celestial quads and view fog on Bevy.
 use sc_client::Session;
 use crate::sky_material::{self, SkyMaterial, SkyOverrideMaterial, SkyUniform};
-use crate::sky_parity::{self, Frame, Vertex};
+use crate::Vertex;
+use crate::sky_parity::{self, Frame};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},

@@ -1,7 +1,10 @@
-use sc_world::hit_values::{self, Emission, Particle};
-use sc_core::noise::Random;
-use crate::sky_parity::Vertex;
 use bevy::math::Vec3;
+use sc_core::noise::Random;
+use sc_render::{
+    Vertex,
+    hit_particles::{self, Particle},
+};
+use sc_world::hit_values::Emission;
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[derive(Deserialize)]
@@ -54,7 +57,7 @@ pub fn verify() -> Result<Value, String> {
         "combat24/hit-values.json"
     ))
     .map_err(|e| e.to_string())?;
-    let font = hit_values::font()?;
+    let font = hit_particles::font()?;
     let mut differences = Vec::new();
     let mut frames = 0;
     let mut vertices = 0;
@@ -111,7 +114,7 @@ pub fn verify() -> Result<Value, String> {
                     t.case.name, p.color, f.color
                 ));
             }
-            let v = hit_values::vertices(&pool, Vec3::from_array(t.case.camera), Vec3::NEG_Z);
+            let v = hit_particles::vertices(&pool, Vec3::from_array(t.case.camera), Vec3::NEG_Z);
             let indices: Vec<u32> = (0..v.len() as u32 / 4)
                 .flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 2, 4 * i + 3, 4 * i])
                 .collect();

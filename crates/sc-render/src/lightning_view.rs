@@ -43,8 +43,8 @@ pub struct Presentation {
     material: Handle<SkyMaterial>,
     pending: Vec<Pending>,
 }
-pub fn mesh(vertices: &[sc_core::Vertex]) -> Mesh {
-    let fallback = [sc_core::Vertex {
+pub fn mesh(vertices: &[crate::Vertex]) -> Mesh {
+    let fallback = [crate::Vertex {
         p: [0.; 3],
         uv: [0.; 2],
         color: [0; 4],

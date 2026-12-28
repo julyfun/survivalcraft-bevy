@@ -3,7 +3,7 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_world::hit_values::{self, Particle};
+use crate::hit_particles::{self, Particle};
 use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
@@ -89,11 +89,11 @@ pub fn update(
         display.particles.push(p);
     }
     let mut vertices =
-        hit_values::vertices(&display.particles, camera.translation, *camera.forward());
+        hit_particles::vertices(&display.particles, camera.translation, *camera.forward());
     display.visible_glyphs = vertices.len() / 4;
     if vertices.is_empty() {
         vertices = (0..4)
-            .map(|_| sc_core::Vertex {
+            .map(|_| crate::Vertex {
                 p: [0.; 3],
                 uv: [0.; 2],
                 color: [0; 4],

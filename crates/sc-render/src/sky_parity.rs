@@ -1,7 +1,7 @@
 //! Original sky dome, cloud grid and queued celestial geometry.
 use crate::air_fog::{self, Fog, Input};
 use serde::{Deserialize, Serialize};
-pub use sc_core::Vertex;
+use crate::Vertex;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Batch {
     pub texture: String,

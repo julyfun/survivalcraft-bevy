@@ -27,6 +27,7 @@ pub mod gun_smoke;
 pub mod fireworks_view;
 pub mod gun_smoke_view;
 pub mod health_view;
+pub mod hit_particles;
 pub mod hit_value_view;
 pub mod intro;
 pub mod item_icons;
@@ -74,3 +75,11 @@ pub mod world_fog;
 pub mod world_fog_view;
 pub mod world_ready;
 pub mod world_texture;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Vertex {
+    pub p: [f32; 3],
+    #[serde(default)]
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+}

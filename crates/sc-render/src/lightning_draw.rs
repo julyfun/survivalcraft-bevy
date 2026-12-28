@@ -1,6 +1,6 @@
 //! Lightning line geometry; visual RNG never feeds the server.
 use sc_core::noise::Random;
-use sc_core::Vertex;
+use crate::Vertex;
 use serde::Deserialize;
 #[derive(Clone, Copy, Deserialize)]
 pub struct Input {

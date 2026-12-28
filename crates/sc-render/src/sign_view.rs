@@ -92,7 +92,7 @@ fn lettering(
                 let p = Vec2::new(line.min.x, line.max.y + 2.)
                     + corner * Vec2::new(line.width(), 2.)
                     - origin;
-                bars.push(sc_core::Vertex {
+                bars.push(crate::Vertex {
                     p: [p.x, -p.y, 0.],
                     uv: [0.; 2],
                     color: [LINK[0], LINK[1], LINK[2], 255],

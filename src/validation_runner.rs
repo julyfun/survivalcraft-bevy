@@ -2233,7 +2233,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--server-ticks requires --server".into());
     }
     clothing_view::geometry()?;
-    hit_values::font()?;
+    hit_particles::font()?;
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
     let task_pools = super::init_task_pools();

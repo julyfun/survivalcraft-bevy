@@ -126,7 +126,7 @@ impl Glyphs<'_> {
                 for corner in [Vec2::ZERO, Vec2::Y, Vec2::ONE, Vec2::X] {
                     let offset = corner * rect.size();
                     let p = glyph.position + offset - rect.size() * 0.5 - origin;
-                    vertices.push(sc_core::Vertex {
+                    vertices.push(crate::Vertex {
                         p: [p.x, -p.y, 0.],
                         uv: ((rect.min + offset) / size).to_array(),
                         color: [r, g, b, 255],

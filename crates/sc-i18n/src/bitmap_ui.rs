@@ -1,8 +1,55 @@
 //! Bitmap font metrics retained for comparisons against the original game's UI.
-use sc_world::hit_values::Font;
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::sync::OnceLock;
+
+#[derive(Deserialize)]
+pub struct Glyph {
+    pub code: String,
+    pub uv1: [f32; 2],
+    pub uv2: [f32; 2],
+    pub offset: [f32; 2],
+    pub width: f32,
+}
+#[derive(Deserialize)]
+pub struct Font {
+    pub texture_width: u32,
+    pub texture_height: u32,
+    pub height: f32,
+    pub spacing: [f32; 2],
+    pub scale: f32,
+    pub fallback: String,
+    pub glyphs: Vec<Glyph>,
+    pub kernings: Vec<[i32; 3]>,
+}
+impl Font {
+    pub fn glyph(&self, c: char) -> Option<&Glyph> {
+        self.glyphs
+            .iter()
+            .find(|g| g.code.starts_with(c))
+            .or_else(|| self.glyphs.iter().find(|g| g.code == self.fallback))
+    }
+    pub fn kerning(&self, c: char, next: Option<char>) -> f32 {
+        next.and_then(|n| {
+            self.kernings
+                .iter()
+                .find(|p| p[0] == c as i32 && p[1] == n as i32)
+        })
+        .map_or(0., |p| p[2] as i16 as f32)
+    }
+    pub fn measure_line(&self, text: &[char], scale: [f32; 2]) -> Option<[f32; 2]> {
+        let mut width = 0.;
+        for (i, &c) in text.iter().enumerate() {
+            width +=
+                self.glyph(c)?.width - self.kerning(c, text.get(i + 1).copied()) + self.spacing[0];
+        }
+        Some([
+            width * (scale[0] * self.scale),
+            (self.height + self.spacing[1]) * (scale[1] * self.scale),
+        ])
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Face {
     #[serde(default)]

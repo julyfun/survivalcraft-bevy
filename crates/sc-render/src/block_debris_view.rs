@@ -94,7 +94,7 @@ fn vertices_between(
     next: &[Particle],
     alpha: f32,
     direction: Vec3,
-) -> Vec<sc_core::Vertex> {
+) -> Vec<crate::Vertex> {
     let right = normalized(direction.cross(Vec3::Y));
     let up = normalized(right.cross(direction));
     let mut output = Vec::new();
@@ -124,7 +124,7 @@ fn vertices_between(
                 .into_iter()
                 .zip([[x, y + 1.], [x + 1., y + 1.], [x + 1., y], [x, y]])
         {
-            output.push(sc_core::Vertex {
+            output.push(crate::Vertex {
                 p: point.to_array(),
                 uv: uv.map(|v| v * (1. / 32.)),
                 color,
@@ -133,7 +133,7 @@ fn vertices_between(
     }
     output
 }
-pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<sc_core::Vertex> {
+pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<crate::Vertex> {
     vertices_between(&pool.particles, &pool.particles, 0., direction)
 }
 fn mesh_at(system: &System, direction: Vec3) -> Mesh {
@@ -145,7 +145,7 @@ fn mesh_at(system: &System, direction: Vec3) -> Mesh {
     );
     vertices_mesh(&v, direction)
 }
-pub fn vertices_mesh(v: &[sc_core::Vertex], direction: Vec3) -> Mesh {
+pub fn vertices_mesh(v: &[crate::Vertex], direction: Vec3) -> Mesh {
     let indices: Vec<u32> = (0..v.len() as u32 / 4)
         .flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 2, 4 * i + 3, 4 * i])
         .collect();
@@ -323,7 +323,7 @@ impl Presentation {
 pub fn verify() -> Result<serde_json::Value, String> {
     #[derive(serde::Deserialize)]
     struct Batch {
-        vertices: Vec<sc_core::Vertex>,
+        vertices: Vec<crate::Vertex>,
         indices: Vec<u32>,
         depth_write: bool,
         source_blend: i32,

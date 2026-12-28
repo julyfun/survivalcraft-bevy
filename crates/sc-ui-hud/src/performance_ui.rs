@@ -35,7 +35,7 @@ pub struct Display {
 
 #[derive(Resource)]
 pub struct DebugFont {
-    font: sc_world::hit_values::Font,
+    font: sc_i18n::bitmap_ui::Font,
     atlas: Handle<Image>,
 }
 pub fn begin(mut timing: ResMut<Timing>) {

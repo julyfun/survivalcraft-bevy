@@ -1,6 +1,6 @@
 //! Fixed-seed starfield geometry and uniforms, independent of simulation RNG.
 use crate::air_fog::{self, Input};
-use crate::sky_parity::{self, Vertex};
+use crate::{Vertex, sky_parity};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
