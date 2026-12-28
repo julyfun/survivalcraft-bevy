@@ -1,4 +1,8 @@
 //! Block CPU meshes and collision boxes.
+pub mod electric;
+pub mod ladders;
+pub mod torch;
+
 use bevy::math::{IVec3, Vec3};
 use sc_electric::piston;
 use serde::Deserialize;
@@ -102,8 +106,8 @@ fn registry() -> Result<&'static Registry, &'static String> {
 
 pub fn validate_metadata() -> Result<(), String> {
     registry().map_err(String::clone)?;
-    crate::electric_shapes::validate_metadata()?;
-    crate::ladders::validate_metadata()?;
+    electric::validate_metadata()?;
+    ladders::validate_metadata()?;
     Ok(())
 }
 
@@ -113,10 +117,10 @@ fn uses_electric_shapes(id: u16) -> bool {
 
 pub fn block(id: u16) -> Option<&'static BlockShape> {
     if uses_electric_shapes(id) {
-        return crate::electric_shapes::block(id);
+        return electric::block(id);
     }
     if matches!(id, 59 | 213) {
-        return crate::ladders::block(id);
+        return ladders::block(id);
     }
     let id = if id == 65 { 64 } else { id };
     registry().ok()?.blocks.get(&id)
@@ -128,7 +132,7 @@ pub fn palette(index: usize) -> Option<[u8; 3]> {
 pub fn variant(value: u32) -> Option<&'static Variant> {
     let id = (value & 1023) as u16;
     if uses_electric_shapes(id) {
-        return crate::electric_shapes::variant(value);
+        return electric::variant(value);
     }
     let b = block(id)?;
     let data = value >> 14;
@@ -254,7 +258,7 @@ pub fn spike_face(value: u32) -> usize {
 }
 
 pub fn boxes(value: u32) -> &'static [[f32; 6]] {
-    if let Some(boxes) = crate::torch::boxes(value) {
+    if let Some(boxes) = torch::boxes(value) {
         return boxes;
     }
     if let Some(boxes) = crate::pathfinding::extra_boxes(value) {
@@ -330,7 +334,7 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
         };
         return (id | (((data & !3) | axis) << 14), false);
     }
-    if let Some(placed) = crate::torch::placement(item, face) {
+    if let Some(placed) = torch::placement(item, face) {
         return (placed, false);
     }
     if id == 197 {

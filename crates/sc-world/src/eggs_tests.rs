@@ -40,7 +40,7 @@ fn original_6000_projectile_egg_collisions_all_50_types_modes_flags_population_a
                 );
                 assert_eq!(added[0]["position"], row["position"]);
                 assert_eq!(added[0]["duration"], 0.25);
-                let q = crate::creature_motion::Rotation::yaw(yaw);
+                let q = crate::creatures::motion::Rotation::yaw(yaw);
                 let expected: [f32; 4] =
                     serde_json::from_value(added[0]["rotation"].clone()).unwrap();
                 for (a, b) in q.0.into_iter().zip(expected) {

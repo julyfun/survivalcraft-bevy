@@ -115,8 +115,8 @@ pub struct Client {
     map_changes: Option<VecDeque<IVec2>>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
-    creature_wire: sc_world::creature_wire::Receiver,
-    entity_wire: sc_world::entity_wire::Receiver,
+    creature_wire: sc_world::protocol::creature::Receiver,
+    entity_wire: sc_world::protocol::entity::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
     pub extensions: sc_world::protocol::ExtensionSnapshot,
     pub thermometers: Vec<sc_world::meters::View>,
@@ -1381,7 +1381,7 @@ fn light_is_stale(
 pub fn apply_light(
     world: &mut Terrain,
     physical: Option<u64>,
-    data: sc_world::lighting_wire::Packet,
+    data: sc_world::protocol::lighting::Packet,
 ) -> Result<(), String> {
     let levels = data.decode()?;
     let k = IVec2::from_array(data.key);

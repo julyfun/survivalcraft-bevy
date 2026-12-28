@@ -1,6 +1,6 @@
 //! Actual shared Runtime, local/TCP peers and restart; no post-transfer state writes.
 use super::*;
-use sc_world::creature_model::{Rig, View};
+use sc_world::creatures::model::{Rig, View};
 use serde_json::{Value, json};
 
 pub(super) fn setup(survival: bool, tcp: bool, template: &str, weak: bool) -> Harness {

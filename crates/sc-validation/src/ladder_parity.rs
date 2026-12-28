@@ -115,7 +115,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let mut sounds = 0;
     let mut vertices = 0;
     for b in &r.shapes {
-        if sc_world::ladders::block(b.id) != Some(b) {
+        if sc_world::shapes::ladders::block(b.id) != Some(b) {
             differences.push(format!("shape {}", b.id));
         }
         vertices += b.variants.iter().map(|v| v.vertices.len()).sum::<usize>();

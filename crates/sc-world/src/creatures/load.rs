@@ -1,5 +1,5 @@
 use super::*;
-use crate::{bird_profile, fish_profile, on_fire};
+use crate::on_fire;
 use roxmltree::Document;
 
 fn visual_from_database(
@@ -82,13 +82,13 @@ impl CreatureDefs {
         }
         let raw_nav: RawNav = serde_json::from_str(include_str!("../../../../data/navigation24.json"))
             .map_err(|e| format!("Invalid navigation24.json: {e}"))?;
-        let navigation: BTreeMap<String, navigation::Profile> = raw_nav
+        let navigation: BTreeMap<String, crate::navigation::Profile> = raw_nav
             .profiles
             .into_iter()
             .map(|(k, p)| {
                 (
                     k,
-                    navigation::Profile {
+                    crate::navigation::Profile {
                         walk_speed: p.walk_speed,
                         swim_speed: p.swim_speed,
                         fly_speed: p.fly_speed,
@@ -121,7 +121,7 @@ impl CreatureDefs {
 
         #[derive(Deserialize)]
         struct RawBehavior {
-            profiles: BTreeMap<String, creature_behavior::Profile>,
+            profiles: BTreeMap<String, behavior::Profile>,
             directories: BTreeMap<String, Vec<String>>,
         }
         let raw_behavior: RawBehavior =
@@ -131,7 +131,7 @@ impl CreatureDefs {
             validate_behavior_profile(name, p, &raw_behavior.directories)?;
         }
 
-        let chase: BTreeMap<String, creature_chase::Profile> =
+        let chase: BTreeMap<String, chase::Profile> =
             serde_json::from_str(include_str!("../../../../data/chase24.json"))
                 .map_err(|e| format!("Invalid chase24.json: {e}"))?;
         for (name, p) in &chase {
@@ -154,7 +154,7 @@ impl CreatureDefs {
         }
         let raw_escape: RawEscape = serde_json::from_str(include_str!("../../../../data/escape24.json"))
             .map_err(|e| format!("Invalid escape24.json: {e}"))?;
-        let escape: BTreeMap<String, creature_escape::Profile> = raw_escape
+        let escape: BTreeMap<String, escape::Profile> = raw_escape
             .profiles
             .into_iter()
             .map(|(name, p)| {
@@ -163,7 +163,7 @@ impl CreatureDefs {
                 }
                 Ok((
                     name,
-                    creature_escape::Profile {
+                    escape::Profile {
                         category: p.category,
                         fly: p.fly,
                         swim: p.swim,
@@ -174,7 +174,7 @@ impl CreatureDefs {
 
         #[derive(Deserialize)]
         struct RawFear {
-            profiles: BTreeMap<String, creature_fear::Profile>,
+            profiles: BTreeMap<String, fear::Profile>,
             directories: BTreeMap<String, Vec<String>>,
         }
         let raw_fear: RawFear = serde_json::from_str(include_str!("../../../../data/fear24.json"))
@@ -183,7 +183,7 @@ impl CreatureDefs {
             validate_fear_profile(name, p, &raw_fear.directories)?;
         }
 
-        let roaming: BTreeMap<String, creature_roaming::Profile> =
+        let roaming: BTreeMap<String, roaming::Profile> =
             serde_json::from_str(include_str!("../../../../data/roaming24.json"))
                 .map_err(|e| format!("Invalid roaming24.json: {e}"))?;
 

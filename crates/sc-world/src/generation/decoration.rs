@@ -1,15 +1,11 @@
 //! Ordered terrain generation pass 4 (surface decoration). RNG streams are separate per step.
-use crate::{
-    brush::{Brushes, paint},
-    generation::{GENERATION_HEIGHT, frozen},
-    terrain::Chunk,
-};
-use crate::geography::Geography;
+use super::{GENERATION_HEIGHT, brush::{Brushes, paint}, frozen};
+use crate::{geography::Geography, terrain::Chunk};
 use sc_core::noise::{Random, hash, oct};
 use bevy::math::{IVec2, IVec3};
 use std::sync::OnceLock;
 
-const RULES: &[u8; 1024] = include_bytes!("../../../data/generation-blocks24.bin");
+const RULES: &[u8; 1024] = include_bytes!("../../../../data/generation-blocks24.bin");
 const FACES: [IVec3; 6] = [
     IVec3::Z,
     IVec3::X,
@@ -95,18 +91,18 @@ fn trees_table() -> Result<&'static Brushes, &'static str> {
     static TREES: OnceLock<Result<Brushes, String>> = OnceLock::new();
     TREES
         .get_or_init(|| {
-            crate::brush::decode(include_bytes!("../../../data/tree-brushes24.bin.gz"), 6)
+            super::brush::decode(include_bytes!("../../../../data/tree-brushes24.bin.gz"), 6)
                 .map_err(|error| format!("Invalid tree brushes: {error}"))
         })
         .as_ref()
         .map_err(String::as_str)
 }
 
-pub fn validate_metadata() -> Result<(), &'static str> {
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
     trees_table().map(|_| ())
 }
 
-pub fn generate(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
+pub(super) fn generate(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     grass(seed, k, c);
     logs(seed, k, c);
     trees(seed, k, c);

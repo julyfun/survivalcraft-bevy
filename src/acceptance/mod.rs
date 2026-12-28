@@ -165,11 +165,11 @@ struct Peer {
     weather: Option<sc_world::weather::View>,
     others: Vec<RemotePlayerView>,
     creatures: Vec<CreatureView>,
-    creature_wire: sc_world::creature_wire::Receiver,
-    entity_wire: sc_world::entity_wire::Receiver,
+    creature_wire: sc_world::protocol::creature::Receiver,
+    entity_wire: sc_world::protocol::entity::Receiver,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
-    lights: HashMap<IVec2, sc_world::lighting_wire::Packet>,
+    lights: HashMap<IVec2, sc_world::protocol::lighting::Packet>,
     cached_lights: HashMap<IVec2, (u64, Vec<u8>)>,
     saved: bool,
     saved_tick: u64,
@@ -464,7 +464,7 @@ impl Peer {
                     if let Some((cached_rev, data)) = self.cached_lights.get(&k).cloned()
                         && cached_rev == revision
                     {
-                        self.accept_light(sc_world::lighting_wire::Packet {
+                        self.accept_light(sc_world::protocol::lighting::Packet {
                             key,
                             revision,
                             terrain_revision,
@@ -480,7 +480,7 @@ impl Peer {
                     terrain_revision,
                     light,
                 } => {
-                    self.accept_light(sc_world::lighting_wire::Packet {
+                    self.accept_light(sc_world::protocol::lighting::Packet {
                         key,
                         revision,
                         terrain_revision,
@@ -517,7 +517,7 @@ impl Peer {
         }
         self.chunks.insert(k, c);
     }
-    fn accept_light(&mut self, c: sc_world::lighting_wire::Packet) -> Result<(), String> {
+    fn accept_light(&mut self, c: sc_world::protocol::lighting::Packet) -> Result<(), String> {
         c.decode()?;
         let k = IVec2::from_array(c.key);
         if self
@@ -560,9 +560,9 @@ impl Peer {
         }
         // Compare accumulated deltas with a fresh full spawn. Only the anchor differs.
         let mut full = Vec::new();
-        sc_world::creature_wire::Sender::default()
+        sc_world::protocol::creature::Sender::default()
             .send(vec![(0., source.owned())], 0, |_, _| true, |data| {
-                sc_world::creature_wire::Receiver::default().apply(&mut full, &data)?;
+                sc_world::protocol::creature::Receiver::default().apply(&mut full, &data)?;
                 Ok(0)
             })
             .is_ok_and(|_| {
@@ -678,9 +678,9 @@ impl Harness {
     fn replicated_drops(&self) -> Result<Vec<sc_world::pickables::Pickable>, String> {
         let drops: Vec<_> = self.runtime.core.simulation.pickables().cloned().collect();
         let mut remote = Vec::new();
-        let mut receiver = sc_world::entity_wire::Receiver::default();
+        let mut receiver = sc_world::protocol::entity::Receiver::default();
         let items: Vec<_> = drops.iter().map(|p| (0., p)).collect();
-        sc_world::entity_wire::Sender::default().send(
+        sc_world::protocol::entity::Sender::default().send(
             &items, &[], self.runtime.core.tick(), usize::MAX, |data| {
                 receiver.apply(&mut remote, &mut Vec::new(), &data)?;
                 Ok(data.len())

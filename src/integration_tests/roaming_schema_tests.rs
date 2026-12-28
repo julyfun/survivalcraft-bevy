@@ -33,11 +33,11 @@ fn roaming_save_library_headers_random_counter_and_template_validation() {
     Core::open(cfg.clone(), cat.clone()).unwrap();
     let resident_id = c.creatures().next().unwrap().view.id;
     c.configure_creature(resident_id, |creature| {
-        creature.navigation.as_mut().unwrap().fly = Some(sc_world::creature_roaming::State::new(17));
+        creature.navigation.as_mut().unwrap().fly = Some(sc_world::creatures::roaming::State::new(17));
     });
     let resident_id = c.creatures().nth(1).unwrap().view.id;
     c.configure_creature(resident_id, |creature| {
-        creature.navigation.as_mut().unwrap().swim = Some(sc_world::creature_roaming::State::new(29));
+        creature.navigation.as_mut().unwrap().swim = Some(sc_world::creatures::roaming::State::new(29));
     });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

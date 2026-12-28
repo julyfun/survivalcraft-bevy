@@ -29,7 +29,7 @@ fn collidable(value: u32) -> bool {
 }
 
 fn face_transparent(value: u32, face: usize) -> bool {
-    crate::ladders::face_transparent(value, face).unwrap_or(true)
+    crate::shapes::ladders::face_transparent(value, face).unwrap_or(true)
 }
 
 pub fn door_floor(world: &crate::terrain::Terrain, p: IVec3) -> bool {
@@ -45,7 +45,7 @@ pub fn supported_by(value: u32, support: u32, face: usize, valid_cell: bool) -> 
         // Mounted elements query a face and allow the top of fences.
         !valid_cell
             || (p.collidable && !face_transparent(support, face))
-            || (face == 4 && crate::electric_shapes::fence(support))
+            || (face == 4 && crate::shapes::electric::fence(support))
     }
 }
 
@@ -81,7 +81,7 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
         132 => {
             let support = world.value(floor);
             (!collidable(support)
-                || (face_transparent(support, 4) && !crate::electric_shapes::fence(support)))
+                || (face_transparent(support, 4) && !crate::shapes::electric::fence(support)))
             .then_some(false)
         }
         119 | 167 | 189 | 208 | 209 | 261 => (!solid(world.value(floor))).then_some(false),
@@ -110,7 +110,7 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
             }
             (!collidable(world.value(p + NORMALS[face]))).then_some(true)
         }
-        31 => crate::torch::support_face(value)
+        31 => crate::shapes::torch::support_face(value)
             .and_then(|face| (!collidable(world.value(p - NORMALS[face]))).then_some(false)),
         59 | 213 => {
             let face = (data & 3) as usize;

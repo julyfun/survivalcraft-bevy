@@ -156,7 +156,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             assert!(h.runtime.core.creatures().all(|c| {
                 let n = c.navigation.as_ref().unwrap();
                 let s = n.fly.as_ref().or(n.swim.as_ref()).unwrap();
-                s.phase == sc_world::creature_roaming::Phase::Uninitialized && s.importance == 1.
+                s.phase == sc_world::creatures::roaming::Phase::Uninitialized && s.importance == 1.
             }));
             let initial: Vec<_> = h
                 .runtime

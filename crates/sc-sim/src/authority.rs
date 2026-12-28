@@ -144,9 +144,9 @@ pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udder: Option<sc_world::milking::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub navigation: Option<sc_world::creature_navigation::State>,
+    pub navigation: Option<sc_world::creatures::navigation::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_state: Option<sc_world::creature_model::State>,
+    pub model_state: Option<sc_world::creatures::model::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot: Option<sc_world::loot::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1229,7 +1229,7 @@ impl Core {
                 }
                 Vec3::new(dx, dy, dz)
             } else {
-                sc_world::creature_motion::Rotation::yaw(yaw).forward() * 3.0
+                sc_world::creatures::motion::Rotation::yaw(yaw).forward() * 3.0
             };
             let pos = base + offset;
             if !pos.is_finite() {
@@ -1862,7 +1862,7 @@ impl Core {
     }
 
     pub fn nearby_pickables(&self, center: Vec3) -> Vec<(f32, &sc_world::pickables::Pickable)> {
-        let limit = sc_world::entity_wire::PICKABLE_RADIUS.powi(2);
+        let limit = sc_world::protocol::entity::PICKABLE_RADIUS.powi(2);
         self.simulation
             .pickables()
             .filter_map(|p| {
@@ -1873,7 +1873,7 @@ impl Core {
     }
 
     pub fn nearby_projectiles(&self, center: Vec3) -> Vec<&sc_world::projectiles::Projectile> {
-        let limit = sc_world::entity_wire::PROJECTILE_RADIUS.powi(2);
+        let limit = sc_world::protocol::entity::PROJECTILE_RADIUS.powi(2);
         self.simulation
             .projectiles()
             .filter(|p| {

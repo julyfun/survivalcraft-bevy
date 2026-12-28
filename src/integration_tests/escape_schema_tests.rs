@@ -22,7 +22,7 @@ fn escape_save_random_counter_template_and_world_headers() {
         .unwrap();
     let resident_id = c.creatures().next().unwrap().view.id;
     c.configure_creature(resident_id, |creature| {
-        creature.navigation.as_mut().unwrap().fly = Some(sc_world::creature_roaming::State::new(17));
+        creature.navigation.as_mut().unwrap().fly = Some(sc_world::creatures::roaming::State::new(17));
     });
     c.save().unwrap();
     assert_eq!(
@@ -33,12 +33,12 @@ fn escape_save_random_counter_template_and_world_headers() {
     let resident_id = c.creatures().next().unwrap().view.id;
     c.configure_creature(resident_id, |creature| {
         creature.navigation.as_mut().unwrap().fly_escape =
-            Some(sc_world::creature_escape::Fly::new(29));
+            Some(sc_world::creatures::escape::Fly::new(29));
     });
     let resident_id = c.creatures().nth(1).unwrap().view.id;
     c.configure_creature(resident_id, |creature| {
         creature.navigation.as_mut().unwrap().swim_escape =
-            Some(sc_world::creature_escape::Swim::new(31));
+            Some(sc_world::creatures::escape::Swim::new(31));
     });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

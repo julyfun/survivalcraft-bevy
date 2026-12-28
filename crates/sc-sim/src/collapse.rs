@@ -14,7 +14,7 @@ pub fn support(value: u32) -> bool {
         let data = value >> 14;
         return data & 8 != 0 && data & 4 == 0;
     }
-    id == 238 || id == 168 || !sc_world::ladders::face_transparent(value, 4).unwrap_or(true)
+    id == 238 || id == 168 || !sc_world::shapes::ladders::face_transparent(value, 4).unwrap_or(true)
 }
 pub fn destructible(value: u32) -> bool {
     let id = value & 1023;

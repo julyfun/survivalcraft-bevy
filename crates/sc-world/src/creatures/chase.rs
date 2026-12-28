@@ -1,7 +1,6 @@
 //! Original Chase behavior, target scoring, attack geometry and callbacks.
+use super::{motion::Rotation, path::DirectPath};
 use crate::{
-    creature_motion::Rotation,
-    creature_path::DirectPath,
     locomotion::BodyId,
     navigation::{self, Pilot, Target},
     terrain::Terrain,

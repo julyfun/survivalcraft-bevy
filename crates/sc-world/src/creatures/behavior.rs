@@ -1,7 +1,7 @@
 //! Original WalkAround/LookAround and direct Pathfinding states on the authority.
 //! A-star, random escape, herd/fear/feeding/attack behaviors are separate callers.
+use super::{motion::Motion, path::DirectPath};
 use crate::{
-    creature_motion::Motion,
     navigation::{self, Pilot, Target},
     terrain::Terrain,
 };
@@ -107,7 +107,6 @@ pub fn find_destination(world: &Terrain, position: Vec3, random: &mut Random) ->
     }
     result
 }
-pub use crate::creature_path::DirectPath;
 #[derive(Clone, Debug, Default)]
 pub struct Behavior {
     pub active: bool,
@@ -311,7 +310,7 @@ impl State {
     pub fn update_look_at_eye(
         &mut self,
         eye: Vec3,
-        motion: &mut crate::creature_motion::Motion,
+        motion: &mut Motion,
         dt: f32,
         mut target: Option<Vec3>,
     ) {

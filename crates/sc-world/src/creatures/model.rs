@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "model", content = "pose", rename_all = "snake_case")]
 pub enum Rig {
-    Fish(crate::fish_model::Pose),
-    Bird(crate::bird_model::Pose),
+    Fish(super::fish_model::Pose),
+    Bird(super::bird_model::Pose),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -37,9 +37,9 @@ pub struct State {
     #[serde(skip)]
     pub view: View,
     #[serde(skip)]
-    pub fish: Option<crate::fish_model::State>,
+    pub fish: Option<super::fish_model::State>,
     #[serde(skip)]
-    pub bird: Option<crate::bird_model::State>,
+    pub bird: Option<super::bird_model::State>,
     // Existing quadruped/flightless controllers retain their transient fields.
     #[serde(skip)]
     pub footsteps: f32,

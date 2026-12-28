@@ -45,7 +45,7 @@ pub struct ViewRead<'w> {
     pub speed: f32,
     pub health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pose: &'w Option<sc_world::creature_model::View>,
+    pub pose: &'w Option<sc_world::creatures::model::View>,
 }
 impl ViewRead<'_> {
     pub fn owned(&self) -> CreatureView {
@@ -68,8 +68,8 @@ pub struct CreatureRead<'w> {
     pub constant_spawn: bool,
     pub home: [f32; 2],
     pub udder: &'w Option<sc_world::milking::State>,
-    pub navigation: &'w Option<sc_world::creature_navigation::State>,
-    pub model_state: &'w Option<sc_world::creature_model::State>,
+    pub navigation: &'w Option<sc_world::creatures::navigation::State>,
+    pub model_state: &'w Option<sc_world::creatures::model::State>,
     pub loot: &'w Option<sc_world::loot::State>,
     pub life: &'w Option<sc_world::health::State>,
 }

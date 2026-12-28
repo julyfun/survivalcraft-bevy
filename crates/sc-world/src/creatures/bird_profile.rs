@@ -1,5 +1,5 @@
 //! Validated immutable inherited bird model properties.
-use crate::bird_model::Profile;
+use super::bird_model::Profile;
 use crate::body_profile::{EntityDatabase, number, size};
 use std::collections::BTreeMap;
 pub type Profiles = BTreeMap<String, Profile>;

@@ -4,7 +4,7 @@ use sc_client::{
     client::Client,
 };
 use sc_world::{
-    creature_model::Rig,
+    creatures::model::Rig,
     protocol::Intent,
 };
 use bevy::{
@@ -20,7 +20,7 @@ pub struct Capture {
     start: f64,
     pending: bool,
     records: Vec<serde_json::Value>,
-    last: Option<sc_world::fish_model::Pose>,
+    last: Option<sc_world::creatures::fish_model::Pose>,
     last_age: f64,
     saves: Option<u64>,
 }

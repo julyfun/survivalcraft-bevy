@@ -1,7 +1,7 @@
 //! Compare against reference creature behavior fixtures, including RNG and state clocks.
 use sc_world::{
-    creature_behavior::{self as behavior, Context as BehaviorContext, State, Voice},
-    creature_motion::{Drive, Motion, Rotation},
+    creatures::behavior::{self, Context as BehaviorContext, State, Voice},
+    creatures::motion::{Drive, Motion, Rotation},
     locomotion::{Body, BodyId, Control},
     material_audio,
     navigation::{AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot},

@@ -1,6 +1,6 @@
-use sc_world::creature_roaming::*;
+use sc_world::creatures::roaming::*;
 use sc_core::noise::Random;
-use sc_world::{creature_path::DirectPath, navigation::{self, Pilot}};
+use sc_world::{creatures::path::DirectPath, navigation::{self, Pilot}};
 use sc_world::{
     catalog::Catalog,
     terrain::{Chunk, Terrain},
@@ -184,8 +184,8 @@ fn roaming_original_fly_swim_state_transitions_stuck_order_inactive_and_random()
 #[test]
 fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotation() {
     use sc_world::{
-        creature_behavior,
-        creature_motion::{Motion, Rotation},
+        creatures::behavior,
+        creatures::motion::{Motion, Rotation},
         locomotion::{Body, BodyId, Control},
         navigation::{BodyInfo, Orders},
     };
@@ -221,7 +221,7 @@ fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotati
             ..Default::default()
         };
         let mut roam = State::new(42);
-        let mut brain = creature_behavior::State::new([42, 43, 44, 45]);
+        let mut brain = behavior::State::new([42, 43, 44, 45]);
         let mut pilot = Pilot::default();
         let mut pr = Random::new(42);
         let mut fluids = sc_world::fluids::Fluids::default();
@@ -239,7 +239,7 @@ fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotati
             brain.update_components(
                 &w,
                 &mut pilot,
-                &creature_behavior::Context {
+                &behavior::Context {
                     position,
                     standing: body.standing.is_some(),
                     immersion: body.immersion_factor,
@@ -305,7 +305,7 @@ fn roaming_original_coupled_selector_path_pilot_locomotion_body_and_water_rotati
             motion.update(
                 &mut body,
                 &w,
-                &sc_world::creature_motion::Drive {
+                &sc_world::creatures::motion::Drive {
                     profile,
                     orders: &orders,
                     dt,

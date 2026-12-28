@@ -1,31 +1,29 @@
 //! Authoritative Pilot/AutoJump/Locomotion state. No client intent can write it.
-use crate::{
-    creature_motion::{Motion, Rotation},
-    navigation::{AutoJump, Pilot, Profile},
-};
+use super::{behavior, chase, escape, fear, motion::{Motion, Rotation}, roaming};
+use crate::navigation::{AutoJump, Pilot, Profile};
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fly_escape: Option<crate::creature_escape::Fly>,
+    pub fly_escape: Option<escape::Fly>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swim_escape: Option<crate::creature_escape::Swim>,
+    pub swim_escape: Option<escape::Swim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fly: Option<crate::creature_roaming::State>,
+    pub fly: Option<roaming::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swim: Option<crate::creature_roaming::State>,
+    pub swim: Option<roaming::State>,
     pub pilot_random: Random,
     pub motion_random: Random,
     pub rotation: Rotation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behavior: Option<crate::creature_behavior::State>,
+    pub behavior: Option<behavior::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub voice: Option<crate::creature_behavior::Voice>,
+    pub voice: Option<behavior::Voice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fear: Option<crate::creature_fear::State>,
+    pub fear: Option<fear::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chase: Option<crate::creature_chase::State>,
+    pub chase: Option<chase::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat: Option<crate::combat::Miner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

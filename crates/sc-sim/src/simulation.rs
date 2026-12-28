@@ -676,7 +676,7 @@ fn drive_creatures(
         if let Some(profile) = catalog.creatures.navigation.get(&creature.model) {
             let seed = rules.seed ^ id as u32;
             let state = behavior.navigation.get_or_insert_with(|| {
-                sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+                sc_world::creatures::navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
             });
             state.initialize(profile);
             body.profile.walk = state.motion.speeds[0];
@@ -732,7 +732,7 @@ fn drive_creatures(
                 body.profile.walk,
                 body,
                 &terrain,
-                &sc_world::creature_motion::Drive {
+                &sc_world::creatures::motion::Drive {
                     profile,
                     orders: &orders,
                     dt: frame.dt,

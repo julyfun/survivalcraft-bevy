@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     horizon::{COMPRESSED_LIMIT, Cover, FRAGMENT, MAX_LAYERS, Reply, Sample, Samples, solid},
-    lighting_wire::Packet,
+    protocol::lighting::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::{Chunk, pack_climate, unpack_climate},
 };

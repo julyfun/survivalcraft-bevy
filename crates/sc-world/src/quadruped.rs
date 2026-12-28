@@ -1,5 +1,5 @@
 //! Original four-legged model update and pose, evaluated by the shared authority.
-pub use crate::creature_model::{State, View};
+pub use crate::creatures::model::{State, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

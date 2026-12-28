@@ -10,8 +10,8 @@ use sc_client::{
     client::Client,
 };
 use sc_world::{
-    creature_model::{Rig, View as Pose},
-    creature_roaming::normalize_angle,
+    creatures::model::{Rig, View as Pose},
+    creatures::roaming::normalize_angle,
     creatures::GltfAnimations,
     protocol::CreatureView,
 };

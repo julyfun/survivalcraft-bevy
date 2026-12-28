@@ -139,7 +139,7 @@ fn torch_five_models_and_glass_preserve_visible_support_faces() {
         );
         if value & 1023 == 31 {
             let shape = sc_world::shapes::variant(value).unwrap();
-            assert_eq!(shape.boxes.as_slice(), sc_world::torch::boxes(value).unwrap());
+            assert_eq!(shape.boxes.as_slice(), sc_world::shapes::torch::boxes(value).unwrap());
             assert!(!shape.vertices.is_empty());
             assert!(shape.emissive.contains(&true));
         }
@@ -186,7 +186,7 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
     sc_client::client::apply_light(
         &mut world,
         Some(1),
-        sc_world::lighting_wire::Packet {
+        sc_world::protocol::lighting::Packet {
             key: [0, 0],
             revision: 1,
             terrain_revision: 1,
@@ -239,7 +239,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
     let mut replica = empty();
     apply_chunk(&mut replica, packet(&source, k)).unwrap();
 
-    let mut light = sc_world::lighting_wire::Packet {
+    let mut light = sc_world::protocol::lighting::Packet {
         key: k.to_array(),
         revision: 1,
         terrain_revision: 2,
@@ -391,7 +391,7 @@ fn mesh_jobs_wait_for_initial_light() {
     sc_client::client::apply_light(
         &mut world,
         Some(1),
-        sc_world::lighting_wire::Packet {
+        sc_world::protocol::lighting::Packet {
             key: key.to_array(),
             revision: 1,
             terrain_revision: 1,
@@ -872,7 +872,7 @@ fn only_sky_changes_fade_across_chunk_edges() {
         sc_client::client::apply_light(
             &mut app.world_mut().resource_mut::<Terrain>(),
             Some(1),
-            sc_world::lighting_wire::Packet {
+            sc_world::protocol::lighting::Packet {
                 key: IVec2::X.to_array(),
                 revision,
                 terrain_revision: 1,
@@ -1021,7 +1021,7 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
     sc_client::client::apply_light(
         &mut app.world_mut().resource_mut::<Terrain>(),
         Some(1),
-        sc_world::lighting_wire::Packet {
+        sc_world::protocol::lighting::Packet {
             key: available.to_array(),
             revision: 1,
             terrain_revision: 1,

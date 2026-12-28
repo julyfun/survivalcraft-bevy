@@ -5,7 +5,7 @@ use sc_core::builtin::Json;
 type Faces = [Vec<[f32; 6]>; 5];
 static BOXES: Json<Faces> = Json::new(
     "torch collision boxes",
-    include_bytes!("../../../data/torch-collision24.json"),
+    include_bytes!("../../../../data/torch-collision24.json"),
 );
 
 pub fn validate_metadata() -> Result<(), &'static str> {

@@ -1,6 +1,6 @@
 //! Egg-laying behavior state machine. Path/physics/audio are supplied by callers.
 use crate::{
-    creature_path::DirectPath,
+    creatures::path::DirectPath,
     navigation::{self, Target},
 };
 use sc_core::noise::Random;

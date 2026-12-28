@@ -1,6 +1,6 @@
-use sc_world::creature_escape::*;
+use sc_world::creatures::escape::*;
 use sc_core::noise::Random;
-use sc_world::{creature_path::DirectPath, locomotion::BodyId, navigation::Target};
+use sc_world::{creatures::path::DirectPath, locomotion::BodyId, navigation::Target};
 use sc_world::{
     catalog::Catalog,
     terrain::{Chunk, Terrain},
@@ -186,7 +186,7 @@ fn escape_original_noise_collision_damage_timers_active_transitions_and_forgetti
         let mut bird = Fly::new(42);
         let mut fish = Swim::new(42);
         let mut path = DirectPath::default();
-        let mut voice = sc_world::creature_behavior::Voice::new(46);
+        let mut voice = sc_world::creatures::behavior::Voice::new(46);
         let mut audio = sc_world::material_audio::State::new(0, 47);
         let pos = v3(&trace["position"]);
         let size = v3(&trace["size"]);

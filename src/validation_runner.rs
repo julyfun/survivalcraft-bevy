@@ -285,7 +285,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--verify-ladders" => {
                 let mut report = ladder_parity::verify()?;
-                report["faces"] = ladders::verify_faces()?;
+                report["faces"] = shapes::ladders::verify_faces()?;
                 report["device"] = ladder_parity::verify_device()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([])

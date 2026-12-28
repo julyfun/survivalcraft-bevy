@@ -550,7 +550,7 @@ pub fn sample_with_footprint(geo: &Geography, flat: bool, p: IVec2, step: Option
         } else {
             8
         };
-        let cover = if generation::frozen(temp, high) && crate::decoration::supports_snow(ground) {
+        let cover = if generation::frozen(temp, high) && generation::supports_snow(ground) {
             Cover::Snow
         } else {
             Cover::None

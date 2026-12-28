@@ -12,7 +12,7 @@ use bevy::{
     window::WindowRef,
 };
 use sc_client::{Player, Session, client::Client};
-use sc_world::{catalog::Catalog, creature_roaming::normalize_angle, riding::RidingView};
+use sc_world::{catalog::Catalog, creatures::roaming::normalize_angle, riding::RidingView};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 pub const LAYER: usize = 4;

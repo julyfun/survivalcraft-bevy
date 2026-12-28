@@ -1,10 +1,10 @@
 //! Reference chase, animation, and NPC melee hit fixture validation.
 use sc_world::{
     combat::{self, Attacker, Hit, Strike, Target},
-    creature_behavior::Voice,
-    creature_chase::{self as chase, Actions, Body, Context, State},
-    creature_motion::Rotation,
-    creature_path::DirectPath,
+    creatures::behavior::Voice,
+    creatures::chase::{self, Actions, Body, Context, State},
+    creatures::motion::Rotation,
+    creatures::path::DirectPath,
     locomotion::BodyId,
     material_audio,
     navigation::Pilot,

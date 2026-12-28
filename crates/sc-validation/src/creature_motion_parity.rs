@@ -1,6 +1,6 @@
 //! Actual source creature locomotion and coupled one-metre obstacle trajectories.
 use sc_world::{
-    creature_motion::{Drive, Motion, Rotation},
+    creatures::motion::{Drive, Motion, Rotation},
     locomotion::{Body, BodyId, Control},
     navigation::{AutoJump, BodyInfo, Context, JumpContext, Orders, Pilot, Target},
 };

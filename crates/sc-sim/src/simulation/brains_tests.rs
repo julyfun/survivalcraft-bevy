@@ -293,7 +293,7 @@ fn ecs_eating_updates_the_real_dropped_component_with_the_original_scalar_rng_se
         .clone()];
     let index = HashMap::from([(id, 0)]);
     reference.update(
-        &mut sc_world::creature_path::DirectPath::default(),
+        &mut sc_world::creatures::path::DirectPath::default(),
         &mut animal_eating::Items {
             all: &mut all,
             index: &index,
@@ -352,7 +352,7 @@ fn ecs_npc_hit_uses_the_shared_target_components_and_wakes_the_real_player() {
     let player = spawn_player(app.world_mut(), actor, true).unwrap();
     let wolf = creature(&mut app, 900, "Wolf_Gray", Vec3::new(0.5, 65., 1.5));
     let target = body_frame(app.world(), BodyId::Player(1)).unwrap();
-    let mut chase = creature_chase::State::new(7);
+    let mut chase = chase::State::new(7);
     chase.attack(&target, 20., 30., true);
     app.world_mut()
         .get_mut::<CreatureBehavior>(wolf)
@@ -652,7 +652,7 @@ fn mod_brain_wins_over_walk_drives_edge_triggered_move_and_melee_attack() {
         .get_mut::<CreatureModel>(wolf)
         .unwrap()
         .0
-        .get_or_insert_with(|| sc_world::creature_model::State::new(1, 0.))
+        .get_or_insert_with(|| sc_world::creatures::model::State::new(1, 0.))
         .hit = true;
 
     // Tick 1: update called exactly once, returns importance 500 for next tick.
@@ -917,7 +917,7 @@ fn mod_nearby_excludes_dead_and_prioritizes_threats_over_closer_prey() {
         .creatures
         .fear
         .entry("Wolf_Gray".to_owned())
-        .or_insert_with(|| sc_world::creature_fear::Profile {
+        .or_insert_with(|| sc_world::creatures::fear::Profile {
             run: false,
             herd: String::new(),
             herd_range: 0.,

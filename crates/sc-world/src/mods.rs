@@ -35,7 +35,7 @@ pub const MAX_CLIENT_MOD_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CLIENT_MOD_FILES: usize = 512;
 pub const MAX_SERVER_MODS: usize = 32;
 
-pub use crate::wire_codec::{decode_base64, encode_base64};
+pub use crate::protocol::codec::{decode_base64, encode_base64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

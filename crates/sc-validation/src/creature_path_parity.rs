@@ -1,6 +1,6 @@
 //! Original Pathfinding state/queue outputs under declared worker scheduling.
 use sc_world::{
-    creature_path::{Context, DirectPath},
+    creatures::path::{Context, DirectPath},
     navigation::{Pilot, Target},
     pathfinding::{Result, Scheduler, Search},
 };

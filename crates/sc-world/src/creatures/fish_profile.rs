@@ -1,6 +1,6 @@
 //! Validated fish model and locomotion properties.
 use crate::body_profile::{EntityDatabase, number, size};
-use crate::fish_model::Profile;
+use super::fish_model::Profile;
 use std::collections::BTreeMap;
 pub type Profiles = BTreeMap<String, Profile>;
 pub fn from_xml(xml: &str) -> Result<Profiles, String> {

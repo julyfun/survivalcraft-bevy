@@ -1,7 +1,7 @@
 //! Real mixed Runtime transports; only Input/Save after fixture transfer.
 use super::roaming_scenarios as course;
 use super::*;
-use sc_world::creature_model::{Rig, View};
+use sc_world::creatures::model::{Rig, View};
 fn bird(h: &Harness) -> sc_sim::simulation::residents::CreatureRead<'_> {
     h.runtime
         .core

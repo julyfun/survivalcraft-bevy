@@ -45,7 +45,7 @@ fn follow(camera: &mut Transform, target: Vec3, world: &Terrain) {
     let distance = BACK.hypot(UP);
     let end = target + back * (distance + CLEARANCE);
     let hit = sc_world::raycast::segment_matching(world, target, end, |value| {
-        (0..6).any(|face| sc_world::ladders::face_transparent(value, face) == Some(false))
+        (0..6).any(|face| sc_world::shapes::ladders::face_transparent(value, face) == Some(false))
     });
     let length = hit.map_or(distance, |h| {
         (h.distance - CLEARANCE).max(0.2_f32.min(h.distance * 0.5))

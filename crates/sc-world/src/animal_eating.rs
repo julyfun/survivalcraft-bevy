@@ -1,7 +1,7 @@
 //! Original dropped-food diet, candidate slots and EatPickable state machine.
 use sc_core::builtin::Json;
 use crate::{
-    creature_path::DirectPath,
+    creatures::path::DirectPath,
     navigation::{self, Target},
     pickables::Pickable,
 };

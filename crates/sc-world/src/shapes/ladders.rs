@@ -1,10 +1,10 @@
 //! Original ladder geometry and exact packed-value face transparency tables.
-use crate::shapes::BlockShape;
+use super::BlockShape;
 use serde::Deserialize;
 use std::sync::OnceLock;
 fn geometry() -> Result<&'static [BlockShape; 2], &'static serde_json::Error> {
     static DATA: OnceLock<Result<[BlockShape; 2], serde_json::Error>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/ladder-shapes24.json")))
+    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../../data/ladder-shapes24.json")))
         .as_ref()
 }
 
@@ -28,7 +28,7 @@ fn profiles() -> Result<&'static ProfileTable, &'static String> {
     static DATA: OnceLock<Result<ProfileTable, String>> = OnceLock::new();
     DATA.get_or_init(|| {
         let profiles: Vec<Faces> =
-            serde_json::from_str(include_str!("../../../data/face-transparency24.json"))
+            serde_json::from_str(include_str!("../../../../data/face-transparency24.json"))
                 .map_err(|error| format!("Cannot load face transparency: {error}"))?;
         let mut by_id = [None; 1024];
         for (index, p) in profiles.iter().enumerate() {

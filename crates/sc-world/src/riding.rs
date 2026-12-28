@@ -42,7 +42,7 @@ impl RidingView {
 
 pub fn riding_look(yaw: f32, pitch: f32, previous: f32, mount: f32) -> (f32, f32) {
     let limit = 140_f32.to_radians();
-    let relative = crate::creature_roaming::normalize_angle(yaw - previous);
+    let relative = crate::creatures::roaming::normalize_angle(yaw - previous);
     (
         (mount + relative.clamp(-limit, limit)).rem_euclid(std::f32::consts::TAU),
         pitch.clamp(-82_f32.to_radians(), 82_f32.to_radians()),
@@ -413,7 +413,7 @@ fn steed_stubbornness_and_waiting_compete_with_ordinary_behaviors() {
 fn riding_look_tracks_turns_across_wrap_and_limits_both_axes() {
     for sign in [-1., 1.] {
         let (yaw, pitch) = riding_look(sign * 3., sign * 1.55, 0., 0.2);
-        let relative = crate::creature_roaming::normalize_angle(yaw - 0.2);
+        let relative = crate::creatures::roaming::normalize_angle(yaw - 0.2);
         assert!((relative.to_degrees() - sign * 140.).abs() < 0.001);
         assert!((pitch.to_degrees() - sign * 82.).abs() < 0.001);
     }

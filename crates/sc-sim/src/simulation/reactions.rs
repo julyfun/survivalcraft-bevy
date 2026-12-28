@@ -1,9 +1,7 @@
 //! Ordered perception/retaliation callbacks mutate canonical creature components.
 use super::{entities::*, *};
 use sc_world::{
-    creature_chase,
-    creature_navigation,
-    creatures::CreatureDefs,
+    creatures::{CreatureDefs, chase, escape, fear, navigation},
     herding::{Response, Signal},
     material_audio,
     pickables,
@@ -22,15 +20,15 @@ pub enum Operation {
         creature: u64,
         attacker: BodyId,
         position: Vec3,
-        frame: Option<creature_chase::Body>,
+        frame: Option<chase::Body>,
     },
     Removed {
         id: BodyId,
-        last: Option<creature_chase::Body>,
+        last: Option<chase::Body>,
     },
     Herd {
         caller: u64,
-        target: creature_chase::Body,
+        target: chase::Body,
         time: f32,
         persistent: bool,
     },
@@ -135,9 +133,9 @@ fn navigation(
     behavior: &mut CreatureBehavior,
     seed: u32,
     yaw: f32,
-) -> &mut creature_navigation::State {
+) -> &mut navigation::State {
     behavior.navigation.get_or_insert_with(|| {
-        creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+        navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
     })
 }
 struct Context<'a> {
@@ -150,7 +148,7 @@ fn herd_help(
     creatures: &mut Creatures,
     context: &Context,
     caller: u64,
-    target: &creature_chase::Body,
+    target: &chase::Body,
     time: f32,
     persistent: bool,
 ) -> bool {
@@ -193,7 +191,7 @@ fn herd_help(
         let seed = context.rules.seed ^ id as u32;
         navigation(&mut behavior, seed, facing.0)
             .chase
-            .get_or_insert_with(|| creature_chase::State::new(seed ^ 0x43484153))
+            .get_or_insert_with(|| chase::State::new(seed ^ 0x43484153))
             .attack(target, 20., time, persistent);
         save = true;
     }
@@ -205,7 +203,7 @@ fn attacked(
     id: u64,
     attacker: BodyId,
     position: Vec3,
-    frame: Option<&creature_chase::Body>,
+    frame: Option<&chase::Body>,
 ) -> bool {
     let save = frame.is_some_and(|frame| herd_help(creatures, context, id, frame, 30., false));
     let Some(&entity) = context.identities.creatures.get(&id) else {
@@ -236,17 +234,17 @@ fn attacked(
     let n = navigation(&mut behavior, seed, facing.0);
     if run {
         n.fear
-            .get_or_insert_with(|| sc_world::creature_fear::State::new(seed ^ 0x46454152))
+            .get_or_insert_with(|| fear::State::new(seed ^ 0x46454152))
             .attacked(attacker, position);
     }
     if swim {
         n.swim_escape
-            .get_or_insert_with(|| sc_world::creature_escape::Swim::new(seed ^ 0x53574d41))
+            .get_or_insert_with(|| escape::Swim::new(seed ^ 0x53574d41))
             .attacked(attacker, position);
     }
     if let (Some(profile), Some(frame)) = (chase, frame) {
         n.chase
-            .get_or_insert_with(|| creature_chase::State::new(seed ^ 0x43484153))
+            .get_or_insert_with(|| chase::State::new(seed ^ 0x43484153))
             .attacked(profile, frame);
     }
     save
@@ -303,12 +301,12 @@ fn noise(
         }
         if run {
             n.fear
-                .get_or_insert_with(|| sc_world::creature_fear::State::new(seed ^ 0x46454152))
+                .get_or_insert_with(|| fear::State::new(seed ^ 0x46454152))
                 .hear(position, loudness);
         }
         if fly {
             n.fly_escape
-                .get_or_insert_with(|| sc_world::creature_escape::Fly::new(seed ^ 0x464c5941))
+                .get_or_insert_with(|| escape::Fly::new(seed ^ 0x464c5941))
                 .hear(life.health, loudness);
         }
     }
@@ -367,7 +365,7 @@ fn whistle(
         }
     }
 }
-fn removed(creatures: &mut Creatures, id: BodyId, last: Option<&creature_chase::Body>) {
+fn removed(creatures: &mut Creatures, id: BodyId, last: Option<&chase::Body>) {
     let api_id = mod_brains::to_api_id(id);
     for (_, _, _, _, _, mut behavior, _, _, mod_brains) in creatures.iter_mut() {
         if let Some(mut mb) = mod_brains

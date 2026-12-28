@@ -1,5 +1,6 @@
 //! Mixed production transports. Only ordinary Input/Save after Runtime construction.
 use super::*;
+use sc_world::creatures::escape;
 use serde_json::{Value, json};
 fn setup(survival: bool, tcp: bool) -> Harness {
     let dir = tempfile::tempdir().unwrap();
@@ -133,15 +134,15 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                     .collect();
                 if phases
                     == [
-                        Some(sc_world::creature_escape::FlyPhase::Danger),
-                        Some(sc_world::creature_escape::FlyPhase::Looking),
+                        Some(escape::FlyPhase::Danger),
+                        Some(escape::FlyPhase::Looking),
                     ]
                 {
                     second_bird_safe_before_noise = true;
                 }
                 if phases
                     .iter()
-                    .all(|s| *s == Some(sc_world::creature_escape::FlyPhase::Running))
+                    .all(|s| *s == Some(escape::FlyPhase::Running))
                 {
                     both_running = true;
                     break;
@@ -200,7 +201,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                     .navigation
                     .as_ref()
                     .and_then(|n| n.swim_escape.as_ref())
-                    .is_some_and(|s| s.phase == sc_world::creature_escape::SwimPhase::Swimming)
+                    .is_some_and(|s| s.phase == escape::SwimPhase::Swimming)
                     && (Vec3::from_array(h.runtime.core.creatures().nth(2).unwrap().view.position)
                         - Vec3::from_array(initial[2]))
                     .length()
@@ -286,13 +287,13 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                 if i < 2 {
                     assert_eq!(
                         n.fly_escape.as_ref().unwrap().phase,
-                        sc_world::creature_escape::FlyPhase::Looking
+                        escape::FlyPhase::Looking
                     );
                 } else {
                     assert!(n.swim_escape.as_ref().unwrap().attacker.is_none());
                     assert_eq!(
                         n.swim_escape.as_ref().unwrap().phase,
-                        sc_world::creature_escape::SwimPhase::Inactive
+                        escape::SwimPhase::Inactive
                     );
                 }
             }

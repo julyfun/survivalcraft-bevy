@@ -393,7 +393,7 @@ fn torch_collision_and_terrain_rays_match_original_model() {
     for variant in source["torch"].as_array().unwrap() {
         let value = 31 | ((variant["data"].as_u64().unwrap() as u32) << 14);
         let expected: Vec<[f32; 6]> = serde_json::from_value(variant["boxes"].clone()).unwrap();
-        assert_eq!(sc_world::torch::boxes(value).unwrap(), expected);
+        assert_eq!(sc_world::shapes::torch::boxes(value).unwrap(), expected);
         let mut world = sc_world::terrain::Terrain::new(42, true);
         let mut chunk = sc_world::terrain::Chunk::empty();
         chunk.set_value(0, 65, 0, value);
@@ -414,6 +414,6 @@ fn torch_collision_and_terrain_rays_match_original_model() {
         }
     }
     assert_eq!(count, 270);
-    assert!(sc_world::torch::boxes(3).is_none());
-    assert!(sc_world::torch::boxes(31 | (5 << 14)).unwrap().is_empty());
+    assert!(sc_world::shapes::torch::boxes(3).is_none());
+    assert!(sc_world::shapes::torch::boxes(31 | (5 << 14)).unwrap().is_empty());
 }

@@ -1,7 +1,8 @@
 //! Test creature flee behavior against reference fixture outputs.
 use sc_world::{
-    creature_behavior::{DirectPath, Voice},
-    creature_fear::{self as fear, Attacker, Context, State},
+    creatures::behavior::Voice,
+    creatures::path::DirectPath,
+    creatures::fear::{self, Attacker, Context, State},
     locomotion::BodyId,
     material_audio,
 };

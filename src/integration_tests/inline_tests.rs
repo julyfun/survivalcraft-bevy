@@ -1234,7 +1234,7 @@ mod tests {
 
 mod electric_shapes_inline_tests {
     #[allow(unused_imports)]
-    use sc_world::electric_shapes::*;
+    use sc_world::shapes::electric::*;
 mod tests {
     use bevy::math::{IVec3, Vec3};
     use serde_json::Value;
@@ -1259,7 +1259,7 @@ mod tests {
                     );
                 }
             }
-            if sc_world::electric_shapes::fence(support) {
+            if sc_world::shapes::electric::fence(support) {
                 for value in [139, 141, 142] {
                     assert!(sc_sim::simulation::support::supported_by(
                         value, support, 4, true

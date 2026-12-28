@@ -1,6 +1,6 @@
 //! Original FlyAway/SwimAway decisions. Authority owns events and environment queries.
+use super::path::DirectPath;
 use crate::{
-    creature_path::DirectPath,
     locomotion::BodyId,
     navigation::{self, Target},
 };
@@ -14,7 +14,7 @@ pub struct Profile {
     pub fly: bool,
     pub swim: bool,
 }
-pub trait World: crate::creature_roaming::World {
+pub trait World: super::roaming::World {
     fn perch(&self, x: i32, z: i32) -> Option<f32>;
 }
 pub fn float(r: &mut Random, min: f32, max: f32) -> f32 {
@@ -79,7 +79,7 @@ pub fn fly_destination(
 pub fn swim_score(current: Vec3, safe: Vec3, attacker: Option<Vec3>, herd: Option<Vec3>) -> f32 {
     let start = Vec2::new(current.x, current.z);
     let end = Vec2::new(safe.x, safe.z);
-    let segment = |p: Vec3| crate::creature_fear::segment_distance(start, end, Vec2::new(p.x, p.z));
+    let segment = |p: Vec3| super::fear::segment_distance(start, end, Vec2::new(p.x, p.z));
     let herd = herd.map_or(0., segment);
     if let Some(at) = attacker {
         distance2(Vec2::new(at.x, at.z), end) + 1.5 * segment(at) - herd
@@ -97,7 +97,7 @@ pub fn swim_destination(
     let mut best = f32::NEG_INFINITY;
     let mut result = center;
     for _ in 0..40 {
-        let d = crate::creature_roaming::random_direction(random);
+        let d = super::roaming::random_direction(random);
         let y = 0.4 * float(random, -1., 1.);
         let direction = navigation::normalize(Vec3::new(d.x, y, d.y));
         let end = center + direction * float(random, 10., 20.);

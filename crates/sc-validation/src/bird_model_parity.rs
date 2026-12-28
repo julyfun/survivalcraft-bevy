@@ -1,5 +1,5 @@
 //! Replay reference bird model state, eyes and complete bones.
-use sc_world::bird_model::{Context, Profile, State};
+use sc_world::creatures::bird_model::{Context, Profile, State};
 use bevy::math::{Mat4, Quat, Vec3};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
@@ -97,7 +97,7 @@ fn verify_bytes(
             if error > 0.000001 && differences.len() < 30 {
                 differences.push(format!("{} frame{} scalar {error}", trace.name, tick + 1));
             }
-            let error = sc_world::bird_model::angles(frame.context.rotation)
+            let error = sc_world::creatures::bird_model::angles(frame.context.rotation)
                 .into_iter()
                 .zip(c.angles)
                 .map(|(a, b)| (a - b).abs())

@@ -1,7 +1,7 @@
 use sc_world::animal_eating::*;
 use bevy::math::Vec3;
 use sc_core::noise::Random;
-use sc_world::{creature_path::DirectPath, navigation::Target, pickables::Pickable};
+use sc_world::{creatures::path::DirectPath, navigation::Target, pickables::Pickable};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::OnceLock};
 fn reference() -> &'static Value {

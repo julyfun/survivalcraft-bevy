@@ -1,6 +1,6 @@
 use sc_world::herding::*;
 use bevy::math::{Vec2, Vec3};
-use sc_world::{creature_path::DirectPath, navigation::Target};
+use sc_world::{creatures::path::DirectPath, navigation::Target};
 use serde_json::{Value, json};
 fn reference() -> Value {
     serde_json::from_reader(flate2::read::GzDecoder::new(

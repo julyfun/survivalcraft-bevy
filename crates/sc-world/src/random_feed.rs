@@ -1,6 +1,6 @@
 //! Random ground-pecking behavior. Pecking orders do not consume world items.
 use crate::{
-    creature_path::DirectPath,
+    creatures::path::DirectPath,
     navigation::Target,
 };
 use sc_core::noise::Random;

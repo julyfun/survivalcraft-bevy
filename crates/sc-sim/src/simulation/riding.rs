@@ -38,7 +38,7 @@ impl Transition {
         let delta = Vec3::from_array(body.body.position) - Vec3::from_array(mount.body.position);
         Self {
             offset: Quat::from_rotation_y(-facing) * delta,
-            yaw: sc_world::creature_roaming::normalize_angle(yaw - facing),
+            yaw: sc_world::creatures::roaming::normalize_angle(yaw - facing),
             elapsed: 0.,
         }
     }
@@ -533,7 +533,7 @@ mod tests {
         world.get_mut::<PhysicalBody>(horse).unwrap().body.velocity = [3., 3., 0.];
         let navigation = &mut world.get_mut::<CreatureBehavior>(horse).unwrap().navigation;
         navigation.as_mut().unwrap().motion.rotation =
-            sc_world::creature_motion::Rotation::yaw(0.5);
+            sc_world::creatures::motion::Rotation::yaw(0.5);
         world.run_schedule(motion::MotionStep);
         let position = |e| Vec3::from_array(world.get::<PhysicalBody>(e).unwrap().body.position);
         let delta = position(player) - Vec3::from_array(before);

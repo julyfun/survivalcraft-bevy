@@ -1,7 +1,7 @@
 use super::*;
 use crate::authority::Actor;
 use sc_world::{
-    creature_chase,
+    creatures::chase,
     protocol::Input,
 };
 
@@ -57,7 +57,7 @@ fn populate(app: &mut App, actor: Actor) {
     }
     let target = brains::body_frame(app.world(), BodyId::Player(1)).unwrap();
     let wolf = app.world().resource::<Identities>().creatures[&900];
-    let mut chase = creature_chase::State::new(7);
+    let mut chase = chase::State::new(7);
     chase.attack(&target, 20., 30., true);
     app.world_mut()
         .get_mut::<CreatureBehavior>(wolf)

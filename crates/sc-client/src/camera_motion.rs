@@ -47,7 +47,7 @@ impl Sample for Eye {
         Self {
             position: self.position.lerp(target.position, alpha),
             yaw: self.yaw
-                + sc_world::creature_roaming::normalize_angle(target.yaw - self.yaw) * alpha,
+                + sc_world::creatures::roaming::normalize_angle(target.yaw - self.yaw) * alpha,
             seated: self.seated.lerp(target.seated, alpha),
         }
     }

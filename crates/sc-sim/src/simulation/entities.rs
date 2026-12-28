@@ -2,6 +2,7 @@
 //! Stable identities cross the wire; Bevy Entity values stay inside this world.
 use crate::authority::{Actor, Creature};
 use sc_world::{
+    creatures::{CreatureDefs, model, navigation},
     locomotion::{Body, BodyId},
     protocol::*,
 };
@@ -581,11 +582,11 @@ pub struct CreatureIdentity {
 #[derive(Component, Clone)]
 pub struct CreatureBehavior {
     pub udder: Option<sc_world::milking::State>,
-    pub navigation: Option<sc_world::creature_navigation::State>,
+    pub navigation: Option<navigation::State>,
     pub loot: Option<sc_world::loot::State>,
 }
 #[derive(Component, Clone)]
-pub struct CreatureModel(pub Option<sc_world::creature_model::State>);
+pub struct CreatureModel(pub Option<model::State>);
 #[derive(Component, Clone)]
 pub struct CreatureFacing(pub f32);
 #[derive(Component, Clone)]
@@ -596,7 +597,7 @@ pub struct CreaturePresentation {
     pub position: [f32; 3],
     pub phase: f32,
     pub speed: f32,
-    pub pose: Option<sc_world::creature_model::View>,
+    pub pose: Option<model::View>,
 }
 
 impl CreaturePresentation {
@@ -672,7 +673,7 @@ pub struct CreatureBundle {
     pub result: super::IntegrationResult,
 }
 pub struct CreatureBirth<'a> {
-    pub defs: &'a sc_world::creatures::CreatureDefs,
+    pub defs: &'a CreatureDefs,
     pub id: u64,
     pub template: &'a str,
     pub position: Vec3,
@@ -697,10 +698,10 @@ impl CreatureBundle {
         } = birth;
         let seed = seed ^ id as u32;
         let navigation = defs.navigation.contains_key(template).then(|| {
-            sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+            navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
         });
         let model = defs.has_rig_model(template).then(|| {
-            let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);
+            let mut state = model::State::new(seed ^ 0x51475044, age);
             state.spawn_duration = duration;
             state.refresh_opacity(age, None);
             state

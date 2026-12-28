@@ -1,4 +1,9 @@
 //! Versioned intent/snapshot protocol. No client message can set position, inventory or a block.
+pub(crate) mod codec;
+pub mod creature;
+pub mod entity;
+pub mod lighting;
+
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
@@ -518,7 +523,7 @@ pub fn initial_level() -> f32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreatureView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pose: Option<crate::creature_model::View>,
+    pub pose: Option<crate::creatures::model::View>,
     pub id: u64,
     pub model: String,
     pub position: [f32; 3],
@@ -700,7 +705,7 @@ pub enum ServerMessage {
         chunk: crate::terrain::Chunk,
     },
     #[serde(skip)]
-    ChunkLight(crate::lighting_wire::Packet),
+    ChunkLight(lighting::Packet),
     LightReuse {
         key: [i32; 2],
         revision: u64,

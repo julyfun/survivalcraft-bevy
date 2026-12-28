@@ -155,7 +155,7 @@ fn source_support(
             for changed in drain(spread, trace) {
                 pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
             }
-        } else if neighbor_changed && let Some(face) = sc_world::torch::support_face(value) {
+        } else if neighbor_changed && let Some(face) = sc_world::shapes::torch::support_face(value) {
             let support = world.value(cell - NEIGHBORS[face]);
             if !sc_world::thermal::properties(support).collidable {
                 spread.destroy(world, catalog, cell, 0);
@@ -175,7 +175,7 @@ fn source_support(
         } else if neighbor_changed && sc_world::locomotion_state::is_ladder(value) {
             let face = (value >> 14 & 3) as usize;
             let support = world.value(cell - NEIGHBORS[face]);
-            if sc_world::ladders::face_transparent(support, face).unwrap_or(true) {
+            if sc_world::shapes::ladders::face_transparent(support, face).unwrap_or(true) {
                 spread.destroy(world, catalog, cell, 0);
                 for changed in drain(spread, trace) {
                     pending.extend(NEIGHBORS.map(|d| (changed + d, true)));

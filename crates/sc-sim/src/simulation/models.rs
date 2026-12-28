@@ -5,7 +5,7 @@ use bevy::{
     utils::Parallel,
 };
 
-use sc_world::creatures::CreatureDefs;
+use sc_world::creatures::{CreatureDefs, bird_model, fish_model, model, motion};
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModelsStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -156,7 +156,7 @@ fn death_sides(
             let (min, max) = body.body.bounds();
             let offset = attacker - (min + max) / 2.;
             let right = behavior.navigation.as_ref().map_or_else(
-                || sc_world::creature_motion::Rotation::yaw(facing.0).right(),
+                || motion::Rotation::yaw(facing.0).right(),
                 |navigation| navigation.rotation.right(),
             );
             model.view.death_side = if sc_world::navigation::dot(right, offset) > 0. {
@@ -168,10 +168,10 @@ fn death_sides(
     }
 }
 impl CreatureModel {
-    fn state(&mut self, seed: u32, id: u64, age: f64) -> &mut sc_world::creature_model::State {
+    fn state(&mut self, seed: u32, id: u64, age: f64) -> &mut model::State {
         // Legacy residents without a saved model have already finished spawning.
         self.0.get_or_insert_with(|| {
-            sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, age - 2.)
+            model::State::new(seed ^ id as u32 ^ 0x51475044, age - 2.)
         })
     }
 }
@@ -441,7 +441,7 @@ fn update_fish_rig(
         && let Some(behavior) = navigation.behavior.as_mut()
     {
         let axes = navigation.motion.rotation.axes();
-        let eye = sc_world::fish_model::eye(
+        let eye = fish_model::eye(
             Vec3::from_array(body.position),
             axes[1],
             -axes[2],
@@ -454,7 +454,7 @@ fn update_fish_rig(
             navigation.look_at.take(),
         );
     }
-    let context = sc_world::fish_model::Context {
+    let context = fish_model::Context {
         dt: frame.dt,
         swim: behavior
             .navigation
@@ -482,12 +482,12 @@ fn update_fish_rig(
     let (min, max) = body.bounds();
     fish.update(profile, &context, max.y - min.y);
     state.hit = fish.hit;
-    state.view = sc_world::creature_model::View {
+    state.view = model::View {
         phase: fish.phase,
         death: fish.death,
         injury: fish.injury,
-        rig: Some(sc_world::creature_model::Rig::Fish(fish.pose.clone())),
-        ..sc_world::creature_model::View::default()
+        rig: Some(model::Rig::Fish(fish.pose.clone())),
+        ..model::View::default()
     };
     state.refresh_opacity(frame.age, life.state.as_ref().and_then(|s| s.despawn_time));
     projection.0.phase = state.view.phase;
@@ -530,7 +530,7 @@ fn update_bird_rig(
     };
     let body = &physical.body;
     let rotation = behavior.navigation.as_ref().map_or_else(
-        || sc_world::creature_motion::Rotation::yaw(facing.0),
+        || motion::Rotation::yaw(facing.0),
         |n| n.motion.rotation,
     );
     let axes = rotation.axes();
@@ -550,7 +550,7 @@ fn update_bird_rig(
     }
     let velocity = body.velocity;
     let (min, max) = body.bounds();
-    let context = sc_world::bird_model::Context {
+    let context = bird_model::Context {
         dt: frame.dt,
         clock_dt: frame.dt,
         speed: velocity[0] * forward.x + velocity[1] * forward.y + velocity[2] * forward.z,
@@ -572,19 +572,19 @@ fn update_bird_rig(
             .navigation
             .as_ref()
             .map_or([0.; 2], |n| n.motion.look.to_array()),
-        angles: sc_world::bird_model::angles(rotation.0),
+        angles: bird_model::angles(rotation.0),
         height: max.y - min.y,
     };
     let state = model.state(seed, id, frame.age);
     let bird = state.bird.get_or_insert_with(Default::default);
     bird.update(profile, &context);
-    state.view = sc_world::creature_model::View {
+    state.view = model::View {
         phase: bird.phase,
         bob: bird.bob,
         death: bird.death,
         injury: bird.injury,
-        rig: Some(sc_world::creature_model::Rig::Bird(bird.pose.clone())),
-        ..sc_world::creature_model::View::default()
+        rig: Some(model::Rig::Bird(bird.pose.clone())),
+        ..model::View::default()
     };
     state.refresh_opacity(frame.age, life.state.as_ref().and_then(|s| s.despawn_time));
     facing.0 = context.angles[0];
@@ -634,7 +634,7 @@ fn fading(
             state.refresh_opacity(frame.age, despawn);
             state.view.opacity = state.view.opacity.min(limit);
             // Keep the flag off the cached rig so cancellation clears it on the next rig pass.
-            projection.0.pose = Some(sc_world::creature_model::View {
+            projection.0.pose = Some(model::View {
                 transforming,
                 ..state.view.clone()
             });

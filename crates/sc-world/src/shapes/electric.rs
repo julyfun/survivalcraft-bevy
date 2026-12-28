@@ -1,5 +1,5 @@
 //! Original mounted collision/world geometry; simple wire strips for legible feedback.
-use crate::shapes::{BlockShape, Variant};
+use super::{BlockShape, Variant};
 use serde::Deserialize;
 use std::sync::OnceLock;
 #[derive(Deserialize)]
@@ -11,7 +11,7 @@ struct LampMaterial {
 fn materials() -> Result<&'static [LampMaterial; 12], &'static serde_json::Error> {
     static MATERIALS: OnceLock<Result<[LampMaterial; 12], serde_json::Error>> = OnceLock::new();
     MATERIALS
-        .get_or_init(|| serde_json::from_str(include_str!("../../../data/lamp-materials24.json")))
+        .get_or_init(|| serde_json::from_str(include_str!("../../../../data/lamp-materials24.json")))
         .as_ref()
 }
 /// Mesh vertex colors are independent of mounting geometry. Source generation
@@ -58,7 +58,7 @@ fn data() -> Result<&'static Registry, &'static serde_json::Error> {
     static DATA: OnceLock<Result<Registry, serde_json::Error>> = OnceLock::new();
     DATA.get_or_init(|| {
         serde_json::from_reader(flate2::read::GzDecoder::new(
-            include_bytes!("../../../data/electric-shapes24.json.gz").as_slice(),
+            include_bytes!("../../../../data/electric-shapes24.json.gz").as_slice(),
         ))
     })
     .as_ref()

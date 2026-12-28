@@ -1,9 +1,8 @@
 //! Per-world merged creature registry and inheritance/merge-patch loader.
 use crate::{
     balance::{Balance, CreatureStat, Preset, sc25_overrides},
-    body_profile, combat, creature_behavior, creature_chase, creature_escape,
-    creature_fear, creature_roaming, eggs, flightless, health, loot, milking,
-    models, natural_spawn, navigation, quadruped, riding,
+    body_profile, combat, eggs, flightless, health, loot, milking, models, natural_spawn,
+    quadruped, riding,
 };
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
@@ -12,6 +11,19 @@ use std::{
     sync::Arc,
 };
 
+pub mod behavior;
+pub mod bird_model;
+pub mod bird_profile;
+pub mod chase;
+pub mod escape;
+pub mod fear;
+pub mod fish_model;
+pub mod fish_profile;
+pub mod model;
+pub mod motion;
+pub mod navigation;
+pub mod path;
+pub mod roaming;
 mod load;
 mod patch;
 #[cfg(test)]
@@ -77,14 +89,14 @@ pub struct CreatureDefs {
     pub health: BTreeMap<String, health::Profile>,
     pub damage: BTreeMap<String, health::Damage>,
     health_fallback: health::Profile,
-    pub navigation: BTreeMap<String, navigation::Profile>,
+    pub navigation: BTreeMap<String, crate::navigation::Profile>,
     pub combat: BTreeMap<String, combat::Profile>,
-    pub behavior: BTreeMap<String, creature_behavior::Profile>,
-    pub chase: BTreeMap<String, creature_chase::Profile>,
-    pub escape: BTreeMap<String, creature_escape::Profile>,
-    pub fear: BTreeMap<String, creature_fear::Profile>,
+    pub behavior: BTreeMap<String, behavior::Profile>,
+    pub chase: BTreeMap<String, chase::Profile>,
+    pub escape: BTreeMap<String, escape::Profile>,
+    pub fear: BTreeMap<String, fear::Profile>,
     pub whistle: BTreeMap<String, crate::herding::Response>,
-    pub roaming: BTreeMap<String, creature_roaming::Profile>,
+    pub roaming: BTreeMap<String, roaming::Profile>,
     pub eggs: BTreeMap<String, f32>,
     pub egg_types: Vec<eggs::Type>,
     pub loot: BTreeMap<String, loot::Profile>,
@@ -95,8 +107,8 @@ pub struct CreatureDefs {
     pub random_feed: BTreeMap<String, bool>,
     pub quadrupeds: BTreeMap<String, quadruped::Profile>,
     pub flightless: BTreeMap<String, flightless::Profile>,
-    pub birds: BTreeMap<String, crate::bird_model::Profile>,
-    pub fish: BTreeMap<String, crate::fish_model::Profile>,
+    pub birds: BTreeMap<String, bird_model::Profile>,
+    pub fish: BTreeMap<String, fish_model::Profile>,
     pub humans: BTreeMap<String, models::HumanModel>,
     pub shapeshifters: BTreeMap<String, models::Shapeshift>,
     pub mounts: BTreeMap<String, riding::Mount>,
@@ -120,7 +132,7 @@ pub struct CreatureDefs {
 
 fn validate_behavior_profile(
     name: &str,
-    p: &creature_behavior::Profile,
+    p: &behavior::Profile,
     directories: &BTreeMap<String, Vec<String>>,
 ) -> Result<(), String> {
     if [p.minimum, p.rare_minimum, p.rare_probability]
@@ -140,7 +152,7 @@ fn validate_behavior_profile(
 
 fn validate_fear_profile(
     name: &str,
-    p: &creature_fear::Profile,
+    p: &fear::Profile,
     directories: &BTreeMap<String, Vec<String>>,
 ) -> Result<(), String> {
     if !p.herd_range.is_finite() || p.herd_range < 0. {
@@ -270,7 +282,7 @@ impl CreatureDefs {
             .map_or_else(|| self.health_of(name).attack, |p| p.attack)
     }
 
-    pub fn chase_profile(&self, name: &str) -> Option<&creature_chase::Profile> {
+    pub fn chase_profile(&self, name: &str) -> Option<&chase::Profile> {
         self.chase.get(name).filter(|p| p.chase)
     }
 

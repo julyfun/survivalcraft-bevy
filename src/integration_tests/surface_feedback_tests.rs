@@ -171,18 +171,18 @@ fn bulb_frame_uses_source_copper_or_paint_and_only_the_bulb_is_emissive() {
     for face in 0..6 {
         for intensity in [0, 1, 7, 15] {
             let value = 139 | ((face | (intensity << 3)) << 14);
-            let (frame, emissive) = sc_world::electric_shapes::appearance(value, 0).unwrap();
+            let (frame, emissive) = sc_world::shapes::electric::appearance(value, 0).unwrap();
             let frame = Color::linear_rgba(frame[0], frame[1], frame[2], frame[3]).to_srgba();
             assert!(frame.red > frame.green * 1.7 && frame.green > frame.blue * 1.5);
             assert!(!emissive);
             assert_eq!(
-                sc_world::electric_shapes::appearance(value, 24).unwrap().1,
+                sc_world::shapes::electric::appearance(value, 24).unwrap().1,
                 intensity > 0
             );
             let paint = value | ((128 | (3 << 8)) << 14);
             assert_ne!(
-                sc_world::electric_shapes::appearance(paint, 0).unwrap().0,
-                sc_world::electric_shapes::appearance(value, 0).unwrap().0
+                sc_world::shapes::electric::appearance(paint, 0).unwrap().0,
+                sc_world::shapes::electric::appearance(value, 0).unwrap().0
             );
         }
     }

@@ -2,7 +2,7 @@
 use crate::simulation::reactions::Operation;
 use crate::authority::Core;
 use sc_world::{
-    creature_behavior::Voice,
+    creatures::behavior::Voice,
     creatures::CreatureDefs,
     locomotion::BodyId,
 };
@@ -56,7 +56,7 @@ impl Core {
         id: u64,
         attacker: BodyId,
         position: Vec3,
-        frame: Option<&sc_world::creature_chase::Body>,
+        frame: Option<&sc_world::creatures::chase::Body>,
     ) {
         self.reaction_request(Operation::Attacked {
             creature: id,

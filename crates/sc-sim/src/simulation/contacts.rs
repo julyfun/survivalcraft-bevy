@@ -1,9 +1,9 @@
 //! Original collision callbacks run against canonical bodies and behavior state.
 use super::{entities::*, *};
 use sc_world::{
-    creature_chase,
-    creature_escape,
-    creature_motion::Rotation,
+    creatures::chase,
+    creatures::escape,
+    creatures::motion::Rotation,
     creatures::CreatureDefs,
 };
 
@@ -28,7 +28,7 @@ type ContactData = (
 type Geometry<'w, 's> = Query<'w, 's, FrameData, With<Simulated>>;
 type Behaviors<'w, 's> = Query<'w, 's, ContactData, With<Simulated>>;
 
-fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_chase::Body> {
+fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<chase::Body> {
     let (identity, physical, life, values, creature, behavior, facing) = data;
     let body = &physical.body;
     let (min, max) = body.bounds();
@@ -52,7 +52,7 @@ fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_c
                 .map_or_else(|| Rotation::yaw(yaw), |n| n.rotation);
             let axes = rotation.axes();
             let eye = if defs.fish.contains_key(&creature.model) {
-                sc_world::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+                sc_world::creatures::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
             } else {
                 position
                     + axes[1] * 0.95 * body.profile.size[1]
@@ -66,7 +66,7 @@ fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_c
             )
         }
     };
-    Some(creature_chase::Body {
+    Some(chase::Body {
         id: identity.id,
         position,
         velocity: Vec3::from_array(body.velocity),
@@ -81,7 +81,7 @@ fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_c
         immersion: body.immersion_depth,
         parent: None,
         standing: body.standing_body,
-        hash: creature_chase::body_hash(identity.id),
+        hash: chase::body_hash(identity.id),
     })
 }
 
@@ -142,7 +142,7 @@ pub(super) fn react(
             if defs.escape.get(&creature.model).is_some_and(|p| p.fly) {
                 let seed = rules.seed ^ id as u32;
                 let state = behavior.navigation.get_or_insert_with(|| {
-                    sc_world::creature_navigation::State::new(
+                    sc_world::creatures::navigation::State::new(
                         seed ^ 0x50494c54,
                         seed ^ 0x4c4f434f,
                         facing.0,
@@ -150,7 +150,7 @@ pub(super) fn react(
                 });
                 state
                     .fly_escape
-                    .get_or_insert_with(|| creature_escape::Fly::new(seed ^ 0x464c5941))
+                    .get_or_insert_with(|| escape::Fly::new(seed ^ 0x464c5941))
                     .collided(me.health);
             }
             let Some(profile) = defs.chase.get(&creature.model).filter(|p| p.chase) else {
@@ -162,7 +162,7 @@ pub(super) fn react(
             let Some(chase) = navigation.chase.as_mut() else {
                 continue;
             };
-            let context = creature_chase::Context {
+            let context = chase::Context {
                 me,
                 bodies: &[],
                 time: frame.game_time,

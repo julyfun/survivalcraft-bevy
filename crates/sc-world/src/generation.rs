@@ -1,3 +1,9 @@
+mod brush;
+mod decoration;
+mod underground;
+
+pub(crate) use decoration::{supports_snow, validate_metadata as validate_decoration};
+pub(crate) use underground::validate_metadata as validate_underground;
 use crate::geography::Geography;
 use sc_core::noise::{Random, noise3};
 use crate::terrain::Chunk;
@@ -66,11 +72,11 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
         base_half(geo, k, &mut out, 8);
     }
     if pass >= 3 {
-        crate::underground::generate(geo, seed, k, &mut out);
+        underground::generate(geo, seed, k, &mut out);
         surface(geo, seed, k, &mut out);
     }
     if pass >= 4 {
-        crate::decoration::generate(geo, seed, k, &mut out);
+        decoration::generate(geo, seed, k, &mut out);
         for z in 0..16 {
             for x in 0..16 {
                 for y in 0..GENERATION_HEIGHT {

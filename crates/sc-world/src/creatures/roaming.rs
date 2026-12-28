@@ -1,6 +1,6 @@
 //! Original FlyAround and SwimAround. Pure environment queries and shared path commands.
+use super::path::DirectPath;
 use crate::{
-    creature_path::DirectPath,
     navigation::{self, Pilot, Target},
 };
 use sc_core::noise::Random;
@@ -227,7 +227,7 @@ impl World for crate::terrain::Terrain {
     }
 }
 
-impl crate::creature_escape::World for crate::terrain::Terrain {
+impl super::escape::World for crate::terrain::Terrain {
     fn perch(&self, x: i32, z: i32) -> Option<f32> {
         (0..=self.top_height(x, z))
             .rev()

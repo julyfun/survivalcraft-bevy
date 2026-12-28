@@ -720,7 +720,7 @@ impl Terrain {
                         let p = start + u * a + v * b;
                         let value = c.value(p.x, p.y, p.z);
                         if value == 0
-                            || crate::ladders::face_transparent(value, face) != Some(false)
+                            || crate::shapes::ladders::face_transparent(value, face) != Some(false)
                             || crate::lighting::block(value).transparent
                         {
                             return false;

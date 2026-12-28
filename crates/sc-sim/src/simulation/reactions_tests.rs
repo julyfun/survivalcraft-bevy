@@ -1,5 +1,5 @@
 use super::*;
-use sc_world::creature_fear;
+use sc_world::creatures::fear;
 fn fixture() -> App {
     let (mut app, _) = crate::simulation::tests::fixture();
     app.world_mut()
@@ -46,7 +46,7 @@ fn queue(app: &mut App, operations: Vec<Operation>) {
     app.world_mut().run_schedule(ReactionStep);
     assert!(app.world().resource::<Events>().error.is_none());
 }
-fn nav(app: &App, entity: Entity) -> &creature_navigation::State {
+fn nav(app: &App, entity: Entity) -> &navigation::State {
     app.world()
         .get::<CreatureBehavior>(entity)
         .unwrap()
@@ -54,15 +54,15 @@ fn nav(app: &App, entity: Entity) -> &creature_navigation::State {
         .as_ref()
         .unwrap()
 }
-fn target(id: BodyId, position: Vec3) -> creature_chase::Body {
-    creature_chase::Body {
+fn target(id: BodyId, position: Vec3) -> chase::Body {
+    chase::Body {
         id,
         position,
         velocity: Vec3::ZERO,
         min: position,
         max: position + Vec3::ONE,
         eye: position + Vec3::Y,
-        rotation: sc_world::creature_motion::Rotation::yaw(0.),
+        rotation: sc_world::creatures::motion::Rotation::yaw(0.),
         category: 1,
         player: matches!(id, BodyId::Player(_)),
         added: true,
@@ -70,7 +70,7 @@ fn target(id: BodyId, position: Vec3) -> creature_chase::Body {
         immersion: 0.,
         parent: None,
         standing: None,
-        hash: creature_chase::body_hash(id),
+        hash: chase::body_hash(id),
     }
 }
 
@@ -138,7 +138,7 @@ fn ecs_attack_recruits_the_herd_before_personal_retaliation_and_keeps_rng_exact(
     app.world_mut().get_mut::<Life>(dead).unwrap().health = 0.;
     let attacker = target(BodyId::Player(7), Vec3::ZERO);
     let other = target(BodyId::Player(8), Vec3::X * 100.);
-    let mut chase = creature_chase::State::new(17);
+    let mut chase = chase::State::new(17);
     chase.attack(&other, 20., 20., true);
     app.world_mut()
         .get_mut::<CreatureBehavior>(busy)
@@ -147,7 +147,7 @@ fn ecs_attack_recruits_the_herd_before_personal_retaliation_and_keeps_rng_exact(
         .as_mut()
         .unwrap()
         .chase = Some(chase);
-    let mut expected = creature_chase::State::new(42 ^ 1 ^ 0x43484153);
+    let mut expected = chase::State::new(42 ^ 1 ^ 0x43484153);
     expected.attack(&attacker, 20., 30., false);
     expected.attacked(
         app.world().resource::<Catalog>().creatures.chase_profile("Bull_Brown").unwrap(),
@@ -201,7 +201,7 @@ fn ecs_attack_without_a_body_frame_keeps_fear_callback_and_does_not_recruit_help
     let mut app = fixture();
     let cow = creature(&mut app, 9, "Cow_Brown", Vec3::X);
     let bull = creature(&mut app, 10, "Bull_Brown", Vec3::X * 2.);
-    let mut expected = creature_fear::State::new(42 ^ 9 ^ 0x46454152);
+    let mut expected = fear::State::new(42 ^ 9 ^ 0x46454152);
     expected.attacked(BodyId::Player(3), Vec3::ZERO);
     queue(
         &mut app,
@@ -226,9 +226,9 @@ fn ecs_removed_target_retains_last_geometry_and_does_not_drop_behavior_state() {
     let entity = creature(&mut app, 4, "Bull_Brown", Vec3::ZERO);
     let id = BodyId::Player(6);
     let first = target(id, Vec3::X);
-    let mut chase = creature_chase::State::new(7);
+    let mut chase = chase::State::new(7);
     chase.attack(&first, 20., 30., false);
-    let mut fear = creature_fear::State::new(8);
+    let mut fear = fear::State::new(8);
     fear.attacked(id, first.position);
     {
         let mut behavior = app.world_mut().get_mut::<CreatureBehavior>(entity).unwrap();
@@ -253,7 +253,7 @@ fn ecs_removed_target_retains_last_geometry_and_does_not_drop_behavior_state() {
     let me = target(BodyId::Creature(4), Vec3::ZERO);
     let rejoined = [target(id, Vec3::X * 3.)];
     let actions = chase.begin_update(
-        &creature_chase::Context {
+        &chase::Context {
             me: &me,
             bodies: &rejoined,
             time: 2.,
@@ -271,17 +271,17 @@ fn ecs_removed_target_retains_last_geometry_and_does_not_drop_behavior_state() {
     let mut fear = n.fear.as_ref().unwrap().clone();
     fear.active = true;
     fear.running = true;
-    let mut path = sc_world::creature_path::DirectPath::default();
+    let mut path = sc_world::creatures::path::DirectPath::default();
     path.target.point = Some(Vec3::X * 100.);
     fear.update(
         app.world().resource::<Terrain>(),
         &mut path,
-        &creature_fear::Context {
+        &fear::Context {
             position: Vec3::ZERO,
             health: 1.,
             change: 0.,
             dt: DT,
-            attacker: Some(creature_fear::Attacker {
+            attacker: Some(fear::Attacker {
                 position: Vec3::X,
                 added: true,
                 health: 1.,

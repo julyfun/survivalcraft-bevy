@@ -1,10 +1,6 @@
 //! Terrain generation pass 3 (underground features), before surface cover and downward fluids.
-use crate::brush::{Brushes, paint};
-use crate::{
-    generation::continent_through_pass,
-    terrain::Chunk,
-};
-use crate::geography::Geography;
+use super::{brush::{Brushes, paint}, continent_through_pass};
+use crate::{geography::Geography, terrain::Chunk};
 use sc_core::noise::{Random, oct};
 use bevy::math::{IVec2, IVec3, Vec2, Vec3};
 use std::{collections::HashMap, sync::OnceLock};
@@ -13,14 +9,14 @@ fn brushes() -> Result<&'static Brushes, &'static str> {
     static BRUSHES: OnceLock<Result<Brushes, String>> = OnceLock::new();
     BRUSHES
         .get_or_init(|| {
-            crate::brush::decode(include_bytes!("../../../data/terrain-brushes24.bin.gz"), 23)
+            super::brush::decode(include_bytes!("../../../../data/terrain-brushes24.bin.gz"), 23)
                 .map_err(|error| format!("Invalid underground brushes: {error}"))
         })
         .as_ref()
         .map_err(String::as_str)
 }
 
-pub fn validate_metadata() -> Result<(), &'static str> {
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
     brushes().map(|_| ())
 }
 
@@ -66,7 +62,7 @@ fn ring(random: &mut Random) -> Vec2 {
     }
 }
 
-pub fn generate(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
+pub(super) fn generate(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
     let Ok(table) = brushes() else { return };
     caves(geo, seed, k, chunk, table);
     pockets(geo, seed, k, chunk, table);
@@ -227,7 +223,7 @@ fn caves(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushe
                 for cell in brush {
                     let p = center + cell.offset;
                     if !(0..16).contains(&p.x)
-                        || !(0..crate::generation::GENERATION_HEIGHT - 1).contains(&p.y)
+                        || !(0..super::GENERATION_HEIGHT - 1).contains(&p.y)
                         || !(0..16).contains(&p.z)
                     {
                         continue;

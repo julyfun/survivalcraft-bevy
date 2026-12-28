@@ -3,12 +3,12 @@ use crate::terrain::Chunk;
 use bevy::math::{IVec2, IVec3};
 use std::io::Read;
 
-pub struct Cell {
+pub(super) struct Cell {
     pub offset: IVec3,
     pub value: u32,
 }
-pub type Brush = Vec<Cell>;
-pub type Brushes = Vec<Vec<Brush>>;
+pub(super) type Brush = Vec<Cell>;
+pub(super) type Brushes = Vec<Vec<Brush>>;
 
 fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], &'static str> {
     let (word, rest) = input
@@ -26,7 +26,7 @@ fn count(input: &mut &[u8], minimum_size: usize) -> Result<usize, &'static str> 
     Ok(count)
 }
 
-pub fn decode(compressed: &[u8], groups: usize) -> Result<Brushes, String> {
+pub(super) fn decode(compressed: &[u8], groups: usize) -> Result<Brushes, String> {
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(compressed)
         .read_to_end(&mut bytes)
@@ -63,7 +63,7 @@ pub fn decode(compressed: &[u8], groups: usize) -> Result<Brushes, String> {
     Ok(result)
 }
 
-pub fn paint(
+pub(super) fn paint(
     chunk: &mut Chunk,
     key: IVec2,
     center: IVec3,

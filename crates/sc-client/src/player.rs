@@ -2,7 +2,7 @@
 //! Input handling lives in `sc-ui-hud::player_input`.
 use crate::{Session, camera_motion::Eye, client::Client};
 use bevy::{platform::time::Instant, prelude::*};
-use sc_world::{creature_roaming::normalize_angle, protocol::PlayerMotion, riding::RidingView};
+use sc_world::{creatures::roaming::normalize_angle, protocol::PlayerMotion, riding::RidingView};
 
 #[derive(Component)]
 pub struct Player {

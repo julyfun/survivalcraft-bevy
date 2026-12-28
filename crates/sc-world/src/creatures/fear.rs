@@ -1,6 +1,6 @@
 //! Creature flee behavior and safe-place scoring, owned by the authority.
+use super::path::DirectPath;
 use crate::{
-    creature_behavior::DirectPath,
     locomotion::BodyId,
     navigation,
     terrain::Terrain,

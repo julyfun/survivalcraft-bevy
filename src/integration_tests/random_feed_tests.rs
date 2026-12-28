@@ -1,7 +1,7 @@
 use sc_world::random_feed::*;
 use bevy::math::Vec3;
 use sc_core::noise::Random;
-use sc_world::{creature_path::DirectPath, navigation::Target};
+use sc_world::{creatures::path::DirectPath, navigation::Target};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 fn reference() -> &'static Value {
@@ -246,7 +246,7 @@ fn random_feed_transient_state_and_delayed_current_target_semantics() {
 #[test]
 fn random_feed_original_chase_registration_and_subsystem_time_current_target_callbacks() {
     use sc_world::{
-        creature_chase as chase,
+        creatures::chase,
         locomotion::BodyId,
         navigation::Pilot,
     };

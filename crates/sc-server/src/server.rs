@@ -107,7 +107,7 @@ impl EgressBudget {
 
     fn entity_budget(&self) -> usize {
         // Keep a small stream of gameplay deltas moving while bulk traffic repays debt.
-        (self.tokens as usize).clamp(512, sc_world::entity_wire::MAX_PACKET_BYTES)
+        (self.tokens as usize).clamp(512, sc_world::protocol::entity::MAX_PACKET_BYTES)
     }
 
     fn terrain_order(&self, index: usize, count: usize) -> usize {
@@ -315,8 +315,8 @@ struct StateSync {
     world: Option<Vec<u8>>,
     container: Option<Vec<u8>>,
     entities: Option<Vec<u8>>,
-    entity_wire: sc_world::entity_wire::Sender,
-    creatures: sc_world::creature_wire::Sender,
+    entity_wire: sc_world::protocol::entity::Sender,
+    creatures: sc_world::protocol::creature::Sender,
     status_tick: u64,
     world_tick: u64,
     extension_revision: u64,
@@ -816,7 +816,7 @@ impl TerrainBatch {
                             peer.hidden.get(&k).map_or(&[], Vec::as_slice),
                         );
                         peer.io.send_counted(&ServerMessage::ChunkLight(
-                            sc_world::lighting_wire::Packet {
+                            sc_world::protocol::lighting::Packet {
                                 key: k.to_array(),
                                 revision: c.revision,
                                 terrain_revision: revision,

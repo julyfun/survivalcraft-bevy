@@ -3,8 +3,10 @@ use super::{entities::*, *};
 pub use super::mod_brains::{BrainEntry, BrainRegistry, ModBrainSlot, ModBrains};
 use sc_world::{
     animal_eating, combat,
-    creature_chase::{self, Body},
-    creature_motion::Rotation,
+    creatures::{
+        behavior, chase::{self, Body}, escape, fear, fish_model, motion::Rotation, navigation, path,
+        roaming,
+    },
     material_audio,
     pickables::Pickable,
     protocol::ServerMessage,
@@ -99,7 +101,7 @@ pub(super) fn body_frame(world: &World, id: BodyId) -> Option<Body> {
             .fish
             .contains_key(&kind.model)
         {
-            sc_world::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+            fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
         } else {
             position
                 + axes[1] * 0.95 * body.profile.size[1]
@@ -131,7 +133,7 @@ pub(super) fn body_frame(world: &World, id: BodyId) -> Option<Body> {
         immersion: body.immersion_depth,
         parent: None,
         standing: body.standing_body,
-        hash: creature_chase::body_hash(id),
+        hash: chase::body_hash(id),
     })
 }
 struct Food<'a> {
@@ -404,8 +406,8 @@ fn sanitize_importance(value: f32) -> f32 {
 fn apply_mod_output(
     terrain: &Terrain,
     slot: &mut ModBrainSlot,
-    b: &mut sc_world::creature_behavior::State,
-    n: &mut sc_world::creature_navigation::State,
+    b: &mut behavior::State,
+    n: &mut navigation::State,
     me: &Body,
     bodies: &mut Vec<Body>,
     frames: &BTreeMap<BodyId, Body>,
@@ -469,13 +471,13 @@ fn apply_mod_output(
             if !bodies.iter().any(|body| body.id == target_id) {
                 bodies.push(target_body.clone());
             }
-            if creature_chase::in_range(me, &target_body, bodies) {
+            if chase::in_range(me, &target_body, bodies) {
                 n.attack_order = true;
             }
             if has_combat
                 && hit
                 && let Some((hit_id, point)) =
-                    creature_chase::get_hit(terrain, me, &target_body, bodies, reach)
+                    chase::get_hit(terrain, me, &target_body, bodies, reach)
             {
                 pending_hits.push((hit_id, point));
             }
@@ -621,7 +623,6 @@ impl Engine<'_> {
     ) -> Result<(), String> {
         use crate::creature_reactions::{VoiceCall, select_voice};
         use sc_world::herding::Behavior::*;
-        use sc_world::{creature_behavior as behavior, creature_fear as fear};
         let dt = self.frame.dt;
         let mode = self.rules.mode;
         let name = self
@@ -691,7 +692,7 @@ impl Engine<'_> {
                 .get_mut::<CreatureBehavior>(entity)
                 .ok_or("Brain behavior missing")?;
             let state = behavior.navigation.get_or_insert_with(|| {
-                sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+                navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
             });
             state.initialize(&profile);
             state.motion.speeds[0]
@@ -763,10 +764,10 @@ impl Engine<'_> {
         };
         debug_assert_eq!([idle_walk, idle_look], behavior_flags);
         if idle_fly && n.fly.is_none() {
-            n.fly = Some(sc_world::creature_roaming::State::new(seed ^ 0x464c5952));
+            n.fly = Some(roaming::State::new(seed ^ 0x464c5952));
         }
         if idle_swim && n.swim.is_none() {
-            n.swim = Some(sc_world::creature_roaming::State::new(seed ^ 0x53574d52));
+            n.swim = Some(roaming::State::new(seed ^ 0x53574d52));
         }
         let mut b = n.behavior.take().unwrap_or_else(|| {
             behavior::State::new([
@@ -781,13 +782,13 @@ impl Engine<'_> {
             n.fear = Some(fear::State::new(seed ^ 0x46454152));
         }
         if xp_fly && n.fly_escape.is_none() {
-            n.fly_escape = Some(sc_world::creature_escape::Fly::new(seed ^ 0x464c5941));
+            n.fly_escape = Some(escape::Fly::new(seed ^ 0x464c5941));
         }
         if xp_swim && n.swim_escape.is_none() {
-            n.swim_escape = Some(sc_world::creature_escape::Swim::new(seed ^ 0x53574d41));
+            n.swim_escape = Some(escape::Swim::new(seed ^ 0x53574d41));
         }
         if cp.is_some() && n.chase.is_none() {
-            n.chase = Some(creature_chase::State::new(seed ^ 0x43484153));
+            n.chase = Some(chase::State::new(seed ^ 0x43484153));
         }
         if has_herd && n.herd.is_none() {
             n.herd = Some(sc_world::herding::State::new(seed ^ 0x48455244));
@@ -887,7 +888,7 @@ impl Engine<'_> {
                     },
                     &mut b.path,
                     &mut n.pilot,
-                    &sc_world::creature_roaming::Context {
+                    &roaming::Context {
                         position: me.position,
                         center: 0.5 * (me.min + me.max),
                         dt,
@@ -912,7 +913,7 @@ impl Engine<'_> {
             b.path.update_with_search(
                 &mut b.path_random,
                 &mut n.pilot,
-                &sc_world::creature_path::Context {
+                &path::Context {
                     time: self.frame.game_time,
                     position: me.position,
                     walk: n.motion.speeds[0],
@@ -1005,7 +1006,7 @@ impl Engine<'_> {
                 .around(me.position, 16.)
                 .into_iter()
                 .filter_map(|id| {
-                    frames.get(&id).map(|b| sc_world::creature_escape::Threat {
+                    frames.get(&id).map(|b| escape::Threat {
                         position: b.position,
                         category: b.category,
                         mine: id == me.id,
@@ -1018,7 +1019,7 @@ impl Engine<'_> {
                     light: self.light,
                 },
                 &mut b.path,
-                &sc_world::creature_escape::FlyContext {
+                &escape::FlyContext {
                     position: me.position,
                     forward: me.rotation.forward(),
                     health: me.health,
@@ -1067,7 +1068,7 @@ impl Engine<'_> {
                     light: self.light,
                 },
                 &mut b.path,
-                &sc_world::creature_escape::SwimContext {
+                &escape::SwimContext {
                     position: me.position,
                     center: me.center(),
                     health: me.health,
@@ -1083,7 +1084,7 @@ impl Engine<'_> {
         let reach = if self.rules.survival { 5. } else { 7.5 };
         if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp.as_ref()) {
             chase.active = selected == Some(Chase);
-            let context = creature_chase::Context {
+            let context = chase::Context {
                 me: &me,
                 bodies: &bodies,
                 time: self.frame.game_time,
@@ -1407,7 +1408,7 @@ impl Engine<'_> {
                     point,
                     me.rotation.forward(),
                 );
-                voices.push(creature_chase::Voice::Attack);
+                voices.push(chase::Voice::Attack);
             }
         }
         if let Some(signal) = &mut n.signal {
@@ -1475,8 +1476,8 @@ impl Engine<'_> {
             .navigation = Some(n);
         for voice in voices {
             match voice {
-                creature_chase::Voice::Idle => self.creature_idle(id),
-                creature_chase::Voice::Attack => self.creature_attack_voice(id),
+                chase::Voice::Idle => self.creature_idle(id),
+                chase::Voice::Attack => self.creature_attack_voice(id),
             }
         }
         for _ in 0..herd_idle {

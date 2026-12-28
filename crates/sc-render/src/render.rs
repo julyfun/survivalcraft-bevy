@@ -596,7 +596,7 @@ pub fn occludes(value: u32, face: usize, current: u16) -> bool {
     {
         return true;
     }
-    if !sc_world::ladders::face_transparent(value, face).unwrap_or(true) {
+    if !sc_world::shapes::ladders::face_transparent(value, face).unwrap_or(true) {
         return true;
     }
     next == current
@@ -1239,7 +1239,7 @@ impl<'a> BlockMesher<'a> {
                 } else {
                     crate::draw_models::atlas_model_uv([v[3], v[4]])
                 });
-                let appearance = sc_world::electric_shapes::appearance(value, i);
+                let appearance = sc_world::shapes::electric::appearance(value, i);
                 let baked_color = shape.colors.get(i);
                 let base_color = baked_color.map_or([1.; 4], |c| {
                     Color::srgba_u8(c[0], c[1], c[2], c[3])

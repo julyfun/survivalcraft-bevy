@@ -1,5 +1,5 @@
 //! Blast effect snapshot events shared between simulation, protocol, and client views.
-use crate::wire_codec::{decode_base64, encode_base64, read_zigzag, write_zigzag};
+use crate::protocol::codec::{decode_base64, encode_base64, read_zigzag, write_zigzag};
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 

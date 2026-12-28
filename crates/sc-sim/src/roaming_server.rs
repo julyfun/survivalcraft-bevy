@@ -1,6 +1,6 @@
 //! Original cached shaft height and terrain ray adapter; independent of rendering.
 use sc_world::{
-    creature_roaming::World,
+    creatures::roaming::World,
     lighting,
     terrain::Terrain,
 };
@@ -25,13 +25,13 @@ impl World for Environment<'_> {
         water_exit(self.terrain, start, end)
     }
 }
-impl sc_world::creature_escape::World for Environment<'_> {
+impl sc_world::creatures::escape::World for Environment<'_> {
     fn perch(&self, x: i32, z: i32) -> Option<f32> {
         perch(self.terrain, x, z)
     }
 }
 fn perch(terrain: &Terrain, x: i32, z: i32) -> Option<f32> {
-    sc_world::creature_escape::World::perch(terrain, x, z)
+    sc_world::creatures::escape::World::perch(terrain, x, z)
 }
 #[cfg(test)]
 mod tests {

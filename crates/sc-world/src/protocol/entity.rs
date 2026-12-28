@@ -1,12 +1,12 @@
 //! Ordered, budgeted delta wire codec for pickables and projectiles.
 //! Only accepted frames advance the per-connection baseline.
+use super::codec::{
+    decode_base64, encode_base64, read_varint, read_zigzag, write_varint, write_zigzag,
+};
 use crate::{
     explosions::{length, normalized},
     pickables::Pickable,
     projectiles::{Profiles, Projectile},
-    wire_codec::{
-        decode_base64, encode_base64, read_varint, read_zigzag, write_varint, write_zigzag,
-    },
 };
 use bevy::math::{Quat, Vec3};
 use std::{

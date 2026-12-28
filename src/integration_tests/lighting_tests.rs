@@ -1,6 +1,6 @@
 use sc_world::lighting::*;
 use std::{collections::BTreeMap, sync::OnceLock};
-use sc_world::lighting_wire::Packet;
+use sc_world::protocol::lighting::Packet;
 use serde_json::{Value, json};
 use std::io::Read;
 fn reference() -> &'static Value {
@@ -126,7 +126,7 @@ fn lighting_1024_properties_dynamic_emission_and_sky_math() {
     assert_eq!(r["torch_placements"].as_array().unwrap().len(), 48);
     for row in r["torch_placements"].as_array().unwrap() {
         assert_eq!(
-            sc_world::torch::placement(
+            sc_world::shapes::torch::placement(
                 row["value"].as_i64().unwrap() as u32,
                 row["face"].as_i64().unwrap() as usize
             )

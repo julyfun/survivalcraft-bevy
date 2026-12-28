@@ -432,7 +432,7 @@ impl AuthorityWorld {
     pub fn player_ids(&self) -> impl DoubleEndedIterator<Item = PlayerId> + '_ {
         self.world.resource::<Identities>().players.keys().copied()
     }
-    pub fn player_frame(&self, id: PlayerId) -> Option<sc_world::creature_chase::Body> {
+    pub fn player_frame(&self, id: PlayerId) -> Option<sc_world::creatures::chase::Body> {
         brains::body_frame(&self.world, BodyId::Player(id))
     }
     pub fn player_count(&self) -> usize {

@@ -116,7 +116,7 @@ impl Catalog {
         crate::food::validate_metadata()?;
         crate::shapes::validate_metadata()?;
         crate::thermometer::validate_metadata()?;
-        crate::torch::validate_metadata()?;
+        crate::shapes::torch::validate_metadata()?;
         let mining = crate::miner::Profiles::load()?;
         let classes = block_classes()?;
         let mut lines = data.lines();

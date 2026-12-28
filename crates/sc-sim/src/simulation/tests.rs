@@ -1,6 +1,7 @@
 use super::*;
 use crate::authority::{Actor, Config, Core, Creature};
 use sc_world::{
+    creatures,
     locomotion::Body,
     protocol::CreatureView,
 };
@@ -51,7 +52,7 @@ pub(super) fn fixture() -> (App, Actor) {
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        creatures: sc_world::creatures::test_defs().unwrap().clone(),
+        creatures: creatures::test_defs().unwrap().clone(),
     };
     let core = Core::open(
         Config {
@@ -708,11 +709,11 @@ fn ecs_contacts_use_canonical_bird_health_heading_and_species() {
         .as_ref()
         .unwrap();
     let escape = navigation.fly_escape.as_ref().unwrap();
-    assert_eq!(escape.phase, sc_world::creature_escape::FlyPhase::Danger);
+    assert_eq!(escape.phase, creatures::escape::FlyPhase::Danger);
     assert_eq!(escape.importance, 300.);
     assert_eq!(
         navigation.rotation.0,
-        sc_world::creature_motion::Rotation::yaw(0.7).0
+        creatures::motion::Rotation::yaw(0.7).0
     );
     assert_eq!(app.world().get::<Life>(bird).unwrap().health, 0.2);
     assert!(
@@ -735,8 +736,8 @@ fn ecs_contacts_preserve_target_order_jump_and_random_consumption_in_peaceful_mo
         entities::spawn_player(app.world_mut(), actor, true).unwrap();
         entities::spawn_player(app.world_mut(), second, true).unwrap();
         let mut creature = model_creature(7, "Wolf_Gray", [3., 65., 0.5]);
-        let mut navigation = sc_world::creature_navigation::State::new(12, 34, 0.);
-        navigation.chase = Some(sc_world::creature_chase::State::new(1234));
+        let mut navigation = creatures::navigation::State::new(12, 34, 0.);
+        navigation.chase = Some(creatures::chase::State::new(1234));
         creature.navigation = Some(navigation);
         let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
         app.world_mut().resource_mut::<Rules>().mode = mode;
@@ -2158,7 +2159,7 @@ fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
     let mut authority = AuthorityWorld::new().unwrap();
     authority.set_terrain(terrain);
     let profile = &authority.catalog().creatures.quadrupeds["Cow"];
-    let mut state = sc_world::creature_model::State::new(42, 8.);
+    let mut state = creatures::model::State::new(42, 8.);
     state.footsteps = 0.99;
     let mut expected = state.clone();
     let first = model_creature(99, "Cow", [0.5, 65., 0.5]);
@@ -2256,7 +2257,7 @@ fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
     cow.body = None;
     let mut unanimated = model_creature(1, "Unanimated test resident", [2.5, 65., 0.5]);
     unanimated.body = None;
-    let mut state = sc_world::creature_model::State::new(42, 0.);
+    let mut state = creatures::model::State::new(42, 0.);
     state.spawn_duration = 0.25;
     unanimated.model_state = Some(state);
     let output = authority
@@ -2370,17 +2371,17 @@ fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update
 
 #[test]
 fn model_catalog_errors_are_reported() {
-    assert!(sc_world::bird_profile::from_xml("<Database>", "{}").is_err());
-    assert!(sc_world::fish_profile::from_xml("<Database>").is_err());
-    let xml = sc_world::creatures::test_xml().unwrap();
-    assert!(sc_world::bird_profile::from_xml(xml, "{}").is_err());
+    assert!(creatures::bird_profile::from_xml("<Database>", "{}").is_err());
+    assert!(creatures::fish_profile::from_xml("<Database>").is_err());
+    let xml = creatures::test_xml().unwrap();
+    assert!(creatures::bird_profile::from_xml(xml, "{}").is_err());
     assert!(
-        sc_world::fish_profile::from_xml(
+        creatures::fish_profile::from_xml(
             &xml.replace("SwimAnimationSpeed", "MissingSwimAnimationSpeed")
         )
         .is_err()
     );
-    let pose = sc_world::creature_model::View::default();
+    let pose = creatures::model::View::default();
     for name in ["Leg0", "Leg5", "LegUnknown"] {
         assert_eq!(pose.delta(name, 1.), bevy::math::Mat4::IDENTITY);
     }

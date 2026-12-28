@@ -1,6 +1,7 @@
 //! Authority Core extensions for block updates, saved headers, and world rules.
 use crate::authority::{Config, Core, validate_save_version};
 use bevy::math::Vec3;
+use sc_world::creatures::{chase, fish_model, motion};
 use sc_world::world_rules::{Mode, Rules};
 use serde::Deserialize;
 
@@ -92,18 +93,18 @@ pub fn saved_config(path: &std::path::Path) -> Result<Config, String> {
 }
 
 impl Core {
-    pub fn actor_chase_frame(&self, a: &crate::authority::Actor) -> Option<sc_world::creature_chase::Body> {
+    pub fn actor_chase_frame(&self, a: &crate::authority::Actor) -> Option<chase::Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();
         let id = sc_world::locomotion::BodyId::Player(a.view.id);
-        Some(sc_world::creature_chase::Body {
+        Some(chase::Body {
             id,
             position: Vec3::from_array(body.position),
             velocity: Vec3::from_array(body.velocity),
             min,
             max,
             eye: body.eye_with_yaw(a.view.yaw),
-            rotation: sc_world::creature_motion::Rotation::yaw(a.view.yaw),
+            rotation: motion::Rotation::yaw(a.view.yaw),
             category: self.simulation.catalog().creatures.combat["Player"].category,
             player: true,
             added: self.simulation.connected().contains(&a.view.id),
@@ -111,14 +112,14 @@ impl Core {
             immersion: body.immersion_depth,
             parent: None,
             standing: body.standing_body,
-            hash: sc_world::creature_chase::body_hash(id),
+            hash: chase::body_hash(id),
         })
     }
 
     pub fn creature_chase_frame(
         &self,
         a: &crate::authority::Creature,
-    ) -> Option<sc_world::creature_chase::Body> {
+    ) -> Option<chase::Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();
         let id = sc_world::locomotion::BodyId::Creature(a.view.id);
@@ -126,7 +127,7 @@ impl Core {
         let rotation = a
             .navigation
             .as_ref()
-            .map_or_else(|| sc_world::creature_motion::Rotation::yaw(a.view.yaw), |n| n.rotation);
+            .map_or_else(|| motion::Rotation::yaw(a.view.yaw), |n| n.rotation);
         let axes = rotation.axes();
         let eye = if self
             .simulation
@@ -135,13 +136,13 @@ impl Core {
             .fish
             .contains_key(&a.view.model)
         {
-            sc_world::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+            fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
         } else {
             position
                 + axes[1] * 0.95 * body.profile.size[1]
                 + rotation.forward() * 0.45 * body.profile.size[2]
         };
-        Some(sc_world::creature_chase::Body {
+        Some(chase::Body {
             id,
             position,
             velocity: Vec3::from_array(body.velocity),
@@ -162,7 +163,7 @@ impl Core {
             immersion: body.immersion_depth,
             parent: None,
             standing: body.standing_body,
-            hash: sc_world::creature_chase::body_hash(id),
+            hash: chase::body_hash(id),
         })
     }
 }

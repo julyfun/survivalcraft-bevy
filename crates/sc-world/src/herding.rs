@@ -1,6 +1,6 @@
 //! Original herd-center query, selection and Herd state machine. No device/transport IO.
 use crate::{
-    creature_path::DirectPath,
+    creatures::path::DirectPath,
     navigation::{self, Target},
 };
 use sc_core::noise::Random;
@@ -76,8 +76,8 @@ impl Signal {
         path: &mut DirectPath,
         time: f64,
         dt: f32,
-        me: &crate::creature_chase::Body,
-        frames: &BTreeMap<crate::locomotion::BodyId, crate::creature_chase::Body>,
+        me: &crate::creatures::chase::Body,
+        frames: &BTreeMap<crate::locomotion::BodyId, crate::creatures::chase::Body>,
         neighbors: impl Iterator<Item = (Vec3, Vec3)>,
     ) -> bool {
         if path.stuck {

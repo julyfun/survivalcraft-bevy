@@ -26,7 +26,6 @@ fn split(i: usize) -> (u16, usize) {
     ((i / SECTION_CELLS) as u16, i % SECTION_CELLS)
 }
 
-#[path = "terrain_wire.rs"]
 pub mod terrain_wire;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
