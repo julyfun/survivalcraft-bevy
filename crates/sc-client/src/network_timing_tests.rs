@@ -1,4 +1,21 @@
 use super::*;
+
+#[test]
+fn map_notifications_start_on_subscription_and_prioritize_unloads() {
+    let mut client = Client::dormant();
+    let mut world = Terrain::new(42, true);
+    world.chunks.insert(IVec2::X, Chunk::empty());
+    client.received_chunk(&world, IVec2::X, 1, false);
+    assert_eq!(client.next_map_change(), None);
+    client.watch_map_chunks(&world);
+    assert_eq!(client.next_map_change(), Some(IVec2::X));
+    client.received_chunk(&world, IVec2::Y, 2, false);
+    client.retain_revisions(|key| *key == IVec2::Y);
+    assert_eq!(client.next_map_change(), Some(IVec2::X));
+    assert_eq!(client.next_map_change(), Some(IVec2::Y));
+    assert_eq!(client.next_map_change(), None);
+}
+
 #[test]
 fn read_only_requests_use_local_and_tcp_transports_without_a_gameplay_sequence() {
     use std::sync::{

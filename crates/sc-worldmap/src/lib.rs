@@ -102,7 +102,7 @@ fn top_sample_requires_known_space_above_and_matches_horizon() {
 }
 
 impl SurfaceCache {
-    fn bind(&mut self, client: &Client, terrain: &Terrain, started: bool) {
+    fn bind(&mut self, client: &mut Client, terrain: &Terrain, started: bool) {
         let world = (started && client.connected).then(|| CacheKey {
             world: client.world_id,
             resets: client.world_resets,
@@ -111,15 +111,17 @@ impl SurfaceCache {
             continent: terrain.continent(),
             landform: terrain.landform_hash(),
         });
-        if self.world != world {
+        // Reconnecting can replace the replica without changing the world key.
+        if self.world != world || (world.is_some() && !client.watching_map_chunks()) {
             *self = Self { world, ..default() };
+            if world.is_some() { client.watch_map_chunks(terrain); }
         }
     }
 }
 
 fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>, time: Res<Time>, mut cache: ResMut<SurfaceCache>) {
     let cache = &mut *cache;
-    cache.bind(&client, &terrain, game.started);
+    cache.bind(&mut client, &terrain, game.started);
     if cache.world.is_none() {
         client.shared_map_players.clear();
         client.take_shared_map_chunks();
@@ -144,18 +146,17 @@ fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>
             if game.map_open { cache.dirty_chunks.push(key); }
         }
     }
-    if cache.revisions.keys().any(|k| !terrain.chunks.contains_key(k)) {
-        cache.revisions.retain(|k, _| {
-            if terrain.chunks.contains_key(k) { return true; }
-            if let Some(columns) = cache.chunks.get_mut(k) {
-                for slot in columns.iter_mut().flatten() { slot.light = None; }
-                if game.map_open { cache.dirty_chunks.push(*k); }
-            }
-            false
-        });
-    }
     let start = bevy::platform::time::Instant::now();
-    for (&key, chunk) in &terrain.chunks {
+    while let Some(key) = client.next_map_change() {
+        let Some(chunk) = terrain.chunks.get(&key) else {
+            if cache.revisions.remove(&key).is_some()
+                && let Some(columns) = cache.chunks.get_mut(&key)
+            {
+                for slot in columns.iter_mut().flatten() { slot.light = None; }
+                if game.map_open { cache.dirty_chunks.push(key); }
+            }
+            continue;
+        };
         let version = (client.revision(key), chunk.light_revision);
         let prev_version = cache.revisions.get(&key).copied();
         if prev_version == Some(version) { continue; }
@@ -211,6 +212,54 @@ pub fn client(app: &mut App) {
 }
 
 #[test]
+fn closed_map_tracks_lighting_and_preserves_unloaded_surfaces_for_upload() {
+    let key = IVec2::X;
+    let mut client = Client::dormant();
+    client.connected = true;
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    game.started = true;
+    game.rules.share_map = true;
+    let mut terrain = Terrain::new(42, true);
+    let mut chunk = Chunk::empty();
+    chunk.set(0, 80, 0, 3);
+    terrain.chunks.insert(key, chunk);
+    let mut app = App::new();
+    app.insert_resource(client)
+        .insert_resource(game)
+        .insert_resource(terrain)
+        .init_resource::<Time>()
+        .init_resource::<SurfaceCache>()
+        .add_systems(Update, observe);
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(world.resource::<SurfaceCache>().chunks[&key][0].unwrap().light, None);
+    world.resource_mut::<SurfaceCache>().dirty_upload.clear();
+    let mut terrain = world.resource_mut::<Terrain>();
+    let chunk = terrain.chunks.get_mut(&key).unwrap();
+    chunk.light = Some(sc_world::sections::LightSections::uniform(7));
+    chunk.light_revision += 1;
+    app.update();
+    assert!(app.world().resource::<SurfaceCache>().dirty_upload.is_empty());
+    let notify = |world: &mut World| {
+        world.resource_scope(|world, mut client: Mut<Client>| {
+            client.watch_map_chunks(world.resource::<Terrain>());
+        });
+    };
+    notify(app.world_mut());
+    app.update();
+    let cache = app.world().resource::<SurfaceCache>();
+    assert_eq!(cache.chunks[&key][0].unwrap().light, Some(7));
+    assert!(cache.dirty_upload.contains(&key) && cache.dirty_chunks.is_empty());
+    notify(app.world_mut());
+    app.world_mut().resource_mut::<Terrain>().chunks.remove(&key);
+    app.update();
+    let cache = app.world().resource::<SurfaceCache>();
+    let surface = cache.chunks[&key][0].unwrap();
+    assert_eq!((surface.sample.height, surface.light), (80, None));
+    assert!(!cache.revisions.contains_key(&key) && cache.dirty_upload.contains(&key));
+}
+
+#[test]
 fn worldmap_surface_and_uploads_follow_the_session() {
     use sc_core::noise::{FieldInput, FieldOp, HeightProgram};
     let mut client = Client::dormant();
@@ -218,28 +267,35 @@ fn worldmap_surface_and_uploads_follow_the_session() {
     client.world_id = [7; 16];
     let mut terrain = Terrain::new(42, false);
     let mut cache = SurfaceCache::default();
-    cache.bind(&client, &terrain, true);
-    for transition in 0..3 {
+    cache.bind(&mut client, &terrain, true);
+    for transition in 0..4 {
         let k = IVec2::ZERO;
         cache.chunks.insert(k, Box::new([None; 256]));
         cache.revisions.insert(k, (1, 1));
         cache.dirty_upload.insert(k);
         cache.dirty_chunks.push(k);
         cache.last_upload = 90.;
-        cache.bind(&client, &terrain, true);
+        cache.bind(&mut client, &terrain, true);
         assert!(cache.chunks.contains_key(&k));
         match transition {
             0 => terrain = Terrain::with_landform(42, false, default(), Some(HeightProgram {
                 version: 1, nodes: vec![FieldOp::Input(FieldInput::Sea)], height: 0, ridge: None,
             }.into())),
             1 => client.world_resets += 1,
+            2 => {
+                let mut replacement = Client::dormant();
+                replacement.connected = true;
+                replacement.world_id = client.world_id;
+                replacement.world_resets = client.world_resets;
+                client = replacement;
+            }
             _ => {
                 client.connected = false;
-                cache.bind(&client, &terrain, true);
+                cache.bind(&mut client, &terrain, true);
                 client.connected = true;
             }
         }
-        cache.bind(&client, &terrain, true);
+        cache.bind(&mut client, &terrain, true);
         assert!(cache.chunks.is_empty() && cache.revisions.is_empty());
         assert!(cache.dirty_upload.is_empty() && cache.dirty_chunks.is_empty());
         assert_eq!(cache.last_upload, 0.);

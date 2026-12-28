@@ -112,6 +112,7 @@ pub struct Client {
     pub others: Vec<RemotePlayerView>,
     pub shared_map_players: Vec<SharedMapPlayer>,
     shared_map_chunks: Vec<SharedMapChunk>,
+    map_changes: Option<VecDeque<IVec2>>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
     creature_wire: sc_world::creature_wire::Receiver,
@@ -294,6 +295,7 @@ impl Client {
             others: Vec::new(),
             shared_map_players: Vec::new(),
             shared_map_chunks: Vec::new(),
+            map_changes: None,
             avatar: None,
             creatures: Vec::new(),
             creature_wire: Default::default(),
@@ -419,7 +421,13 @@ impl Client {
         self.revisions.get(&key).copied().unwrap_or(0)
     }
     pub fn retain_revisions(&mut self, mut keep: impl FnMut(&IVec2) -> bool) {
-        self.revisions.retain(|k, _| keep(k));
+        self.revisions.retain(|k, _| {
+            let retained = keep(k);
+            if !retained && let Some(queue) = &mut self.map_changes {
+                queue.push_front(*k);
+            }
+            retained
+        });
     }
     pub fn remote(
         address: std::net::SocketAddr,
@@ -1078,6 +1086,7 @@ impl Client {
 
     fn received_chunk(&mut self, world: &Terrain, k: IVec2, revision: u64, observe: bool) {
         self.revisions.insert(k, revision);
+        self.map_changed(k);
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         if observe {
             self.visits.observe(k, &world.chunks[&k]);
@@ -1168,6 +1177,22 @@ impl Client {
     }
     pub fn queue(&mut self, intent: Intent) {
         let _ = self.try_queue(intent);
+    }
+    /// Only clients with a map observer collect changes. Unloads go first so
+    /// cached light is discarded before the next shared map upload.
+    pub fn watch_map_chunks(&mut self, terrain: &Terrain) {
+        self.map_changes = Some(terrain.chunks.keys().copied().collect());
+    }
+    pub fn watching_map_chunks(&self) -> bool {
+        self.map_changes.is_some()
+    }
+    fn map_changed(&mut self, key: IVec2) {
+        if let Some(queue) = &mut self.map_changes {
+            queue.push_back(key);
+        }
+    }
+    pub fn next_map_change(&mut self) -> Option<IVec2> {
+        self.map_changes.as_mut()?.pop_front()
     }
     pub fn take_shared_map_chunks(&mut self) -> Vec<SharedMapChunk> {
         std::mem::take(&mut self.shared_map_chunks)
@@ -1672,6 +1697,7 @@ pub fn receive(
                 }
                 client.tick = tick;
                 client.revisions.clear();
+                client.map_changes = None;
                 client.terrain_revision = client.terrain_revision.wrapping_add(1);
                 client.pending.clear();
                 client.move_sounds.clear();
@@ -1985,6 +2011,7 @@ pub fn receive(
                     game.playing = false;
                     break;
                 }
+                client.map_changed(k);
             }
             ServerMessage::LightReuse {
                 key,
@@ -2001,6 +2028,7 @@ pub fn receive(
                     && let Some(levels) = chunk.light.clone()
                 {
                     apply_light_replica(&mut world, physical, k, revision, terrain_revision, levels);
+                    client.map_changed(k);
                 } else if let Some(io) = client.io.as_mut() {
                     let _ = io.send(&ClientMessage::ResyncChunk { key });
                 }
@@ -2020,6 +2048,7 @@ pub fn receive(
                     terrain_revision,
                     light,
                 );
+                client.map_changed(k);
             }
             ServerMessage::Result {
                 sequence,
