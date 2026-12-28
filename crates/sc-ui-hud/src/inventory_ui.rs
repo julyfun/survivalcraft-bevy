@@ -1053,6 +1053,8 @@ fn slot_overlay(index: usize, slot: Slot) -> Option<(Rect, Color)> {
             Color::srgb_u8(128, 64, 0)
         };
         Some((Rect::new(582., 219., 593., 233.), tint))
+    } else if slot.value & 1023 == 216 {
+        Some((Rect::new(567., 219., 580., 233.), gray))
     } else if crate::edit_ui::can_edit_item(index, slot) {
         Some((Rect::new(425., 227., 437., 241.), gray))
     } else {

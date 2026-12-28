@@ -1566,8 +1566,25 @@ impl Core {
             Intent::EditProgram { target, expected, data } => {
                 return self.edit_program(id, target, expected, data);
             }
-            Intent::EditDispenser { target, shoot, accepts_drops } => {
-                return self.edit_parameter(id, target, Parameter::Dispenser { shoot, accepts_drops });
+            Intent::EditDispenser { target, action } => {
+                self.simulation
+                    .validate_bench(id, &target, self.simulation.survival())?;
+                let cell = IVec3::from_array(target.cell);
+                let value = self.simulation.terrain().value(cell);
+                let mut settings =
+                    sc_world::chest::Dispenser::read(value).ok_or("dispenser:invalid")?;
+                match action {
+                    DispenserAction::Dispense => settings.shoot = false,
+                    DispenserAction::Shoot => settings.shoot = true,
+                    DispenserAction::ToggleDrops => {
+                        settings.accepts_drops = !settings.accepts_drops
+                    }
+                }
+                let next = settings.apply(value);
+                if next != value {
+                    self.edit(cell, next);
+                    self.simulation.request_save(true);
+                }
             }
             Intent::EditVoltage { target, level } => {
                 return self.edit_parameter(id, target, Parameter::Scalar(Kind::Voltage, level));

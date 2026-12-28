@@ -197,46 +197,79 @@ mod tests {
     }
 
     #[test]
-    fn dispenser_edits_preserve_container_and_facing() {
+    fn dispenser_actions_use_the_open_container_and_latest_settings() {
+        use DispenserAction::{Dispense, Shoot, ToggleDrops};
         let directory = tempfile::tempdir().unwrap();
         let mut core = open(&directory);
         let (id, _) = core.join("Owner".into(), None).unwrap();
+        let cell = IVec3::new(0, 80, -5);
+        let value = 216 | (5 << 14);
+        core.edit(cell, value);
+        assert!(core.add_chest(cell).unwrap().add(0, 3, 4));
+        let target = BenchTarget {
+            cell: cell.to_array(),
+            identity: core.simulation.chest(&cell.to_array()).unwrap().identity,
+        };
+        let revision = core.simulation.chunk_revisions()[&key(cell)];
         core.simulation
             .configure_player(id, |actor| {
                 actor.view.position = [0.5, 80.5, 0.];
                 actor.view.yaw = 0.;
                 actor.view.pitch = 0.;
+                actor.view.inventory = Inventory::default();
+                actor.input = Input {
+                    active: true,
+                    use_item: true,
+                    target: Some(Target {
+                        cell: cell.to_array(),
+                        value,
+                        revision,
+                    }),
+                    ..Default::default()
+                };
             })
             .unwrap();
-        let cell = IVec3::new(0, 80, -2);
-        let value = 216 | (5 << 14);
-        core.edit(cell, value);
-        assert!(core.add_chest(cell).unwrap().add(0, 3, 4));
-        let target = EditTarget::Block(Target {
+        let edit = |core: &mut Core, seq, target, action| {
+            core.command(
+                id,
+                seq,
+                core.tick(),
+                Intent::EditDispenser { target, action },
+            )
+        };
+        assert!(edit(&mut core, 1, target.clone(), Shoot).is_err());
+        assert!(core.interact_player(id).unwrap());
+        let mut stale = target.clone();
+        stale.identity += 1;
+        assert!(edit(&mut core, 2, stale, Shoot).is_err());
+        for (seq, action, flags) in [
+            (3, Shoot, 8),
+            (4, ToggleDrops, 24),
+            (5, Dispense, 16),
+            (6, ToggleDrops, 0),
+        ] {
+            edit(&mut core, seq, target.clone(), action).unwrap();
+            assert_eq!(core.simulation.terrain().value(cell), value | (flags << 14));
+        }
+        let chest = core.simulation.chest(&target.cell).unwrap();
+        assert_eq!(chest.identity, target.identity);
+        assert_eq!(chest.slot(0).count, 4);
+        core.edit(cell + IVec3::Z, 3);
+        assert!(edit(&mut core, 7, target, Shoot).is_err());
+        core.edit(cell + IVec3::Z, 0);
+        core.edit(cell, 45);
+        let chest = BenchTarget {
             cell: cell.to_array(),
-            value,
-            revision: core.simulation.chunk_revisions()[&key(cell)],
-        });
-        core.command(
-            id,
-            1,
-            core.tick(),
-            Intent::EditDispenser {
-                target,
-                shoot: true,
-                accepts_drops: true,
-            },
-        )
-        .unwrap();
-        assert_eq!(core.simulation.terrain().value(cell), value | (24 << 14));
+            identity: core.simulation.chest(&cell.to_array()).unwrap().identity,
+        };
+        core.simulation
+            .configure_player(id, |actor| actor.open_bench = Some(chest.cell))
+            .unwrap();
         assert_eq!(
-            core.simulation
-                .chest(&cell.to_array())
-                .unwrap()
-                .slot(0)
-                .count,
-            4
+            edit(&mut core, 8, chest, Shoot).unwrap_err(),
+            "dispenser:invalid"
         );
+        assert_eq!(core.simulation.terrain().value(cell), 45);
     }
 
     #[test]

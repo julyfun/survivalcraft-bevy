@@ -1,4 +1,4 @@
-//! Program and dispenser controls inside the common electrical edit dialog.
+//! Memory bank and truth table controls in the electrical edit dialog.
 use super::*;
 
 const PAGE: usize = 64;
@@ -68,28 +68,24 @@ pub enum Tile {
     Page(isize),
     Address,
     Digit(u8),
-    Shoot(bool),
-    AcceptDrops,
 }
 
 impl State {
     pub(super) fn press(&mut self, tile: Tile) {
-        let Some(draft) = &mut self.draft else { return };
+        if !self.programming() || self.program.data.is_empty() {
+            return;
+        }
         let p = &mut self.program;
-        match (&mut draft.parameter, tile) {
-            (Parameter::Dispenser { shoot, .. }, Tile::Shoot(value)) => *shoot = value,
-            (Parameter::Dispenser { accepts_drops, .. }, Tile::AcceptDrops) => {
-                *accepts_drops = !*accepts_drops
-            }
-            (Parameter::Program(_), Tile::Cell(offset)) => {
+        match tile {
+            Tile::Cell(offset) => {
                 p.cursor = p.base() + offset;
                 if p.data.len() == 16 {
                     p.data[offset] = if p.data[offset] == 0 { 15 } else { 0 };
                 }
             }
-            (Parameter::Program(_), Tile::Page(delta)) => p.advance(delta * PAGE as isize),
-            (Parameter::Program(_), Tile::Digit(value)) => p.write(value),
-            _ => {}
+            Tile::Page(delta) => p.advance(delta * PAGE as isize),
+            Tile::Digit(value) => p.write(value),
+            Tile::Row(_) | Tile::Address => {}
         }
     }
 }
@@ -105,12 +101,6 @@ fn layout(parent: &mut ChildSpawnerCommands, size: usize, locale: &I18n) {
             Pickable::IGNORE,
         ));
     };
-    if size == 0 {
-        tile(Tile::Shoot(false), 55., 80., 190., 54.);
-        tile(Tile::Shoot(true), 255., 80., 190., 54.);
-        tile(Tile::AcceptDrops, 55., 149., 390., 54.);
-        return;
-    }
     if size == 16 {
         for i in 0..16 {
             tile(
@@ -173,17 +163,13 @@ pub(super) fn update(
     mut tiles: Query<(&Tile, &mut Text, &mut BackgroundColor)>,
 ) {
     let p = &state.program;
-    let parameter = state.draft.as_ref().map(|d| d.parameter);
-    let size = match parameter {
-        Some(Parameter::Program(_)) if !p.data.is_empty() => p.data.len(),
-        Some(Parameter::Dispenser { .. }) => 0,
-        _ => {
-            for entity in &board {
-                commands.entity(entity).despawn();
-            }
-            return;
+    let size = p.data.len();
+    if !state.programming() || size == 0 {
+        for entity in &board {
+            commands.entity(entity).despawn();
         }
-    };
+        return;
+    }
     if board.is_empty() {
         if let Some((entity, _)) = frame.iter().find(|(_, part)| **part == Part::Frame) {
             commands.entity(entity).with_children(|parent| {
@@ -229,30 +215,6 @@ pub(super) fn update(
                 Color::NONE,
             ),
             Tile::Digit(i) => (format!("{i:X}"), button),
-            Tile::Shoot(mode) => {
-                let active =
-                    matches!(parameter, Some(Parameter::Dispenser { shoot, .. }) if shoot == mode);
-                let key = if mode {
-                    "ui-dispenser-shoot"
-                } else {
-                    "ui-dispenser-drop"
-                };
-                (locale.text(key), if active { selected } else { button })
-            }
-            Tile::AcceptDrops => {
-                let active = matches!(
-                    parameter,
-                    Some(Parameter::Dispenser {
-                        accepts_drops: true,
-                        ..
-                    })
-                );
-                let check = if active { "[X]" } else { "[ ]" };
-                (
-                    format!("{check}  {}", locale.text("ui-dispenser-accept")),
-                    if active { selected } else { button },
-                )
-            }
         };
         sc_i18n::native_fonts::set_text(&mut text, &label);
         bg.set_if_neq(BackgroundColor(color));
@@ -267,13 +229,10 @@ mod tests {
         let Some(Editor::Parameter(draft)) = held(0, Slot { value, count: 1 }) else {
             panic!()
         };
+        let size = sc_world::electric_parameter::program_size(value).unwrap();
         State {
             draft: Some(draft),
-            program: Program::new(vec![
-                0;
-                sc_world::electric_parameter::program_size(value)
-                    .unwrap_or(0)
-            ]),
+            program: Program::new(vec![0; size]),
             ..default()
         }
     }
@@ -292,17 +251,5 @@ mod tests {
         assert_eq!(state.program.data[13], 15);
         state.press(Tile::Digit(7));
         assert_eq!(state.program.data[13], 7);
-    }
-
-    #[test]
-    fn dispenser_switches_preserve_facing() {
-        let value = 216 | (5 << 14);
-        let mut state = editor(value);
-        state.press(Tile::Shoot(true));
-        state.press(Tile::AcceptDrops);
-        assert_eq!(
-            state.draft.unwrap().parameter.apply(value),
-            Some(value | (24 << 14))
-        );
     }
 }

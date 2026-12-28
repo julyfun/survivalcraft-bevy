@@ -109,9 +109,9 @@ pub(super) fn trigger(world: &mut World, trigger: Trigger) -> Result<(), String>
         Trigger::Dispense(cell) => {
             let p = IVec3::from_array(cell);
             let value = world.resource::<Terrain>().value(p);
-            if value & 1023 != 216 {
+            let Some(dispenser) = sc_world::chest::Dispenser::read(value) else {
                 return Ok(());
-            }
+            };
             let Some(&normal) = NORMALS.get(((value >> 14) & 7) as usize) else {
                 return Ok(());
             };
@@ -125,7 +125,7 @@ pub(super) fn trigger(world: &mut World, trigger: Trigger) -> Result<(), String>
             let n = normal.as_vec3();
             let position = (p.as_vec3() + Vec3::splat(0.5) + n * 0.6).to_array();
             let time = world.resource::<Frame>().age;
-            if value & (1 << 17) == 0 {
+            if !dispenser.shoot {
                 items::spawn_pickable(
                     world,
                     item,

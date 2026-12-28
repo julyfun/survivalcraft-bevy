@@ -333,7 +333,6 @@ ui-bank-title = 编辑存储器
 ui-bank-hint = 左侧输入选行，右侧输入选列。选中地址后输入 0–F。
 ui-truth-title = 编辑真值表
 ui-truth-hint = 输入依次为左、下、右、上。点击切换 0/F，或输入 0–F 设置输出。
-ui-dispenser-title = 发射器
 ui-dispenser-drop = 掉落
 ui-dispenser-shoot = 投射
 ui-dispenser-accept = 接收掉落物

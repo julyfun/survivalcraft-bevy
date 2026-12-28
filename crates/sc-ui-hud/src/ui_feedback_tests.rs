@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn dispensers_show_the_interaction_hand_without_a_separate_editor() {
+    let hand = Some((
+        Rect::new(567., 219., 580., 233.),
+        Color::srgb_u8(160, 160, 160),
+    ));
+    for value in [216, 216 | ((5 | 8 | 16) << 14)] {
+        let item = Slot { value, count: 1 };
+        assert!(!crate::edit_ui::can_edit_item(0, item));
+        assert_eq!(slot_overlay(0, item), hand);
+        assert_eq!(slot_overlay(64, item), hand);
+        assert_eq!(slot_overlay(0, Slot { count: 0, ..item }), None);
+    }
+}
+
+#[test]
 fn food_badge_follows_freshness_and_keeps_the_creative_grid_clear() {
     let mut fish = Slot {
         value: 161,

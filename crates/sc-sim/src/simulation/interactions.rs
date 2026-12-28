@@ -991,10 +991,10 @@ fn open_world_container(
     let seed = world.resource::<Rules>().seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32;
     let existing = stores::get(world, &cell).map(|store| &store.contents);
     let (message, contents) = match world.resource::<Terrain>().get(block) {
-        45 | 216 => (
+        id @ (45 | 216) => (
             ServerMessage::OpenChest(cell),
             (!matches!(existing, Some(Contents::Chest(_))))
-                .then(|| Contents::Chest(sc_world::chest::Chest::new(revision, seed))),
+                .then(|| Contents::Chest(sc_world::chest::Chest::for_block(id, revision, seed))),
         ),
         64 | 65 => (
             ServerMessage::OpenFurnace(cell),

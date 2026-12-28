@@ -633,14 +633,6 @@ pub fn controls(
                     data: program.data,
                 }
             }
-            Parameter::Dispenser {
-                shoot,
-                accepts_drops,
-            } => Intent::EditDispenser {
-                target,
-                shoot,
-                accepts_drops,
-            },
         });
     }
 }
@@ -676,7 +668,6 @@ fn update(
                 _ => "ui-bank-title",
             },
         ),
-        Parameter::Dispenser { .. } => (500., 300., "ui-dispenser-title"),
         Parameter::Sign => (600., 420., if state.sign.url { "ui-sign-url-title" } else { "ui-sign-title" }),
         Parameter::Scalar(Kind::Voltage, _) => (500., 300., "ui-voltage-title"),
         Parameter::Scalar(Kind::Delay, _) => (600., 360., "ui-delay-title"),
@@ -800,7 +791,7 @@ mod tests {
         assert_eq!(clothing.single(world).unwrap().0, clothing_size);
 
         let mut tiles = world.query_filtered::<&Text, With<device::Tile>>();
-        for (value, count) in [(186, 87), (188, 32), (216, 3)] {
+        for (value, count) in [(186, 87), (188, 32)] {
             let Some(Editor::Parameter(draft)) = held(0, Slot { value, count: 1 }) else {
                 panic!("expected device draft");
             };
@@ -823,7 +814,7 @@ mod tests {
     fn held_editor_requires_a_supported_nonempty_slot() {
         let editor = |value| held(2, Slot { value, count: 1 });
         let ids: Vec<_> = (0..1024).filter(|&id| editor(id).is_some()).collect();
-        assert_eq!(ids, [138, 141, 142, 186, 188, 191, 200, 212, 216, 224, 237]);
+        assert_eq!(ids, [138, 141, 142, 186, 188, 191, 200, 212, 224, 237]);
         assert!(matches!(editor(191), Some(Editor::Weapon)));
         assert!(matches!(
             editor(237),

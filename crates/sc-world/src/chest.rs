@@ -5,8 +5,32 @@ use serde::{Deserialize, Serialize};
 pub const SLOTS: usize = 16;
 pub const FIRST: usize = 26;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispenser {
+    pub shoot: bool,
+    pub accepts_drops: bool,
+}
+
+impl Dispenser {
+    const SHOOT: u32 = 1 << 17;
+    const DROPS: u32 = 1 << 18;
+
+    pub fn read(value: u32) -> Option<Self> {
+        (value & 1023 == 216).then_some(Self {
+            shoot: value & Self::SHOOT != 0,
+            accepts_drops: value & Self::DROPS != 0,
+        })
+    }
+
+    pub fn apply(self, value: u32) -> u32 {
+        (value & !(Self::SHOOT | Self::DROPS))
+            | (u32::from(self.shoot) * Self::SHOOT)
+            | (u32::from(self.accepts_drops) * Self::DROPS)
+    }
+}
+
 pub fn accepts_drops(value: u32) -> bool {
-    value & 1023 == 45 || (value & 1023 == 216 && value & (1 << 18) != 0)
+    value & 1023 == 45 || Dispenser::read(value).is_some_and(|d| d.accepts_drops)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Chest {

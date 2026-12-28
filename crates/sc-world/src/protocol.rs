@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 92;
+pub const VERSION: u32 = 93;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -97,6 +97,13 @@ pub enum DetachTarget {
     WorldDrop { direction: [f32; 3] },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DispenserAction {
+    Dispense,
+    Shoot,
+    ToggleDrops,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
@@ -112,9 +119,8 @@ pub enum Intent {
         data: Vec<u8>,
     },
     EditDispenser {
-        target: EditTarget,
-        shoot: bool,
-        accepts_drops: bool,
+        target: BenchTarget,
+        action: DispenserAction,
     },
     DetachAttachment {
         slot: u8,

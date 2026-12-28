@@ -132,7 +132,7 @@ fn bevel_colors(base: [u8; 3], hovered: bool, pressed: bool) -> (Color, BorderCo
 }
 
 impl ButtonStyle {
-    fn finish(self, hovered: bool, pressed: bool, disabled: bool) -> (Color, BorderColor) {
+    pub(crate) fn finish(self, hovered: bool, pressed: bool, disabled: bool) -> (Color, BorderColor) {
         let base = match self {
             Self::Neutral => [181, 172, 154],
             Self::Warm => [218, 178, 96],
@@ -181,7 +181,7 @@ pub fn slider_thumb() -> impl Bundle {
     )
 }
 
-fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
+pub(crate) fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
     let (fill, edges) = style.finish(false, false, false);
     (
         Node {

@@ -66,7 +66,6 @@ pub enum Parameter {
     Piston(sc_core::piston::PistonSettings),
     Program(u32),
     Sign,
-    Dispenser { shoot: bool, accepts_drops: bool },
 }
 
 pub fn program_size(value: u32) -> Option<usize> {
@@ -86,11 +85,6 @@ impl Parameter {
         use sc_core::piston;
         if program_size(value).is_some() {
             Some(Self::Program(value >> 14))
-        } else if value & 1023 == 216 {
-            Some(Self::Dispenser {
-                shoot: value & (8 << 14) != 0,
-                accepts_drops: value & (16 << 14) != 0,
-            })
         } else if piston::valid(value) {
             Some(Self::Piston(piston::settings(value)))
         } else {
@@ -107,12 +101,6 @@ impl Parameter {
                 .then(|| piston::with_settings(value, settings)),
             Self::Program(index) => (program_size(value).is_some() && index < (1 << 18))
                 .then_some((value & 1023) | (index << 14)),
-            Self::Dispenser {
-                shoot,
-                accepts_drops,
-            } => (value & 1023 == 216).then(|| {
-                (value & !(24 << 14)) | (u32::from(shoot) << 17) | (u32::from(accepts_drops) << 18)
-            }),
         }
     }
 
@@ -122,7 +110,7 @@ impl Parameter {
         }
         let value = self.apply(old.value)?;
         Some(
-            if value == old.value || matches!(self, Self::Program(_) | Self::Dispenser { .. }) {
+            if value == old.value || matches!(self, Self::Program(_)) {
                 Slot { value, ..old }
             } else {
                 Slot {
@@ -140,7 +128,6 @@ impl Parameter {
             Self::Piston(_) => "piston",
             Self::Program(_) => "program",
             Self::Sign => "sign",
-            Self::Dispenser { .. } => "dispenser",
         };
         format!("{name}:{reason}")
     }
