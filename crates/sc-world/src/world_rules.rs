@@ -60,7 +60,7 @@ pub struct Rules {
     pub changing_seasons: bool,
     pub year_days: f32,
     pub year: f32,
-    pub continent: sc_core::noise::Continent,
+    pub continent: crate::geography::Continent,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::extensions::Capabilities,
     #[serde(skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
@@ -101,7 +101,7 @@ impl Rules {
         self.year = calendar.year;
     }
 
-    pub fn check_continent(&self, original: sc_core::noise::Continent) -> Result<(), String> {
+    pub fn check_continent(&self, original: crate::geography::Continent) -> Result<(), String> {
         if self.continent != original {
             return Err("Terrain generation settings cannot be changed".into());
         }
@@ -123,7 +123,7 @@ impl Rules {
     pub fn valid_saved(&self) -> bool {
         // Straight-shore flat saves predate the creative-only creation setting.
         self.valid_properties() && (self.valid_terrain()
-            || (self.continent.valid() && self.continent.terrain_level == sc_core::noise::SEA
+            || (self.continent.valid() && self.continent.terrain_level == crate::geography::SEA
                 && self.continent.shore == 0.))
     }
 

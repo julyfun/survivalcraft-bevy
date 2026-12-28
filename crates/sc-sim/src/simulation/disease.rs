@@ -151,7 +151,7 @@ fn apply_effects(
 ) {
     let mut sounds = Vec::new();
     let mut noise = false;
-    let voice_paths = sc_core::player_profile::voice(context.female);
+    let voice_paths = sc_world::player_profile::voice(context.female);
     for effect in effects {
         match effect {
             sickness::Effect::Moan | sickness::Effect::PukeSound => {

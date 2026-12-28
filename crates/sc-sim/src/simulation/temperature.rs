@@ -168,7 +168,7 @@ pub(super) fn update(
                     if frame.age > *last + 1. {
                         *last = frame.age;
                         events.blasts.push(sc_world::blast::Effect::Sound {
-                            directory: sc_core::player_profile::voice(values.female).moan.into(),
+                            directory: sc_world::player_profile::voice(values.female).moan.into(),
                             pitch: -0.1 + 0.2 * random.unit(),
                             position: body.body.position,
                             minimum: 4.,

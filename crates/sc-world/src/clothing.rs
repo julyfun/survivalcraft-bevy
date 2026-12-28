@@ -85,7 +85,7 @@ pub fn validate_metadata() -> Result<(), String> {
     {
         return Err("Invalid clothing index or body slot in catalog".into());
     }
-    for skin in sc_core::player_profile::SKINS {
+    for skin in crate::player_profile::SKINS {
         let slots = data
             .starters
             .get(skin.id)

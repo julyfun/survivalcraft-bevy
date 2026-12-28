@@ -253,7 +253,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
                 id,
                 name: view.name,
                 female: view.female,
-                skin: sc_core::player_profile::normalize_skin(&view.skin, view.female).into(),
+                skin: sc_world::player_profile::normalize_skin(&view.skin, view.female).into(),
                 level: view.level,
                 respawns: actor.statistics.respawns,
                 online: false,
@@ -325,7 +325,7 @@ fn edit_player(saved: &mut Stored, edit: PlayerEdit) -> Result<(), String> {
             let actor = saved.players.get_mut(&id).ok_or("Unknown player")?;
             name.clone_into(&mut actor.view.name);
             actor.view.female = female;
-            actor.view.skin = sc_core::player_profile::normalize_skin(&skin, female).into();
+            actor.view.skin = sc_world::player_profile::normalize_skin(&skin, female).into();
         }
         PlayerEdit::Delete(id) => {
             identity(saved)?;

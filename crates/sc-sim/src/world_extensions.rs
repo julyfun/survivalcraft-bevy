@@ -135,7 +135,7 @@ impl Core {
             .fish
             .contains_key(&a.view.model)
         {
-            sc_core::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+            sc_world::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
         } else {
             position
                 + axes[1] * 0.95 * body.profile.size[1]

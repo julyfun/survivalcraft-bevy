@@ -155,7 +155,7 @@ pub(super) fn notify_terrain_changed(world: &mut World, cell: kernel::Point, val
         runtime.state.programs_dirty = true;
     }
     let circuit = world.resource::<Runtime>();
-    if !circuit.detached && sc_core::piston::valid(value) {
+    if !circuit.detached && sc_electric::piston::valid(value) {
         // An extension flag write must not cancel a pending length change.
         world.resource_mut::<Runtime>().state.modified(cell);
     } else if circuit.detached

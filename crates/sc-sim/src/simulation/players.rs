@@ -130,7 +130,7 @@ impl Read<'_> {
             id: self.view.id,
             name: self.view.name.clone(),
             female: self.view.female,
-            skin: sc_core::player_profile::normalize_skin(self.view.skin, self.view.female).into(),
+            skin: sc_world::player_profile::normalize_skin(self.view.skin, self.view.female).into(),
             level: self.view.level,
             respawns: self.values.statistics.respawns,
             online,
@@ -260,7 +260,7 @@ impl Read<'_> {
     pub fn sleep_blocked(&self) -> bool {
         self.conditions.sleep_blocked()
     }
-    pub fn level_factors(&self, mode: u8) -> sc_core::level::Factors {
+    pub fn level_factors(&self, mode: u8) -> sc_world::level::Factors {
         self.conditions
             .level_factors(self.values, self.equipment, self.metabolism_component, mode)
     }
@@ -609,7 +609,7 @@ impl AuthorityWorld {
         let previous_female = std::mem::replace(&mut values.female, female);
         let previous_skin = std::mem::replace(
             &mut values.skin,
-            sc_core::player_profile::normalize_skin(&skin, female).into(),
+            sc_world::player_profile::normalize_skin(&skin, female).into(),
         );
         Ok((previous_name, previous_female, previous_skin))
     }

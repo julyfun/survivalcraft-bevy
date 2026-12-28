@@ -369,7 +369,7 @@ pub fn setup(
         target: None,
         hand_mesh,
         hand_material,
-        hand_skin: sc_core::player_profile::texture_path("", false),
+        hand_skin: sc_world::player_profile::texture_path("", false),
         held_material: held,
         #[cfg(not(target_arch = "wasm32"))]
         warmup: Some(warmup),
@@ -522,7 +522,7 @@ pub fn update(
     mut overlay: ResMut<MiningOverlay>,
 ) {
     let value = game.held();
-    let hand_skin = sc_core::player_profile::texture_path(&game.player_skin, game.player_female);
+    let hand_skin = sc_world::player_profile::texture_path(&game.player_skin, game.player_female);
     if overlay.hand_skin != hand_skin {
         if let Some(mut material) = materials.get_mut(&overlay.hand_material) {
             material.base_color_texture = Some(assets.load(format!("imported/{hand_skin}")));

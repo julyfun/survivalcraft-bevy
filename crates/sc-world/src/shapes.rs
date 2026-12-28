@@ -1,6 +1,6 @@
 //! Slab and stair CPU meshes and collision boxes.
 use bevy::math::{IVec3, Vec3};
-use sc_core::piston;
+use sc_electric::piston;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -268,7 +268,7 @@ pub fn spike_face(value: u32) -> usize {
 }
 
 pub fn boxes(value: u32) -> &'static [[f32; 6]] {
-    if let Some(boxes) = sc_core::torch::boxes(value) {
+    if let Some(boxes) = crate::torch::boxes(value) {
         return boxes;
     }
     if let Some(boxes) = crate::pathfinding::extra_boxes(value) {
@@ -344,7 +344,7 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
         };
         return (id | (((data & !3) | axis) << 14), false);
     }
-    if let Some(placed) = sc_core::torch::placement(item, face) {
+    if let Some(placed) = crate::torch::placement(item, face) {
         return (placed, false);
     }
     if id == 197 {

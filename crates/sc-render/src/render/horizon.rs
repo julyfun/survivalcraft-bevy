@@ -16,7 +16,7 @@ use sc_client::{
     client::Client,
     options::{HorizonOptions, Options},
 };
-use sc_core::noise::{Continent, Geography};
+use sc_world::geography::{Continent, Geography};
 use sc_world::{
     horizon::{Cover, Sample, Samples, Tile, TileKey, sample_with_footprint},
     terrain::Terrain,

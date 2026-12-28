@@ -177,7 +177,7 @@ struct Peer {
     pickables: Vec<sc_world::pickables::Pickable>,
     projectiles: Vec<sc_world::projectiles::Projectile>,
     burning: Vec<sc_world::on_fire::View>,
-    thermometers: Vec<sc_core::meters::View>,
+    thermometers: Vec<sc_world::meters::View>,
     blasts: Vec<sc_world::blast::Effect>,
     workbench: Option<BenchView>,
     furnace: Option<FurnaceView>,

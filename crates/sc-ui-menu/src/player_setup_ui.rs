@@ -4,7 +4,7 @@ use super::{
     activate, button, localized, text_field,
 };
 use sc_i18n::i18n::I18n;
-use sc_core::player_profile;
+use sc_world::player_profile;
 use sc_ui_hud::ui::{frontend, label as text};
 use bevy::{prelude::*, ui_widgets::Button};
 

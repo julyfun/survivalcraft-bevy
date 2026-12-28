@@ -61,7 +61,8 @@ pub(super) fn draw(
                     ..default()
                 })
                 .with_children(|p| {
-                    let skin_id = sc_core::player_profile::normalize_skin(&actor.skin, actor.female);
+                    let skin_id =
+                        sc_world::player_profile::normalize_skin(&actor.skin, actor.female);
                     p.spawn(frontend::avatar_head(
                         frontend::avatar_head_texture(assets, skin_id),
                         56.,

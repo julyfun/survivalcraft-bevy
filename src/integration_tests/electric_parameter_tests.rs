@@ -172,7 +172,7 @@ fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
 #[test]
 fn piston_g_commits_only_to_the_visible_block_in_reach_or_the_held_item() {
     use bevy::window::WindowEvent;
-    use sc_core::piston;
+    use sc_electric::piston;
     use sc_sim::authority::{Config, Core};
 
     let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();

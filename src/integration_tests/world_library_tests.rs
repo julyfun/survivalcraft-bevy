@@ -140,7 +140,7 @@ fn legacy_flat_settings_match_authority_and_reject_non_default_level() {
 #[test]
 fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
     use bevy::math::IVec2;
-    use sc_core::noise::Geography;
+    use sc_world::geography::Geography;
     let dir = tempfile::tempdir().unwrap();
     let library = Library { root: dir.path().into() };
     let form = Settings {

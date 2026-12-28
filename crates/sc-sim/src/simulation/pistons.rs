@@ -1,5 +1,5 @@
 use super::*;
-use sc_core::piston::{self, BLOCK_ID, HEAD_BLOCK_ID, PistonMode};
+use sc_electric::piston::{self, BLOCK_ID, HEAD_BLOCK_ID, PistonMode};
 use sc_electric::electricity;
 use sc_world::{block_updates::NORMALS, terrain::key};
 

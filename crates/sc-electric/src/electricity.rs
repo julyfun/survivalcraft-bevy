@@ -1,5 +1,5 @@
 //! Device-independent, event-driven electric simulation. Terrain is supplied by the authority.
-use sc_core::piston::BLOCK_ID as PISTON;
+use crate::piston::BLOCK_ID as PISTON;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Read,

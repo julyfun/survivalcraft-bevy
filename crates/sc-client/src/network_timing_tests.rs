@@ -212,7 +212,7 @@ fn remote_session_drains_a_burst_and_resumes_its_sequence_after_a_half_open_conn
 #[test]
 fn moving_piston_packets_replace_shaft_and_colliders() {
     use moving_blocks::{Block, Kind};
-    use sc_core::piston::{PistonMode, head_value};
+    use sc_electric::piston::{PistonMode, head_value};
     let mut client = Client::dormant();
     let mut world = Terrain::new(42, true);
     let mut set = Set {

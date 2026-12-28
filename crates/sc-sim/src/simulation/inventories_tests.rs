@@ -378,7 +378,7 @@ fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replaceme
             (Parameter::Scalar(Kind::Voltage, 9), 138),
             (Parameter::Scalar(Kind::Delay, 31), 224),
             (
-                Parameter::Piston(sc_core::piston::PistonSettings {
+                Parameter::Piston(sc_electric::piston::PistonSettings {
                     max_extension: 3,
                     pull_count: 4,
                     speed: 1,

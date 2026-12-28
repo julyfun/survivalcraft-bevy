@@ -24,7 +24,7 @@ pub fn namespace(
     server: Option<std::net::SocketAddr>,
     seed: u32,
     flat: bool,
-    continent: sc_core::noise::Continent,
+    continent: sc_world::geography::Continent,
     landform_hash: [u8; 32],
 ) -> Option<Namespace> {
     if id == [0; 16] {

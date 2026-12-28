@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     #[test]
     fn piston_keeps_its_static_shape_without_mounted_wires() {
-        let value = sc_core::piston::BLOCK_ID;
+        let value = sc_electric::piston::BLOCK_ID;
         assert!(sc_world::shapes::variant(value).is_some());
         assert!(!supported(value));
         let mesh = generate(&Terrain::new(42, true), IVec3::ZERO, value, |_| 0);

@@ -90,7 +90,7 @@ pub(super) fn detach_drop(eye: Vec3, value: u32, direction: [f32; 3]) -> Emissio
         value,
         count: 1,
         position: eye.to_array(),
-        velocity: sc_core::world_drop::velocity(direction),
+        velocity: crate::world_drop::velocity(direction),
         animate_spawn: false,
     }
 }
@@ -164,7 +164,7 @@ pub(super) fn world(
 ) -> Result<Emission, String> {
     let index = request.index;
     let expected = request.expected;
-    let count = sc_core::world_drop::count(expected.count, request.single, false);
+    let count = crate::world_drop::count(expected.count, request.single, false);
     let removed = match request.source {
         WorldDropSource::Bag | WorldDropSource::Creative => {
             let creative = matches!(request.source, WorldDropSource::Creative);
@@ -230,7 +230,7 @@ pub(super) fn world(
         value: expected.value,
         count: removed,
         position: player.body.eye_with_yaw(player.values.yaw).to_array(),
-        velocity: sc_core::world_drop::velocity(request.direction),
+        velocity: crate::world_drop::velocity(request.direction),
         animate_spawn: false,
     })
 }

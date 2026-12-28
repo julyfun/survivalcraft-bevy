@@ -2,7 +2,7 @@
 //! ordering, and bounded client content archives (excluding server code).
 use crate::creatures::CreatureDef;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use sc_core::noise::HeightProgram;
+use crate::geography::HeightProgram;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

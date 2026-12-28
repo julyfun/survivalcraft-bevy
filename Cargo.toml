@@ -30,6 +30,7 @@ edition = "2024"
 rust-version = "1.97.1"
 
 [workspace.dependencies]
+glam = { version = "0.33", default-features = false, features = ["std", "i32"] }
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "bevy_color", "bevy_log", "multi_threaded"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

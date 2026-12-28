@@ -1,5 +1,5 @@
 use bevy::{asset::RenderAssetUsages, math::{IVec2, Vec2}, prelude::Image, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
-use sc_core::noise::{Continent, Geography};
+use sc_world::geography::{Continent, Geography};
 use sc_world::{catalog::Catalog, generation, horizon::Samples, lighting, terrain::Terrain};
 use sc_worldmap::{Surface, SurfaceCache, view::{RenderInput, SeedCache, render_map}};
 use std::{path::Path, time::Instant};

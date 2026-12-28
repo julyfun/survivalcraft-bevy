@@ -172,7 +172,7 @@ pub fn prepare_course(core: &mut sc_sim::authority::Core) {
     core.simulation.clear_furnaces();
     core.simulation.clear_furnace_chunks();
     core.simulation
-        .restore_meters(Some(sc_core::meters::State::default()))
+        .restore_meters(Some(sc_world::meters::State::default()))
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.simulation.clear_deferred_blasts();
     *core.simulation.body_space_mut() = Default::default();

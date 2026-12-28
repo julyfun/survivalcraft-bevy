@@ -139,7 +139,7 @@ fn torch_five_models_and_glass_preserve_visible_support_faces() {
         );
         if value & 1023 == 31 {
             let shape = sc_world::shapes::variant(value).unwrap();
-            assert_eq!(shape.boxes.as_slice(), sc_core::torch::boxes(value).unwrap());
+            assert_eq!(shape.boxes.as_slice(), sc_world::torch::boxes(value).unwrap());
             assert!(!shape.vertices.is_empty());
             assert!(shape.emissive.contains(&true));
         }

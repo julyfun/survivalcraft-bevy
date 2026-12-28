@@ -1,5 +1,5 @@
 //! Validated immutable inherited bird model properties.
-use sc_core::bird_model::Profile;
+use crate::bird_model::Profile;
 use std::collections::{BTreeMap, HashMap};
 pub type Profiles = BTreeMap<String, Profile>;
 pub fn from_xml(xml: &str, bones: &str) -> Result<Profiles, String> {

@@ -284,7 +284,7 @@ pub fn dialog_frame(node: Node) -> impl Bundle {
 }
 
 pub fn avatar_head_texture(assets: &AssetServer, skin_id: &str) -> Handle<Image> {
-    let path = sc_core::player_profile::skin_texture_by_id(skin_id);
+    let path = sc_world::player_profile::skin_texture_by_id(skin_id);
     assets.load(format!("imported/{path}"))
 }
 

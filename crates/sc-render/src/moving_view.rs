@@ -85,16 +85,16 @@ fn landed(world: &Terrain, set: &Set) -> bool {
             return false;
         }
         if let Kind::Piston { base, .. } = set.kind
-            && b.value & 1023 == sc_core::piston::HEAD_BLOCK_ID
+            && b.value & 1023 == sc_electric::piston::HEAD_BLOCK_ID
         {
             let value = world.value(base.into());
-            if !sc_core::piston::valid(value)
-                || sc_core::piston::face(value) != sc_core::piston::head_face(b.value)
+            if !sc_electric::piston::valid(value)
+                || sc_electric::piston::face(value) != sc_electric::piston::head_face(b.value)
             {
                 return true;
             }
             if p.to_array() == base {
-                return !sc_core::piston::is_extended(value);
+                return !sc_electric::piston::is_extended(value);
             }
         }
         world.get(p) == (b.value & 1023) as u16
@@ -272,7 +272,7 @@ pub fn update(
 fn moving_piston_rebuilds_geometry_at_a_fixed_anchor() {
     use sc_world::moving_blocks::Block;
     use sc_client::client::{Client, Welcome};
-    use sc_core::piston::{PistonMode, head_value};
+    use sc_electric::piston::{PistonMode, head_value};
     let mut terrain = Terrain::new(42, true);
     let mut chunk = sc_world::terrain::Chunk::empty();
     chunk.light = Some(sc_world::sections::LightSections::uniform(15));

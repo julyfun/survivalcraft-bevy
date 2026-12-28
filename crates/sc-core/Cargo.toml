@@ -8,16 +8,14 @@ rust-version.workspace = true
 doctest = false
 
 [features]
-dev = ["bevy/dynamic_linking"]
+dev = []
 web-preview = []
 
 [dependencies]
-bevy = { workspace = true }
+glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }
-roxmltree = { workspace = true }
-directories = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]

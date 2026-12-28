@@ -30,7 +30,7 @@ type ChunkCells = HashMap<IVec2, ChunkEffects>;
 #[derive(Resource, Default)]
 pub struct Presentation {
     pub systems: Emitters,
-    scan: sc_core::fire_sound::Scan,
+    scan: sc_audio::fire_sound::Scan,
     pub fire_volume: f32,
     cached: ChunkCells,
     last_fuses: Vec<[i32; 3]>,

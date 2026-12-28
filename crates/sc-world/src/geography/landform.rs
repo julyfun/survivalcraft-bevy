@@ -1,4 +1,5 @@
-use super::{Geography, Random, noise, octaves};
+use super::Geography;
+use sc_core::noise::{Random, noise2, octaves};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -193,7 +194,7 @@ impl CompiledLandform {
                         let (u, v) = ((x + ox) * f, (z + oz) * f);
                         // Keep the skewed simplex lattice coordinates inside i32.
                         if u.abs() < 5e8 && v.abs() < 5e8 {
-                            noise(u, v)
+                            noise2(u, v)
                         } else {
                             f32::NAN
                         }

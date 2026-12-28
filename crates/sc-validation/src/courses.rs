@@ -14,7 +14,7 @@ pub fn prepare_thermometer_course(core: &mut Core) -> Result<(), String> {
     core.simulation.clear_tables();
     core.simulation.clear_furnaces();
     core.simulation
-        .restore_meters(Some(sc_core::meters::State::default()))
+        .restore_meters(Some(sc_world::meters::State::default()))
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.edit(IVec3::new(3, 65, 0), 209 | (15 << 14));
     for x in [-2, 2] {

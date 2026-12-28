@@ -279,7 +279,7 @@ fn client_match_raycast_ignites_plants_and_detonator_without_consuming_on_failur
 
 #[test]
 fn piston_edits_validate_observations_and_preserve_state() {
-    use sc_core::piston::{self, PistonSettings};
+    use sc_electric::piston::{self, PistonSettings};
     let directory = tempfile::tempdir().unwrap();
     let mut core = Core::open(
         Config {

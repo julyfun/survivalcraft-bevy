@@ -129,7 +129,7 @@ pub enum Intent {
     },
     EditPiston {
         target: EditTarget,
-        settings: sc_core::piston::PistonSettings,
+        settings: sc_electric::piston::PistonSettings,
     },
     EditDelay {
         target: EditTarget,
@@ -580,7 +580,7 @@ pub enum ServerMessage {
         view_directed_flight: bool,
         seed_terrain_available: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        terrain: Option<sc_core::noise::HeightProgram>,
+        terrain: Option<crate::geography::HeightProgram>,
         stats: Option<crate::vital_stats::View>,
         rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,
@@ -617,7 +617,7 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         burning: Vec<crate::on_fire::View>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        thermometers: Vec<sc_core::meters::View>,
+        thermometers: Vec<crate::meters::View>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fuses: Vec<[i32; 3]>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

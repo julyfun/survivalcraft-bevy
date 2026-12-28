@@ -26,7 +26,7 @@ struct CacheKey {
     resets: u32,
     seed: u32,
     flat: bool,
-    continent: sc_core::noise::Continent,
+    continent: sc_world::geography::Continent,
     landform: [u8; 32],
 }
 
@@ -261,7 +261,7 @@ fn closed_map_tracks_lighting_and_preserves_unloaded_surfaces_for_upload() {
 
 #[test]
 fn worldmap_surface_and_uploads_follow_the_session() {
-    use sc_core::noise::{FieldInput, FieldOp, HeightProgram};
+    use sc_world::geography::{FieldInput, FieldOp, HeightProgram};
     let mut client = Client::dormant();
     client.connected = true;
     client.world_id = [7; 16];

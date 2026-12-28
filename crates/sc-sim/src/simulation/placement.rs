@@ -1,6 +1,7 @@
 //! Placement geometry, support and inventory consumption on player components.
 //! Peer bounds are derived from resident players.
 use super::{entities::*, *};
+use sc_electric::piston;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
@@ -174,7 +175,7 @@ fn place(context: Context, mut players: Query<PlayerData>) {
                 }) {
             (value, false)
         } else {
-            let forward = if matches!(item & 1023, 97 | 189 | 210 | 216 | sc_core::piston::BLOCK_ID) {
+            let forward = if matches!(item & 1023, 97 | 189 | 210 | 216 | piston::BLOCK_ID) {
                 interactions::eye_forward(values.yaw, values.pitch)
             } else {
                 direction

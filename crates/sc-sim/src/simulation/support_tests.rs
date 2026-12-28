@@ -155,7 +155,7 @@ fn source_support(
             for changed in drain(spread, trace) {
                 pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
             }
-        } else if neighbor_changed && let Some(face) = sc_core::torch::support_face(value) {
+        } else if neighbor_changed && let Some(face) = sc_world::torch::support_face(value) {
             let support = world.value(cell - NEIGHBORS[face]);
             if !sc_world::thermal::properties(support).collidable {
                 spread.destroy(world, catalog, cell, 0);

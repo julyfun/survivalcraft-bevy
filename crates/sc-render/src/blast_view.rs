@@ -50,7 +50,7 @@ pub struct SoundChoices(BTreeMap<String, Vec<String>>);
 impl SoundChoices {
     pub fn load(asset_directory: &std::path::Path) -> Result<Self, String> {
         let path = asset_directory.join("imported/catalog.json");
-        let bytes = match sc_core::asset_files::read(&path) {
+        let bytes = match sc_world::asset_files::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());

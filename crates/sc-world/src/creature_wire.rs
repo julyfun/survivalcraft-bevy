@@ -1,10 +1,11 @@
 //! Ordered, per-connection creature deltas. Only accepted frames move the baseline.
 use crate::{
+    bird_model,
     creature_model::{Rig, View},
+    fish_model,
     protocol::CreatureView,
     wire_codec::{decode_base64, encode_base64, read_varint, write_varint},
 };
-use sc_core::{bird_model, fish_model};
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::TAU,

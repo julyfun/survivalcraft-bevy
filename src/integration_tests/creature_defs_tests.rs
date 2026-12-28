@@ -1127,7 +1127,7 @@ fn fox_and_canyon_dual_mod_survival_and_handshake() {
         core.simulation.terrain().safe_spawn_column(ground.x, ground.z),
         Some(ground.y)
     );
-    let vanilla_geo = sc_core::noise::Geography::new(42, Default::default());
+    let vanilla_geo = sc_world::geography::Geography::new(42, Default::default());
     let canyon_geo = core.simulation.terrain().geography();
     let mut diffs = 0usize;
     for dx in (-160..=160).step_by(32) {

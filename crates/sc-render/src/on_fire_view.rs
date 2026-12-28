@@ -1,5 +1,6 @@
 //! Client-only body flame pools. Stopped emitters drain independently of a new ignition.
 use crate::weather_splash_view::{SplashMaterial, particle_material};
+use sc_audio::sound_settings;
 use sc_client::{
     Player,
     Session,
@@ -170,10 +171,10 @@ pub fn update(
         .map(|e| e.sound_volume)
         .fold(campfire.volume.max(campfire.fire_volume), f32::max);
     let gain = sc_client::bridge::ambient_gain(&game);
-    let (smoothed, audible) = sc_core::fire_sound::mix(display.smoothed, display.volume, dt, gain);
+    let (smoothed, audible) = sound_settings::mix_ambient(display.smoothed, display.volume, dt, gain);
     display.smoothed = smoothed;
     for mut sink in &mut loops {
-        sc_audio::sound_settings::update_ambient_loop(&mut sink, smoothed, audible && gain > 0.);
+        sound_settings::update_ambient_loop(&mut sink, smoothed, audible && gain > 0.);
     }
     let mut existing = std::collections::BTreeSet::new();
     for (entity, id, mut transform, mut visibility, mut mesh) in &mut sprites {

@@ -20,7 +20,7 @@ pub struct Capture {
     start: f64,
     pending: bool,
     records: Vec<serde_json::Value>,
-    last: Option<sc_core::fish_model::Pose>,
+    last: Option<sc_world::fish_model::Pose>,
     last_age: f64,
     saves: Option<u64>,
 }

@@ -108,7 +108,7 @@ impl AuthorityWorld {
                 terrain.ensure(key(origin) + IVec2::new(x, z));
             }
         }
-        let feet = sc_core::player_spawn::find(desired, &other, |cell| {
+        let feet = crate::player_spawn::find(desired, &other, |cell| {
             let properties = sc_world::thermal::properties(terrain.value(IVec3::from_array(cell)));
             (properties.transparent, properties.collidable)
         });

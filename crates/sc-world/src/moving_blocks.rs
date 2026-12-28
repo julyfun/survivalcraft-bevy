@@ -1,6 +1,6 @@
 //! Kinematic block sets, independent of the policy that decides what starts moving.
 use bevy::math::{IVec3, Vec3};
-use sc_core::piston;
+use sc_electric::piston;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {

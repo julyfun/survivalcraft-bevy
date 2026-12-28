@@ -1,5 +1,5 @@
 //! Level factor regression checks, including floating-point boundaries.
-use sc_core::level::{self, Inputs};
+use sc_world::level::{self, Inputs};
 use serde::Deserialize;
 type FactorRow = (u8, f32, f32, u8, u8, [Option<f32>; 4]);
 #[derive(Deserialize)]

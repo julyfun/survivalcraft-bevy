@@ -824,7 +824,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
         if runtime.frame.age > *last + 1. {
             *last = runtime.frame.age;
             runtime.events.effects.push(Effect::Moan {
-                directory: sc_core::player_profile::voice(pawn.values.female).moan,
+                directory: sc_world::player_profile::voice(pawn.values.female).moan,
                 position: pawn.body.eye_with_yaw(pawn.values.yaw),
                 pitch: -0.1 + 0.2 * random.unit(),
                 minimum: 4.,

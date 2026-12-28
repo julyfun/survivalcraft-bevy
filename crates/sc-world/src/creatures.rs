@@ -91,8 +91,8 @@ pub struct CreatureDefs {
     pub random_feed: BTreeMap<String, bool>,
     pub quadrupeds: BTreeMap<String, quadruped::Profile>,
     pub flightless: BTreeMap<String, flightless::Profile>,
-    pub birds: BTreeMap<String, sc_core::bird_model::Profile>,
-    pub fish: BTreeMap<String, sc_core::fish_model::Profile>,
+    pub birds: BTreeMap<String, crate::bird_model::Profile>,
+    pub fish: BTreeMap<String, crate::fish_model::Profile>,
     pub humans: BTreeMap<String, models::HumanModel>,
     pub shapeshifters: BTreeMap<String, models::Shapeshift>,
     pub mounts: BTreeMap<String, riding::Mount>,
@@ -1087,7 +1087,7 @@ impl CreatureDefs {
 pub fn test_xml() -> Result<&'static str, String> {
     static XML: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
     XML.get_or_init(|| {
-        let root = sc_core::asset_files::find_assets().map_err(|e| e.to_string())?;
+        let root = crate::asset_files::find_assets().map_err(|e| e.to_string())?;
         let path = root.join("imported/Database.xml");
         std::fs::read_to_string(&path)
             .map_err(|e| format!("Cannot read {}: {e}", path.display()))

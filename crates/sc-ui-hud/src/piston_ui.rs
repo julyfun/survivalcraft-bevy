@@ -1,7 +1,7 @@
 use crate::edit_ui::{SliderLayout, rect};
 use bevy::prelude::*;
 use fluent_bundle::FluentArgs;
-use sc_core::piston::{PistonMode, PistonSettings};
+use sc_electric::piston::{PistonMode, PistonSettings};
 use sc_i18n::i18n::I18n;
 
 pub const WIDTH: f32 = 270.;

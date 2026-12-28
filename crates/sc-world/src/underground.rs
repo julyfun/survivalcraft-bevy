@@ -4,7 +4,8 @@ use crate::{
     generation::continent_through_pass,
     terrain::Chunk,
 };
-use sc_core::noise::{Geography, Random, oct};
+use crate::geography::Geography;
+use sc_core::noise::{Random, oct};
 use bevy::math::{IVec2, IVec3, Vec2, Vec3};
 use std::{collections::HashMap, sync::OnceLock};
 

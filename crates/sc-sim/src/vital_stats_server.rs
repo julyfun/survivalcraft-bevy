@@ -10,7 +10,7 @@ impl Core {
         if !a.inspecting_stats || a.view.health <= 0. || a.sleep_blocked() {
             return None;
         }
-        let input = sc_core::level::Inputs {
+        let input = sc_world::level::Inputs {
             female: a.view.female,
             level: a.view.level,
             stamina: a.metabolism.as_ref().map_or(1., |s| s.stamina),

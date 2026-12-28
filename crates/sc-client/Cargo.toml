@@ -34,5 +34,6 @@ js-sys = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+sc-electric = { path = "../sc-electric" }
 sc-sim = { path = "../sc-sim" }
 sc-server = { path = "../sc-server" }

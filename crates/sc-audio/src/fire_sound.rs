@@ -73,8 +73,3 @@ impl Scan {
         }
     }
 }
-/// Ambient sound real-time lerp, saturation and audible threshold.
-pub fn mix(old: f32, target: f32, dt: f32, settings: f32) -> (f32, bool) {
-    let volume = (old + (settings * target - old) * (3. * dt).clamp(0., 1.)).clamp(0., 1.);
-    (volume, volume > 0.5 * (0.05 * settings))
-}

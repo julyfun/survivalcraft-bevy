@@ -441,7 +441,7 @@ fn update_fish_rig(
         && let Some(behavior) = navigation.behavior.as_mut()
     {
         let axes = navigation.motion.rotation.axes();
-        let eye = sc_core::fish_model::eye(
+        let eye = sc_world::fish_model::eye(
             Vec3::from_array(body.position),
             axes[1],
             -axes[2],
@@ -454,7 +454,7 @@ fn update_fish_rig(
             navigation.look_at.take(),
         );
     }
-    let context = sc_core::fish_model::Context {
+    let context = sc_world::fish_model::Context {
         dt: frame.dt,
         swim: behavior
             .navigation
@@ -550,7 +550,7 @@ fn update_bird_rig(
     }
     let velocity = body.velocity;
     let (min, max) = body.bounds();
-    let context = sc_core::bird_model::Context {
+    let context = sc_world::bird_model::Context {
         dt: frame.dt,
         clock_dt: frame.dt,
         speed: velocity[0] * forward.x + velocity[1] * forward.y + velocity[2] * forward.z,
@@ -572,7 +572,7 @@ fn update_bird_rig(
             .navigation
             .as_ref()
             .map_or([0.; 2], |n| n.motion.look.to_array()),
-        angles: sc_core::bird_model::angles(rotation.0),
+        angles: sc_world::bird_model::angles(rotation.0),
         height: max.y - min.y,
     };
     let state = model.state(seed, id, frame.age);

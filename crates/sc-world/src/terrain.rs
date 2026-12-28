@@ -1,6 +1,6 @@
 use crate::sections::{BlockSections, COLUMN_AREA, LightSections, MeshChanges, cell_index};
 use bevy::prelude::*;
-use sc_core::noise::{Continent, Geography, HeightProgram, LANDFORM_SEMANTICS_VERSION};
+use crate::geography::{Continent, Geography, HeightProgram, LANDFORM_SEMANTICS_VERSION};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 

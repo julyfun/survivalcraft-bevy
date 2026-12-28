@@ -63,7 +63,7 @@ pub fn seconds(level: u8) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parameter {
     Scalar(Kind, u8),
-    Piston(sc_core::piston::PistonSettings),
+    Piston(sc_electric::piston::PistonSettings),
     Program(u32),
     Sign,
 }
@@ -82,7 +82,7 @@ pub fn sign(value: u32) -> bool {
 
 impl Parameter {
     pub fn read(value: u32) -> Option<Self> {
-        use sc_core::piston;
+        use sc_electric::piston;
         if program_size(value).is_some() {
             Some(Self::Program(value >> 14))
         } else if piston::valid(value) {
@@ -93,7 +93,7 @@ impl Parameter {
     }
 
     pub fn apply(self, value: u32) -> Option<u32> {
-        use sc_core::piston;
+        use sc_electric::piston;
         match self {
             Self::Scalar(kind, level) => kind.apply(value, level),
             Self::Sign => None,

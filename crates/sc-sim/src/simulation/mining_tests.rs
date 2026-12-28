@@ -88,7 +88,7 @@ fn ecs_mining_replays_original_desktop_timing_traces_on_the_same_entity() {
             );
         }
         let mut metabolism = sc_world::metabolism::State::new(0.9, 42, 1.);
-        let mut factors = sc_core::level::calculate(Default::default());
+        let mut factors = sc_world::level::calculate(Default::default());
         factors.strength = case.strength;
         metabolism.factors = Some(factors);
         actor.metabolism = Some(metabolism);

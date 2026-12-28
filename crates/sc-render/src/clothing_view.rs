@@ -727,8 +727,8 @@ pub fn update(
     }
     if display.rig.is_empty() {
         display.rig = avatar_rig(geometry, &mut meshes);
-        for skin in sc_core::player_profile::SKINS {
-            let path = sc_core::player_profile::texture_path(skin.id, skin.female);
+        for skin in sc_world::player_profile::SKINS {
+            let path = sc_world::player_profile::texture_path(skin.id, skin.female);
             display
                 .textures
                 .entry(path.clone())
@@ -785,7 +785,7 @@ pub fn update(
         game.clothes.layers.clone()
     };
     let portrait_skin =
-        sc_core::player_profile::texture_path(&game.player_skin, game.player_female);
+        sc_world::player_profile::texture_path(&game.player_skin, game.player_female);
     let portrait_female = game.player_female;
     let portrait_scale = model_scale(portrait_female);
     if open
@@ -831,13 +831,13 @@ pub fn update(
     }
     let skin_open = setup_preview && portrait.as_ref().is_some_and(|p| p.skin_open);
     if skin_open {
-        let skins: Vec<_> = sc_core::player_profile::SKINS
+        let skins: Vec<_> = sc_world::player_profile::SKINS
             .iter()
             .filter(|s| s.female == portrait_female)
             .collect();
         if display.skin_previews.is_empty() {
             for (slot, skin) in skins.iter().enumerate() {
-                let path = sc_core::player_profile::texture_path(skin.id, skin.female);
+                let path = sc_world::player_profile::texture_path(skin.id, skin.female);
                 let Some(texture) = display.textures.get(&path) else {
                     continue;
                 };
@@ -887,7 +887,7 @@ pub fn update(
                 if let Ok(mut c) = cameras.get_mut(preview.camera) {
                     c.is_active = true;
                 }
-                let path = sc_core::player_profile::texture_path(skin.id, skin.female);
+                let path = sc_world::player_profile::texture_path(skin.id, skin.female);
                 if preview.skin != path || preview.female != portrait_female {
                     if let Some(texture) = display.textures.get(&path)
                         && let Some(mut mat) = materials.get_mut(&preview.material)

@@ -52,7 +52,7 @@ fn body_frame(data: FrameDataItem<'_>, defs: &CreatureDefs) -> Option<creature_c
                 .map_or_else(|| Rotation::yaw(yaw), |n| n.rotation);
             let axes = rotation.axes();
             let eye = if defs.fish.contains_key(&creature.model) {
-                sc_core::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+                sc_world::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
             } else {
                 position
                     + axes[1] * 0.95 * body.profile.size[1]

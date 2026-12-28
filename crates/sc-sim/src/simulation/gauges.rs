@@ -1,6 +1,6 @@
 //! Thermometer readings are entities; dictionary slots and polling order stay exact.
 use super::*;
-use sc_core::meters;
+use sc_world::meters;
 use sc_world::thermal;
 
 #[derive(Component)]

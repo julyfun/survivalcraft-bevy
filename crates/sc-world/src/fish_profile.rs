@@ -1,5 +1,5 @@
 //! Validated fish model and locomotion properties.
-use sc_core::fish_model::Profile;
+use crate::fish_model::Profile;
 use std::collections::{BTreeMap, HashMap};
 pub type Profiles = BTreeMap<String, Profile>;
 pub fn from_xml(xml: &str) -> Result<Profiles, String> {

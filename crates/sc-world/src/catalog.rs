@@ -102,8 +102,8 @@ impl Catalog {
             )
     }
     pub fn load(assets: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let blocks = sc_core::asset_files::read_text(&assets.join("imported/BlocksData.txt"))?;
-        let database = sc_core::asset_files::read_text(&assets.join("imported/Database.xml"))?;
+        let blocks = crate::asset_files::read_text(&assets.join("imported/BlocksData.txt"))?;
+        let database = crate::asset_files::read_text(&assets.join("imported/Database.xml"))?;
         Self::from_text(&blocks, &database)
     }
 
@@ -116,7 +116,7 @@ impl Catalog {
         crate::food::validate_metadata()?;
         crate::shapes::validate_metadata()?;
         crate::thermometer::validate_metadata()?;
-        sc_core::torch::validate_metadata()?;
+        crate::torch::validate_metadata()?;
         let mining = crate::miner::Profiles::load()?;
         let classes = block_classes()?;
         let mut lines = data.lines();

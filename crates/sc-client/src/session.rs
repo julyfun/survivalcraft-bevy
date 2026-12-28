@@ -1,6 +1,6 @@
 //! Shared client session state, page routing, and camera/UI markers.
 use bevy::prelude::*;
-use sc_core::player_profile;
+use sc_world::player_profile;
 use sc_world::{
     calendar, chest, clothing, craft, crafting_table, furnace, health, lightning, metabolism,
     protocol, sickness, sleep, vital_stats, vitals, weapon_editor, weather, world_rules,

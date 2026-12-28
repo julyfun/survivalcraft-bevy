@@ -1,5 +1,5 @@
 //! Fixed-context original factors driving real original locomotion/body traces.
-use sc_core::level;
+use sc_world::level;
 use sc_world::{
     locomotion::{Body, Control},
     terrain::{Chunk, Terrain},

@@ -2,7 +2,7 @@ use sc_render::{
     campfire_particles::{Particle, Pool},
     world_fire_effects::{Emitters, Kind},
 };
-use sc_core::fire_sound::Scan;
+use sc_audio::{fire_sound::Scan, sound_settings};
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -209,7 +209,7 @@ pub fn verify() -> Result<Report, String> {
     }
     let mut volume = 0.;
     for f in r.mix_frames {
-        let (v, playing) = sc_core::fire_sound::mix(volume, f.target, f.dt, f.settings_volume);
+        let (v, playing) = sound_settings::mix_ambient(volume, f.target, f.dt, f.settings_volume);
         volume = v;
         report.mix_frames += 1;
         if (v != f.volume || playing != f.playing || f.reset != 0.) && report.differences.len() < 10

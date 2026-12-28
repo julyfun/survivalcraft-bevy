@@ -3,7 +3,7 @@ use crate::{
     terrain::{Chunk, pack_climate},
 };
 use bevy::math::IVec2;
-use sc_core::noise::Geography;
+use crate::geography::Geography;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -697,7 +697,7 @@ mod tests {
     fn predicted_snow_keeps_its_ground() {
         let geo = Geography::new(
             1,
-            sc_core::noise::Continent {
+            crate::geography::Continent {
                 temperature: -16.,
                 ..Default::default()
             },

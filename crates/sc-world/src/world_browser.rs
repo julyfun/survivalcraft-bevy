@@ -1,7 +1,8 @@
 //! Device-independent original world form/settings model. No file IO, input
 //! devices or renderer. Options not yet supported by generation stay unavailable.
 #![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
-use sc_core::noise::{Continent, Random};
+use crate::geography::Continent;
+use sc_core::noise::Random;
 use crate::world_rules::{self, Mode};
 use serde::{Deserialize, Serialize};
 
@@ -377,10 +378,10 @@ impl Settings {
         if !from_options {
             #[cfg(not(target_arch = "wasm32"))]
             WORLD_NAMES.get_or_init(|| {
-                sc_core::asset_files::find_assets()
+                crate::asset_files::find_assets()
                     .ok()
                     .and_then(|path| {
-                        sc_core::asset_files::read_text(&path.join("imported/NewWorldNames.txt")).ok()
+                        crate::asset_files::read_text(&path.join("imported/NewWorldNames.txt")).ok()
                     })
                     .map_or_else(Vec::new, |source| {
                         source

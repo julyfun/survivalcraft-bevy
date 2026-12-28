@@ -1,5 +1,5 @@
 //! Original food/stamina → locomotion → physical body, using observed source clocks.
-use sc_core::level::{self, Inputs};
+use sc_world::level::{self, Inputs};
 use sc_world::{
     locomotion::{Body, Control},
     metabolism::{Context, State},

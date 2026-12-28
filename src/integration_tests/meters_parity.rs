@@ -1,5 +1,5 @@
 //! Compare the original dictionary ordering, copied work list and terrain callbacks.
-use sc_core::meters;
+use sc_world::meters;
 use sc_world::{
     terrain::{Chunk, Terrain},
     thermal::{self, World},

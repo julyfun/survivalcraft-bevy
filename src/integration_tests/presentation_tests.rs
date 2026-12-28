@@ -317,7 +317,7 @@ fn source_level_15_actual_distance_matches_shared_authority_physics() {
         }
     }
     for c in source["cases"].as_array().unwrap() {
-        let factor = sc_core::level::calculate(sc_core::level::Inputs {
+        let factor = sc_world::level::calculate(sc_world::level::Inputs {
             level: c["level"].as_f64().unwrap() as f32,
             stamina: c["stamina"].as_f64().unwrap() as f32,
             ..Default::default()

@@ -6,6 +6,7 @@ use bevy::{
     mesh::{PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
+use sc_audio::sound_settings;
 use sc_client::{Player, Session, bridge::ambient_gain, client::Client};
 use sc_core::noise::Random;
 use sc_render::{air_fog_view, weather_view};
@@ -151,9 +152,9 @@ fn animate(
             .sum::<f32>()
             .min(1.);
         let gain = ambient_gain(&game);
-        let (volume, audible) = sc_core::fire_sound::mix(batch.volume, strength, dt, gain);
+        let (volume, audible) = sound_settings::mix_ambient(batch.volume, strength, dt, gain);
         batch.volume = volume;
-        sc_audio::sound_settings::update_ambient_loop(
+        sound_settings::update_ambient_loop(
             &mut sink,
             volume,
             audible && gain > 0. && !time.is_paused(),

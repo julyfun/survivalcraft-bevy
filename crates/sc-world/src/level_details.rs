@@ -1,7 +1,7 @@
 //! Original ordered multiplier rows. Reasons remain identities and parameters;
 //! presentation owns language and number formatting.
 use crate::clothing;
-use sc_core::level::{self, Inputs};
+use crate::level::{self, Inputs};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Strength,

@@ -1,5 +1,5 @@
 //! The single-cell wooden and barred trapdoors use a hinged 1/8-block panel.
-use bevy::math::{Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 pub const OPEN: u32 = 4 << 14;

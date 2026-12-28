@@ -255,7 +255,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
 }
 
 pub struct RenderInput<'a> {
-    pub geo: &'a sc_core::noise::Geography,
+    pub geo: &'a sc_world::geography::Geography,
     pub flat: bool,
     pub seed_available: bool,
     pub sky_light: u8,
@@ -545,7 +545,7 @@ fn render_overlay(input: &RenderInput<'_>, data: &mut [u8], keep: (u32, u32, u32
 #[test]
 fn overlay_priority_and_seed_cache_work() {
     use std::sync::Arc;
-    let geo = sc_core::noise::Geography::new(7, Default::default());
+    let geo = sc_world::geography::Geography::new(7, Default::default());
     let mut tiles = [0u8; 1024];
     tiles[2] = 2; tiles[3] = 3; tiles[4] = 4; tiles[5] = 5;
     let averages: Vec<_> = (0..256).map(|i| Vec3::new(i as f32 / 10., 0.5, 0.25)).collect();

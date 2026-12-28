@@ -1,8 +1,6 @@
 //! Actual food/stamina calls; original wall-clock observations are bounded separately.
-use sc_core::{
-    level::{self, Inputs},
-    noise,
-};
+use sc_core::noise;
+use sc_world::level::{self, Inputs};
 use sc_world::metabolism::{self, Context, Effect, State};
 use serde::Deserialize;
 use std::collections::BTreeMap;

@@ -119,7 +119,7 @@ pub struct Client {
     entity_wire: sc_world::entity_wire::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
     pub extensions: sc_world::protocol::ExtensionSnapshot,
-    pub thermometers: Vec<sc_core::meters::View>,
+    pub thermometers: Vec<sc_world::meters::View>,
     pub fuses: Vec<[i32; 3]>,
     pub trails: Vec<sc_world::protocol::TrailView>,
     pub pickables: Vec<sc_world::pickables::Pickable>,
@@ -146,7 +146,7 @@ pub struct Client {
 pub struct Welcome {
     pub world_id: [u8; 16],
     pub creatures: Vec<sc_world::creatures::CreatureDef>,
-    pub terrain: Option<std::sync::Arc<sc_core::noise::HeightProgram>>,
+    pub terrain: Option<std::sync::Arc<sc_world::geography::HeightProgram>>,
     pub mods: Vec<sc_world::mods::ClientModMount>,
     pub stats: Option<sc_world::vital_stats::View>,
     pub rules: sc_world::world_rules::Rules,
@@ -336,9 +336,9 @@ impl Client {
     ) -> Result<(Self, Welcome), String> {
         let profile = profile.unwrap_or_else(|| {
             (
-                sc_core::player_profile::default_name(false).into(),
+                sc_world::player_profile::default_name(false).into(),
                 false,
-                sc_core::player_profile::default_skin(false).into(),
+                sc_world::player_profile::default_skin(false).into(),
             )
         });
         let (client, mut welcome) = Self::handshake(
@@ -2482,14 +2482,14 @@ impl Client {
             self.visible_own_avatar(game).map(|_| {
                 (
                     game.player_female,
-                    sc_core::player_profile::texture_path(&game.player_skin, game.player_female),
+                    sc_world::player_profile::texture_path(&game.player_skin, game.player_female),
                 )
             })
         } else {
             self.others.iter().find(|v| v.id == id).map(|v| {
                 (
                     v.female,
-                    sc_core::player_profile::texture_path(&v.skin, v.female),
+                    sc_world::player_profile::texture_path(&v.skin, v.female),
                 )
             })
         }

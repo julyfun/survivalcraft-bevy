@@ -1,5 +1,5 @@
 //! Independent original state, absolute-bone and eye-position replay.
-use sc_core::fish_model::{Context, Profile, State};
+use sc_world::fish_model::{Context, Profile, State};
 use bevy::math::{Mat4, Quat, Vec3};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
@@ -104,7 +104,7 @@ fn verify_bytes(
             }
             let eye_rotation = Mat4::from_quat(Quat::from_array(frame.context.rotation));
             let rotation = Mat4::from_rotation_y(frame.context.yaw);
-            let eye = sc_core::fish_model::eye(
+            let eye = sc_world::fish_model::eye(
                 position,
                 eye_rotation.y_axis.truncate(),
                 -eye_rotation.z_axis.truncate(),

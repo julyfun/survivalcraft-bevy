@@ -1,6 +1,6 @@
 //! Reference vital-stats widget and queue fixture checks, shared by the runtime projection.
 use sc_validation::creature_behavior_parity::compare;
-use sc_core::level::{self, Inputs};
+use sc_world::level::{self, Inputs};
 use sc_world::level_details::{self, Kind, Reason};
 use bevy::math::Vec2;
 use serde_json::{Value, json};

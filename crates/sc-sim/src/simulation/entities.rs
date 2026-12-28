@@ -189,7 +189,7 @@ impl Conditions {
         equipment: &Equipment,
         metabolism: &Metabolism,
         mode: u8,
-    ) -> sc_core::level::Factors {
+    ) -> sc_world::level::Factors {
         metabolism
             .0
             .as_ref()
@@ -202,8 +202,8 @@ impl Conditions {
         equipment: &Equipment,
         metabolism: &Metabolism,
         mode: u8,
-    ) -> sc_core::level::Factors {
-        sc_core::level::calculate(sc_core::level::Inputs {
+    ) -> sc_world::level::Factors {
+        sc_world::level::calculate(sc_world::level::Inputs {
             female: values.female,
             level: values.level,
             stamina: metabolism.0.as_ref().map_or(1., |m| m.stamina),
@@ -422,7 +422,7 @@ impl From<Actor> for PlayerBundle {
             yaw: view.yaw,
             pitch: view.pitch,
             female: view.female,
-            skin: sc_core::player_profile::normalize_skin(&view.skin, view.female).into(),
+            skin: sc_world::player_profile::normalize_skin(&view.skin, view.female).into(),
         };
         let equipment = Equipment {
             inactive_inventory: actor.inactive_inventory,

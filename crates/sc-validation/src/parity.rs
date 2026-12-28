@@ -3,7 +3,7 @@ use sc_world::{
     generation,
     terrain::Chunk,
 };
-use sc_core::noise::Geography;
+use sc_world::geography::Geography;
 use bevy::math::IVec2;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};

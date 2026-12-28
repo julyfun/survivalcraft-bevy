@@ -56,11 +56,11 @@ pub struct Config {
 }
 
 pub(crate) fn terrain_settings(
-    mut continent: sc_core::noise::Continent,
+    mut continent: sc_world::geography::Continent,
     flat: bool,
-) -> Result<sc_core::noise::Continent, String> {
+) -> Result<sc_world::geography::Continent, String> {
     if continent.flat() != flat {
-        if !flat || continent.terrain_level != sc_core::noise::SEA {
+        if !flat || continent.terrain_level != sc_world::geography::SEA {
             return Err("Saved terrain mode mismatch".into());
         }
         // Untagged flat worlds generated a straight shore at the default sea level.
@@ -184,14 +184,14 @@ impl Actor {
             statistics: self.sleep_statistics.clone(),
         })
     }
-    pub fn level_factors(&self, mode: u8) -> sc_core::level::Factors {
+    pub fn level_factors(&self, mode: u8) -> sc_world::level::Factors {
         self.metabolism
             .as_ref()
             .and_then(|s| s.factors)
             .unwrap_or_else(|| self.calculate_level_factors(mode))
     }
-    pub fn calculate_level_factors(&self, mode: u8) -> sc_core::level::Factors {
-        sc_core::level::calculate(sc_core::level::Inputs {
+    pub fn calculate_level_factors(&self, mode: u8) -> sc_world::level::Factors {
+        sc_world::level::calculate(sc_world::level::Inputs {
             level: self.view.level,
             stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
             clothing: self
@@ -279,7 +279,7 @@ struct Stored {
     pickables: Pickables,
     blast: crate::blast::Saved,
     #[serde(default)]
-    meters: Option<sc_core::meters::State>,
+    meters: Option<sc_world::meters::State>,
     calendar: sc_world::calendar::State,
     weather: sc_world::weather::State,
     lightning: sc_world::lightning::State,
@@ -498,7 +498,7 @@ impl Core {
         mut catalog: Catalog,
         saved: Option<Stored>,
         preload_chunks: bool,
-        continent: sc_core::noise::Continent,
+        continent: sc_world::geography::Continent,
         mod_source: ModSource<'_>,
     ) -> Result<Self, String> {
         let continent = terrain_settings(continent, config.flat)?;
@@ -1035,7 +1035,7 @@ impl Core {
         skin: String,
         token: String,
     ) -> crate::simulation::entities::PlayerSpawn {
-        let skin = sc_core::player_profile::normalize_skin(&skin, female);
+        let skin = sc_world::player_profile::normalize_skin(&skin, female);
         let clothing = if !self.simulation.naked_spawn()
             && self.simulation.catalog().blocks.contains_key(&203)
         {
@@ -1182,7 +1182,7 @@ impl Core {
         let player = self.player(id).ok_or("Unknown player")?;
         let sender_name = player.view.name.clone();
         let skin =
-            sc_core::player_profile::normalize_skin(player.view.skin, player.view.female)
+            sc_world::player_profile::normalize_skin(player.view.skin, player.view.female)
                 .to_owned();
         if target.is_none()
             && let Some(rest) = text
@@ -1431,7 +1431,7 @@ impl Core {
             id,
             name.into(),
             female,
-            sc_core::player_profile::normalize_skin(&skin, female).into(),
+            sc_world::player_profile::normalize_skin(&skin, female).into(),
         )?;
         if let Err(error) = self.save() {
             let _ = self

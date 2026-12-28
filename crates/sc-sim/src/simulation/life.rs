@@ -694,7 +694,7 @@ fn update_players(
                         *last = c.time;
                         events.players.push(PlayerEffect::Blast(
                             sc_world::blast::Effect::CreatureSound {
-                                directory: sc_core::player_profile::voice(values.female)
+                                directory: sc_world::player_profile::voice(values.female)
                                     .pain
                                     .into(),
                                 pitch: -0.1 + 0.2 * random.unit(),

@@ -8,6 +8,12 @@ pub fn device_volume(source: f32) -> f32 {
     sc_world::material_audio::engine_volume(source * DEFAULT_VOLUME)
 }
 
+/// Ambient sound real-time lerp, saturation and audible threshold.
+pub fn mix_ambient(old: f32, target: f32, dt: f32, settings: f32) -> (f32, bool) {
+    let volume = (old + (settings * target - old) * (3. * dt).clamp(0., 1.)).clamp(0., 1.);
+    (volume, volume > 0.5 * (0.05 * settings))
+}
+
 pub fn update_ambient_loop(sink: &mut bevy::audio::AudioSink, volume: f32, playing: bool) {
     use bevy::audio::{AudioSinkPlayback, Volume};
     sink.set_volume(Volume::Linear(volume));

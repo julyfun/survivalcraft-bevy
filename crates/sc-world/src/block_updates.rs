@@ -110,7 +110,7 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
             }
             (!collidable(world.value(p + NORMALS[face]))).then_some(true)
         }
-        31 => sc_core::torch::support_face(value)
+        31 => crate::torch::support_face(value)
             .and_then(|face| (!collidable(world.value(p - NORMALS[face]))).then_some(false)),
         59 | 213 => {
             let face = (data & 3) as usize;

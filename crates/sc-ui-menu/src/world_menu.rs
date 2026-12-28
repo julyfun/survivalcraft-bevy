@@ -88,9 +88,9 @@ impl PlayerForm {
     fn new(target: PlayerTarget) -> Self {
         Self::with_profile(
             target,
-            sc_core::player_profile::default_name(false).into(),
+            sc_world::player_profile::default_name(false).into(),
             false,
-            sc_core::player_profile::default_skin(false).into(),
+            sc_world::player_profile::default_skin(false).into(),
         )
     }
     fn from_character(target: PlayerTarget, actor: &CharacterSummary) -> Self {
@@ -114,12 +114,12 @@ impl PlayerForm {
         }
     }
     fn toggle_sex(&mut self) {
-        let old_default = sc_core::player_profile::default_name(self.female);
+        let old_default = sc_world::player_profile::default_name(self.female);
         self.female = !self.female;
         if self.name.trim().is_empty() || self.name.trim() == old_default {
-            self.name = sc_core::player_profile::default_name(self.female).into();
+            self.name = sc_world::player_profile::default_name(self.female).into();
         }
-        self.skin = sc_core::player_profile::default_skin(self.female).into();
+        self.skin = sc_world::player_profile::default_skin(self.female).into();
     }
 }
 
@@ -147,7 +147,7 @@ impl JoinProfile {
             Self::New(name, female, skin) => (name, female, skin, None),
             // Hello requires a valid name even when the token identifies the character.
             Self::Resume(token) | Self::ResumeManual(token) => (
-                sc_core::player_profile::default_name(false).into(),
+                sc_world::player_profile::default_name(false).into(),
                 false,
                 String::new(),
                 Some(token),
@@ -3095,7 +3095,7 @@ fn activate(
             }
         }
         Action::PlayerSkinChoose(index) if game.page == Page::PlayerSetup && skin_open => {
-            if let Some(skin) = sc_core::player_profile::SKINS.get(index)
+            if let Some(skin) = sc_world::player_profile::SKINS.get(index)
                 && let Some(form) = browser.player_setup.as_mut()
             {
                 form.skin = skin.id.into();
@@ -3152,7 +3152,7 @@ fn activate(
                         browser.request = Some(Request::Load(
                             path,
                             Some((
-                                sc_core::player_profile::default_name(false).into(),
+                                sc_world::player_profile::default_name(false).into(),
                                 false,
                                 String::new(),
                                 Some(key),
@@ -3340,7 +3340,7 @@ fn activate(
         Action::Surface(id)
             if browser.selector == Some(Selector::Surface)
                 && Selector::Surface.enabled(game.page, &browser)
-                && sc_core::noise::SURFACE_BLOCKS.contains(&id) =>
+                && sc_world::geography::SURFACE_BLOCKS.contains(&id) =>
         {
             browser.form.terrain_block = id;
             browser.selector = None;

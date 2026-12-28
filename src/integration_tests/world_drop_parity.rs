@@ -73,7 +73,7 @@ pub fn verify() -> Result<Value, String> {
                     check(ray[i], direction[i], "Unproject ray");
                 }
                 if let Some(drop) = frame["drops"].as_array().unwrap().first() {
-                    let velocity = sc_core::world_drop::velocity(direction);
+                    let velocity = sc_sim::world_drop::velocity(direction);
                     for i in 0..3 {
                         check(
                             velocity[i],
@@ -128,7 +128,7 @@ pub fn verify() -> Result<Value, String> {
                 "clothing" => clothing.slot(slot),
                 _ => bag.slot(slot),
             };
-            let count = sc_core::world_drop::count(
+            let count = sc_sim::world_drop::count(
                 s.count,
                 case["single"].as_bool().unwrap(),
                 case["split"].as_bool().unwrap(),

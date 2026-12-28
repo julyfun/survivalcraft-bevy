@@ -4996,6 +4996,7 @@ dependencies = [
  "js-sys",
  "sc-audio",
  "sc-core",
+ "sc-electric",
  "sc-i18n",
  "sc-server",
  "sc-sim",
@@ -5021,11 +5022,9 @@ dependencies = [
 name = "sc-core"
 version = "0.1.0"
 dependencies = [
- "bevy",
- "directories",
  "flate2",
+ "glam",
  "libc",
- "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
@@ -5046,9 +5045,10 @@ dependencies = [
 name = "sc-electric"
 version = "0.1.0"
 dependencies = [
- "bevy",
  "flate2",
+ "glam",
  "sc-core",
+ "serde",
  "serde_json",
 ]
 

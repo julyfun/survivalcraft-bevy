@@ -4,7 +4,8 @@ use crate::{
     generation::{GENERATION_HEIGHT, frozen},
     terrain::Chunk,
 };
-use sc_core::noise::{Geography, Random, hash, oct};
+use crate::geography::Geography;
+use sc_core::noise::{Random, hash, oct};
 use bevy::math::{IVec2, IVec3};
 use std::sync::OnceLock;
 

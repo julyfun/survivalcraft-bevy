@@ -237,7 +237,7 @@ fn update_metabolism(
                     state.view(
                         state
                             .factors
-                            .unwrap_or_else(|| sc_core::level::calculate(Default::default())),
+                            .unwrap_or_else(|| sc_world::level::calculate(Default::default())),
                     ),
                 );
             }

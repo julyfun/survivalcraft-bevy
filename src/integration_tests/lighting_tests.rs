@@ -126,7 +126,7 @@ fn lighting_1024_properties_dynamic_emission_and_sky_math() {
     assert_eq!(r["torch_placements"].as_array().unwrap().len(), 48);
     for row in r["torch_placements"].as_array().unwrap() {
         assert_eq!(
-            sc_core::torch::placement(
+            sc_world::torch::placement(
                 row["value"].as_i64().unwrap() as u32,
                 row["face"].as_i64().unwrap() as usize
             )

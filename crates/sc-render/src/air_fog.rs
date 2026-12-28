@@ -124,7 +124,7 @@ impl Fog {
         let base = if haze {
             let t = (self.density * (n - self.start)).clamp(0., 1.);
             if self.extension > 0. {
-                let altitude = ((point[1] - sc_core::noise::SEA as f32) / 128.).clamp(0., 1.);
+                let altitude = ((point[1] - sc_world::geography::SEA as f32) / 128.).clamp(0., 1.);
                 let scale = lerp(1600., 3200., smooth(altitude));
                 let transmission = (1. - smooth(t)) * (-(n - self.start).max(0.) / scale).exp2();
                 lerp(t, 1. - transmission, self.extension)

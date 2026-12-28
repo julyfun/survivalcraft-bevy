@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     simulation::gauges::Operation,
 };
-use sc_core::meters;
+use sc_world::meters;
 use bevy::math::{IVec3, Vec3};
 impl Core {
     fn meter_action(&mut self, operation: Operation) -> Result<(), String> {

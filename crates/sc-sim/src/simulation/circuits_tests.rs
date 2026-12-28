@@ -120,7 +120,7 @@ fn compare(actual: &kernel::State, expected: &kernel::State) {
 
 #[test]
 fn piston_requests_follow_index_edits_and_unload() {
-    use sc_core::piston;
+    use sc_electric::piston;
     let mut authority = authority(false);
     let cell = [0, 65, 0];
     let source = [1, 65, 0];

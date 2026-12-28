@@ -12,7 +12,7 @@ use bevy::{
     window::{PrimaryWindow, WindowEvent},
 };
 use sc_client::{Session, client::Client, keybindings, options::Options};
-use sc_core::piston;
+use sc_electric::piston;
 use sc_i18n::i18n::I18n;
 use sc_world::{
     electric_parameter::{Kind, Parameter},

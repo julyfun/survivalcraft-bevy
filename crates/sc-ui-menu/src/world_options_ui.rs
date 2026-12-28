@@ -2,7 +2,7 @@
 use super::*;
 use crate::{client_options::state_key, option_rows};
 use bevy::ui_widgets::{SliderRange, SliderStep, SliderValue, ValueChange};
-use sc_core::noise::{
+use sc_world::geography::{
     BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS, is_flat_terrain, is_island_terrain,
 };
 use sc_ui_hud::ui::pause;
