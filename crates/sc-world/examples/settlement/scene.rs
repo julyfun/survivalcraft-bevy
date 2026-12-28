@@ -1,5 +1,5 @@
 //! Bake only the surface and exposed village geometry for the offline viewer.
-use super::{Chunk, Geography, HEIGHT, IVec2, MID, Piece, WIDTH, height, index};
+use super::{Chunk, Geography, HEIGHT, IVec2, MID, WIDTH, height, index};
 use bevy::math::{IVec3, Vec3, ivec2, ivec3, vec3};
 use sc_world::{block_properties, chest, generation, shapes};
 
@@ -22,48 +22,6 @@ fn chunk(p: IVec2) -> usize {
 }
 
 impl Scene {
-    // Keep a few compact trees in the gaps between cleared lots.
-    fn garden_tree(&mut self, center: IVec2, y: i32) {
-        let mut put = |p: IVec2, dy, id| self.chunks[chunk(p)].set(p.x & 15, y + dy, p.y & 15, id);
-        for z in -2i32..=2 {
-            for x in -2i32..=2 {
-                for dy in 3..=6 {
-                    let radius = if dy >= 5 { 1 } else { 2 };
-                    if x.abs().max(z.abs()) <= radius && x.abs() + z.abs() <= 7 - dy {
-                        put(center + ivec2(x, z), dy, 12);
-                    }
-                }
-            }
-        }
-        for dy in 1..=4 {
-            put(center, dy, 9);
-        }
-    }
-
-    fn set_plot(&mut self, p: Piece, tiles: &[u32]) {
-        p.build(tiles, |pos, y, cells| {
-            let c = &mut self.chunks[chunk(pos)];
-            let (x, z) = (pos.x & 15, pos.y & 15);
-            let ground = height(tiles[index(pos)]);
-            for i in ground..y {
-                c.set(x, i, z, 5);
-            }
-            let old_top = c.top_y(x, z).unwrap_or(ground);
-            for i in y..=old_top {
-                c.set(x, i, z, 0);
-            }
-            for (offset, &value) in cells.iter().enumerate() {
-                if value != 0 {
-                    let at = y + offset as i32;
-                    c.set_value(x, at, z, value);
-                    if value == 17 {
-                        self.lamps.push(ivec3(pos.x, at, pos.y));
-                    }
-                }
-            }
-        });
-    }
-
     fn at(&self, p: IVec3) -> u32 {
         if p.x < 0 || p.x >= WIDTH || p.z < 0 || p.z >= HEIGHT {
             return 0;
@@ -235,7 +193,7 @@ fn vertex(out: &mut Vec<f32>, p: Vec3, uv: [f32; 2], rgb: Vec3, sun: f32) {
     out.extend_from_slice(&[p.x, p.y, p.z, uv[0], uv[1], rgb.x, rgb.y, rgb.z, sun]);
 }
 
-pub(super) fn mesh(seed: u32, center: IVec2, tiles: &[u32], pieces: &[Piece]) -> Vec<f32> {
+pub(super) fn mesh(seed: u32, center: IVec2, tiles: &[u32]) -> Vec<f32> {
     let geo = Geography::new(seed, Default::default());
     let mut world = Scene {
         chunks: Vec::new(),
@@ -244,59 +202,12 @@ pub(super) fn mesh(seed: u32, center: IVec2, tiles: &[u32], pieces: &[Piece]) ->
     for z in 0..HEIGHT / 16 {
         for x in 0..WIDTH / 16 {
             let k = (center - MID) / 16 + ivec2(x, z);
-            let mut c = generation::continent(&geo, seed, k);
-            // Trees are painted per chunk. Clear entire crowns in the village
-            // rather than slicing them vertically along individual lot edges.
-            let origin = ivec2(x, z) * 16;
-            if pieces.iter().any(|p| {
-                let (a, b) = p.bounds();
-                a.cmple(origin + IVec2::splat(19)).all() && b.cmpge(origin - IVec2::splat(4)).all()
-            }) {
-                for j in 0..16 {
-                    for i in 0..16 {
-                        let ground = height(tiles[index(origin + ivec2(i, j))]);
-                        let top = c.top_y(i, j).unwrap_or(ground);
-                        if top > ground + 2
-                            || block_properties::wood_bark_tile(c.id(i, top, j)).is_some()
-                        {
-                            for y in ground + 1..=top {
-                                c.set(i, y, j, 0);
-                            }
-                        }
-                    }
-                }
+            let c = generation::continent(&geo, seed, k);
+            for lamp in c.positions_of(17) {
+                world.lamps.push(lamp + ivec3(x * 16, 0, z * 16));
             }
             world.chunks.push(c);
         }
-    }
-    if !pieces.is_empty() {
-        let mut rng = super::random(seed, center);
-        for z in (4..HEIGHT - 11).step_by(9) {
-            for x in (4..WIDTH - 11).step_by(9) {
-                let p = ivec2(x + rng.range(0, 5), z + rng.range(0, 5));
-                let y = height(tiles[index(p)]);
-                if world.at(ivec3(p.x, y, p.y)) & 1023 != 8
-                    || world.chunks[chunk(p)]
-                        .top_y(p.x & 15, p.y & 15)
-                        .is_some_and(|top| top > y + 1)
-                {
-                    continue;
-                }
-                let distance = pieces
-                    .iter()
-                    .map(|piece| {
-                        let (lo, hi) = piece.bounds();
-                        (p - p.clamp(lo, hi)).abs().max_element()
-                    })
-                    .min();
-                if matches!(distance, Some(3..=9)) {
-                    world.garden_tree(p, y);
-                }
-            }
-        }
-    }
-    for p in pieces {
-        world.set_plot(*p, tiles);
     }
     let mut vertices = Vec::new();
     for z in 0..HEIGHT {

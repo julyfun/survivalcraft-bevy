@@ -102,10 +102,12 @@ pub(crate) fn validate_metadata() -> Result<(), &'static str> {
     trees_table().map(|_| ())
 }
 
-pub(super) fn generate(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
+pub(super) fn generate(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk, clearing: bool) {
     grass(seed, k, c);
-    logs(seed, k, c);
-    trees(seed, k, c);
+    if !clearing {
+        logs(seed, k, c);
+        trees(seed, k, c);
+    }
     cacti(seed, k, c);
     pumpkins(seed, k, c);
     kelp(geo, seed, k, c);

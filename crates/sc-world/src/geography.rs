@@ -86,6 +86,7 @@ impl Continent {
 
 #[derive(Clone)]
 pub struct Geography {
+    pub(crate) settlements: crate::generation::settlement::Cache,
     landform: Option<Arc<CompiledLandform>>,
     continent: Continent,
     scale: f32,
@@ -110,6 +111,7 @@ impl Geography {
         let offsets =
             std::array::from_fn(|_| std::array::from_fn(|_| -span + 2. * span * random.unit()));
         Self {
+            settlements: Default::default(),
             landform: landform.map(|p| Arc::new(CompiledLandform::new(seed, p))),
             offsets,
             continent,

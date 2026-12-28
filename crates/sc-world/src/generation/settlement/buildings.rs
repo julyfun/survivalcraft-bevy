@@ -1,5 +1,5 @@
 //! Templates in block coordinates. Each write is a normal Survivalcraft cell value.
-use super::{IVec2, Piece, height, index};
+use super::{IVec2, Piece, height};
 
 const SANDSTONE: u32 = 4;
 const COBBLE: u32 = 5;
@@ -41,19 +41,20 @@ fn stair(id: u32, uphill: IVec2) -> u32 {
 }
 
 impl Piece {
-    pub(super) fn floor(self, tiles: &[u32]) -> i32 {
-        height(tiles[index(self.at(0, 0))])
-    }
-
     // One column at a time. The first cell replaces the surface; the rest is
     // written above it. This keeps clearing and foundations independent of the design.
-    pub(super) fn build(self, tiles: &[u32], mut write: impl FnMut(IVec2, i32, &[u32])) {
-        let floor = self.floor(tiles);
+    pub(super) fn build(
+        self,
+        mut sample: impl FnMut(IVec2) -> u32,
+        mut write: impl FnMut(IVec2, i32, i32, [u32; 14]),
+    ) {
+        let floor = height(sample(self.at(0, 0)));
         let half = self.width / 2;
         for z in 0..self.length {
             for x in -half..=half {
                 let pos = self.at(x, z);
                 let mut cells = [0; 14];
+                let ground = height(sample(pos));
                 let y = match self.kind {
                     "road" => {
                         cells[0] = if x == 0 || (pos.x + pos.y) % 4 != 0 {
@@ -61,7 +62,7 @@ impl Piece {
                         } else {
                             6
                         };
-                        height(tiles[index(pos)])
+                        ground
                     }
                     "plaza" => {
                         square(&mut cells, x, z - self.length / 2);
@@ -86,7 +87,7 @@ impl Piece {
                         floor
                     }
                 };
-                write(pos, y, &cells);
+                write(pos, ground, y, cells);
             }
         }
     }

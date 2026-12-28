@@ -1,5 +1,6 @@
 mod brush;
 mod decoration;
+pub mod settlement;
 mod underground;
 
 pub(crate) use decoration::{supports_snow, validate_metadata as validate_decoration};
@@ -58,7 +59,9 @@ pub fn generate_chunk(geo: &Geography, seed: u32, flat: bool, k: IVec2) -> Chunk
 }
 
 pub fn continent(geo: &Geography, seed: u32, k: IVec2) -> Chunk {
-    continent_through_pass(geo, seed, k, 4)
+    let mut out = continent_through_pass(geo, seed, k, 3);
+    settlement::decorate(geo, seed, k, &mut out);
+    out
 }
 
 // Shared by gameplay and the headless reference verifier. No rendering/input state.
@@ -76,22 +79,26 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
         surface(geo, seed, k, &mut out);
     }
     if pass >= 4 {
-        decoration::generate(geo, seed, k, &mut out);
-        for z in 0..16 {
-            for x in 0..16 {
-                for y in 0..GENERATION_HEIGHT {
-                    let value = out.value(x, y, z);
-                    let id = (value & 1023) as u16;
-                    if crate::fluids::max_level(id).is_some()
-                        && !crate::fluids::same_family(id, out.id(x, y + 1, z))
-                    {
-                        out.set_value(x, y, z, value | (16 << 14));
-                    }
+        decorate(geo, seed, k, &mut out, false);
+    }
+    out
+}
+
+fn decorate(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk, clearing: bool) {
+    decoration::generate(geo, seed, k, out, clearing);
+    for z in 0..16 {
+        for x in 0..16 {
+            for y in 0..GENERATION_HEIGHT {
+                let value = out.value(x, y, z);
+                let id = (value & 1023) as u16;
+                if crate::fluids::max_level(id).is_some()
+                    && !crate::fluids::same_family(id, out.id(x, y + 1, z))
+                {
+                    out.set_value(x, y, z, value | (16 << 14));
                 }
             }
         }
     }
-    out
 }
 
 pub(crate) fn sandy((temp, humidity): (u8, u8), ridge: f32, shore: impl FnOnce() -> f32) -> bool {
