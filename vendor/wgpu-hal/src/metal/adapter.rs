@@ -119,6 +119,7 @@ impl crate::Adapter for super::Adapter {
                         pending_signals: Mutex::new(Vec::new()),
                         relay: OnceLock::new(),
                     }),
+                    timing: Mutex::default(),
                     timestamp_period,
                 },
             })

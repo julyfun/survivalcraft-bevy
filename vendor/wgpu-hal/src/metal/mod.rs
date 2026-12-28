@@ -466,6 +466,7 @@ static_assertions::assert_impl_all!(Adapter: Send, Sync);
 #[derive(Debug)]
 pub struct Queue {
     shared: Arc<QueueShared>,
+    timing: Mutex<Option<Arc<atomic::AtomicU64>>>,
     timestamp_period: f32,
 }
 
@@ -473,6 +474,11 @@ pub struct Queue {
 static_assertions::assert_impl_all!(Queue: Send, Sync);
 
 impl Queue {
+    /// Store the next nonempty submission's GPU span in nanoseconds at completion.
+    pub fn time_next_submission(&self, nanos: Arc<atomic::AtomicU64>) {
+        *self.timing.lock() = Some(nanos);
+    }
+
     pub unsafe fn queue_from_raw(
         raw: Retained<ProtocolObject<dyn MTLCommandQueue>>,
         timestamp_period: f32,
@@ -485,6 +491,7 @@ impl Queue {
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
             }),
+            timing: Mutex::default(),
             timestamp_period,
         }
     }
@@ -736,10 +743,27 @@ impl crate::Queue for Queue {
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
-                let block = block2::RcBlock::new(move |_cmd_buf| {
-                    *fence_sync.0.lock() = signal_value;
-                    fence_sync.1.notify_all();
+                let timing = command_buffers.first().and_then(|first| {
+                    self.timing
+                        .lock()
+                        .take()
+                        .map(|out| (first.raw.clone(), out))
                 });
+                let block = block2::RcBlock::new(
+                    move |last: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                        if let Some((first, nanos)) = &timing {
+                            // Metal supplies the completed buffer for the duration of the callback.
+                            let end = unsafe { last.as_ref() }.GPUEndTime();
+                            let start = first.GPUStartTime();
+                            if start > 0.0 && end > start {
+                                nanos
+                                    .store(((end - start) * 1e9) as u64, atomic::Ordering::Relaxed);
+                            }
+                        }
+                        *fence_sync.0.lock() = signal_value;
+                        fence_sync.1.notify_all();
+                    },
+                );
 
                 let raw = match command_buffers.last() {
                     Some(&cmd_buf) => cmd_buf.raw.clone(),

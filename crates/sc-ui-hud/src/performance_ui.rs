@@ -253,7 +253,7 @@ pub fn update(
         let gpu = gpu_time(&diagnostics);
         let whole = |n: Option<f64>| n.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"));
         let mut value = format!(
-            "CPUMEM {}, GPUMEM {}, CPU {}, GPU {}",
+            "CPUMEM {}, GPUMEM {}, CPU main {}, GPU frame {}",
             memory::label(timing.memory.cpu),
             memory::label(timing.memory.gpu),
             usage_label(timing.cpu_ms, frame_ms),
