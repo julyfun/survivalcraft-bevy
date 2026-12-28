@@ -11,7 +11,7 @@ use bevy::{
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
-use sc_client::options::{HorizonDistance, HorizonOptions};
+use sc_client::options::{HorizonDistance, HorizonOptions, SHADERPACK};
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::frontend::{self, ButtonStyle};
@@ -261,6 +261,7 @@ pub enum Toggle {
     ServerHorizon,
     HorizonList,
     ChooseHorizon(HorizonDistance),
+    ChooseShader(&'static str),
     Controls,
     Performance,
     ResourcePack,
@@ -354,7 +355,7 @@ impl Label {
             Self::Button(Toggle::Vsync) => "ui-setting-vsync",
             Self::Button(Toggle::Sound) => "ui-setting-sound",
             Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
-            Self::Button(Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_)) => {
+            Self::Button(Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_) | Toggle::ChooseShader(_)) => {
                 unreachable!()
             }
         }
@@ -429,7 +430,6 @@ fn track_shader_loading(
     pipelines: Res<bevy::render::render_resource::PipelineCache>,
     mut last: Local<Option<&'static str>>,
 ) {
-    use sc_client::options::SHADERPACK;
     let graphics = &main.resource::<Options>().graphics;
     if graphics.slots().any(|(slot, _)| slot == SHADERPACK) {
         let current = graphics.selected(SHADERPACK).id;
@@ -666,8 +666,12 @@ fn toggle(
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(SaveTarget::Performance, save_performance(options.performance));
         }
-        Toggle::Graphics { slot, .. } => {
-            options.graphics.cycle(slot);
+        Toggle::Graphics { .. } | Toggle::ChooseShader(_) => {
+            if let Toggle::ChooseShader(id) = option {
+                options.graphics.select(SHADERPACK, id);
+            } else if let Toggle::Graphics { slot, .. } = option {
+                options.graphics.cycle(slot);
+            }
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(
                 SaveTarget::Graphics,
@@ -733,7 +737,7 @@ fn activate(
         return;
     };
     let sound = game.sound;
-    let choice = matches!(option, Toggle::ChooseHorizon(_));
+    let choice = matches!(option, Toggle::ChooseHorizon(_) | Toggle::ChooseShader(_));
     let subpage_toggle = matches!(option, Toggle::Graphics { .. });
     if let Ok(mut dialog) = dialogs.single_mut() {
         if !dialog.open || !(choice || subpage_toggle || matches!(option, Toggle::Back)) {
@@ -749,40 +753,32 @@ fn activate(
         return;
     }
     match option {
-        Toggle::GraphicsPage { id, .. } => {
-            let dialog = option_rows::selection_dialog(&mut commands, |p| {
-                for (slot, slot_label) in options.graphics.page_slots(id) {
-                    setting_button(
-                        p,
-                        Toggle::Graphics {
-                            slot,
-                            label: slot_label,
-                        },
-                    );
+        Toggle::GraphicsPage { .. } | Toggle::HorizonList | Toggle::Graphics { slot: SHADERPACK, .. } => {
+            let dialog = option_rows::selection_dialog(&mut commands, |p| match option {
+                Toggle::GraphicsPage { id, .. } => {
+                    for (slot, label) in options.graphics.page_slots(id) {
+                        setting_button(p, Toggle::Graphics { slot, label });
+                    }
+                }
+                Toggle::HorizonList => {
+                    for distance in HorizonDistance::ALL {
+                        let name = option_rows::distance_label(&locale, distance as i32);
+                        option_rows::selection_row(
+                            p, &locale, &name, String::new(), Toggle::ChooseHorizon(distance), false,
+                        );
+                    }
+                }
+                _ => {
+                    for pack in options.graphics.choices(SHADERPACK) {
+                        let selected = options.graphics.is_selected(SHADERPACK, pack.id);
+                        option_rows::selection_row(
+                            p, &locale, &locale.text(pack.label), String::new(),
+                            Toggle::ChooseShader(pack.id), selected,
+                        );
+                    }
                 }
             });
-            commands
-                .entity(dialog.backdrop)
-                .insert((Button, Toggle::Back));
-            commands.entity(dialog.panel).insert(GraphicsDialog);
-        }
-        Toggle::HorizonList => {
-            let dialog = option_rows::selection_dialog(&mut commands, |p| {
-                for distance in HorizonDistance::ALL {
-                    let name = option_rows::distance_label(&locale, distance as i32);
-                    option_rows::selection_row(
-                        p,
-                        &locale,
-                        &name,
-                        String::new(),
-                        Toggle::ChooseHorizon(distance),
-                        false,
-                    );
-                }
-            });
-            commands
-                .entity(dialog.backdrop)
-                .insert((Button, Toggle::Back));
+            commands.entity(dialog.backdrop).insert((Button, Toggle::Back));
             commands.entity(dialog.panel).insert(GraphicsDialog);
         }
         Toggle::Section(section) => {
@@ -1404,7 +1400,7 @@ fn draw(
                         "ui-setting-fullscreen-enter"
                     }
                 }
-                Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_) => continue,
+                Toggle::Back | Toggle::Section(_) | Toggle::ChooseHorizon(_) | Toggle::ChooseShader(_) => continue,
             },
         };
         let value = locale.format(key, Some(&args));

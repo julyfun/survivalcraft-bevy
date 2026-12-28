@@ -106,11 +106,7 @@ pub fn client(app: &mut App) {
         });
     app.world_mut()
         .resource_mut::<sc_render::sky::ShadowRules>()
-        .register(sc_render::sky::ShadowRule {
-            option: SHADOWS,
-            enabled_value: ON,
-            when,
-        });
+        .register(&[(SHADERPACK, COMPLEX.id), (SHADOWS, ON)]);
 
     let (terrain, water, dome, clouds, sun_hide, horizon, volumetric) = {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();

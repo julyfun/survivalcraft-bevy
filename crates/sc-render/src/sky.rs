@@ -15,24 +15,19 @@ pub struct SkyLayer(pub u8);
 #[derive(Resource, Default)]
 pub struct Override(pub Option<Frame>);
 
-pub struct ShadowRule {
-    pub option: &'static str,
-    pub enabled_value: &'static str,
-    pub when: (&'static str, &'static str),
-}
+type Conditions = &'static [(&'static str, &'static str)];
 
 #[derive(Resource, Default)]
-pub struct ShadowRules(Vec<ShadowRule>);
+pub struct ShadowRules(Vec<Conditions>);
 
 impl ShadowRules {
-    pub fn register(&mut self, rule: ShadowRule) {
-        self.0.push(rule);
+    pub fn register(&mut self, conditions: Conditions) {
+        self.0.push(conditions);
     }
 
     pub fn active(&self, graphics: &sc_client::options::GraphicsOptions) -> bool {
-        self.0.iter().any(|r| {
-            graphics.is_selected(r.when.0, r.when.1)
-                && graphics.is_selected(r.option, r.enabled_value)
+        self.0.iter().any(|rule| {
+            rule.iter().all(|&(key, value)| graphics.is_selected(key, value))
         })
     }
 }

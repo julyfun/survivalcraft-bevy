@@ -280,15 +280,24 @@ impl GraphicsOptions {
         self.registered.contains_key(id) && self.selected(id).id == value
     }
 
+    pub fn choices(&self, id: &str) -> &[Choice] {
+        &self.registered[id].choices
+    }
+
+    pub fn select(&mut self, id: &str, value: &str) {
+        let slot = &self.registered[id];
+        assert!(slot.choices.iter().any(|choice| choice.id == value));
+        if slot.choices[slot.explicit_default.unwrap_or(0)].id == value {
+            self.overrides.remove(id);
+        } else {
+            self.overrides.insert(id.into(), value.into());
+        }
+    }
+
     pub fn cycle(&mut self, id: &str) {
         let (slot, index) = self.current(id);
         let next = (index + 1) % slot.choices.len();
-        if next == slot.explicit_default.unwrap_or(0) {
-            self.overrides.remove(id);
-        } else {
-            let value = slot.choices[next].id;
-            self.overrides.insert(id.into(), value.into());
-        }
+        self.select(id, slot.choices[next].id);
     }
 }
 

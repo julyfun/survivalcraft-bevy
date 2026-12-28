@@ -39,6 +39,8 @@ pub(super) fn install_client(_app: &mut bevy::app::App) {
     }
     #[cfg(feature = "complex")]
     _app.add_plugins(sc_complex::client);
+    #[cfg(feature = "village")]
+    _app.add_plugins(sc_village::client);
     #[cfg(feature = "worldmap")]
     _app.add_plugins(sc_worldmap::client);
     #[cfg(feature = "wind")]
@@ -60,6 +62,8 @@ pub(super) fn locale(
             sc_dawnlight::LOCALES,
             #[cfg(feature = "complex")]
             sc_complex::LOCALES,
+            #[cfg(feature = "village")]
+            sc_village::LOCALES,
             #[cfg(feature = "wind")]
             sc_wind::LOCALES,
             #[cfg(feature = "sniper-scope")]
@@ -74,6 +78,7 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
 
     const PLUGINS: &[&str] = &[
         "sc-complex",
+        "sc-village",
         "sc-dawnlight",
         "sc-modhost",
         "sc-sniper-scope",

@@ -1,0 +1,1 @@
+ui-shaderpack-village = Village

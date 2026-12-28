@@ -1,0 +1,19 @@
+[package]
+name = "sc-village"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy.workspace = true
+sc-client = { path = "../sc-client" }
+sc-render = { path = "../sc-render" }
+
+[lints]
+workspace = true

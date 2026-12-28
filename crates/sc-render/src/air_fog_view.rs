@@ -98,7 +98,8 @@ pub struct Presentation {
 }
 #[derive(Resource)]
 struct ShaderLibrary {
-    _handle: Handle<Shader>,
+    _fog: Handle<Shader>,
+    _sun: Handle<Shader>,
 }
 pub fn setup(
     mut commands: Commands,
@@ -114,7 +115,8 @@ pub fn setup(
         error!("Could not initialize the shared fog buffer: {error}");
     }
     commands.insert_resource(ShaderLibrary {
-        _handle: assets.load("shaders/world_fog.wesl"),
+        _fog: assets.load("shaders/world_fog.wesl"),
+        _sun: assets.load("shaders/terrain_sun.wesl"),
     });
 }
 fn sample(world: &Terrain, game: &Session, eye: Vec3, direction: Vec3, visibility: f32) -> Input {

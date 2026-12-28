@@ -17,6 +17,7 @@ members = [
     "crates/sc-validation",
     "crates/sc-dawnlight",
     "crates/sc-complex",
+    "crates/sc-village",
     "crates/sc-modhost",
     "crates/sc-wind",
     "crates/sc-sniper-scope",
@@ -107,9 +108,10 @@ required-features = ["server"]
 test = false
 
 [features]
-default = ["client", "dawnlight", "complex", "worldmap", "modhost", "sniper-scope"]
+default = ["client", "dawnlight", "complex", "village", "worldmap", "modhost", "sniper-scope"]
 dawnlight = ["client", "dep:sc-dawnlight"]
 complex = ["client", "dep:sc-complex"]
+village = ["client", "dep:sc-village"]
 worldmap = ["client", "dep:sc-worldmap"]
 modhost = ["dep:sc-modhost"]
 wind = ["dep:sc-wind"]
@@ -192,6 +194,7 @@ sc-ui-menu = { path = "crates/sc-ui-menu", optional = true }
 sc-validation = { path = "crates/sc-validation", optional = true }
 sc-dawnlight = { path = "crates/sc-dawnlight", optional = true }
 sc-complex = { path = "crates/sc-complex", optional = true }
+sc-village = { path = "crates/sc-village", optional = true }
 sc-worldmap = { path = "crates/sc-worldmap", optional = true }
 sc-modhost = { path = "crates/sc-modhost", optional = true }
 sc-wind = { path = "crates/sc-wind", optional = true }
