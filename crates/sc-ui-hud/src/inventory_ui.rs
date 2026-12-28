@@ -915,25 +915,19 @@ pub fn input(
             }
         }
     }
-    let split = gesture
-        .pressed
-        .as_mut()
-        .filter(|p| {
-            inventory_open
-                && !p.dragging
-                && p.attachment_host.is_none()
-                && p.source.count > 0
-                && time.elapsed_secs_f64() - p.since > 0.5
-        })
-        .map(|p| {
-            p.held = true;
-            p.from
-        });
-    if let Some(from) = split
-        && gesture.split != Some(from)
+    // The press already passed the pointer and slot checks, including Alt on the hotbar.
+    if let Some(press) = gesture.pressed.as_mut()
+        && !press.held
+        && !press.dragging
+        && press.attachment_host.is_none()
+        && press.source.count > 0
+        && time.elapsed_secs_f64() - press.since > 0.5
     {
-        gesture.split = Some(from);
-        click();
+        press.held = true;
+        let from = press.from;
+        if gesture.split.replace(from) != Some(from) {
+            click();
+        }
     }
     if gesture
         .split
@@ -1653,6 +1647,54 @@ mod tests {
                 ],
             );
             assert!(app.world().resource::<Gesture>().pressed.is_none());
+            assert_eq!(app.world().resource::<Client>().pending_intents().len(), 1);
+        }
+    }
+
+    #[test]
+    fn alt_hold_splits_a_closed_hotbar_stack_and_next_click_moves_one() {
+        for survival in [true, false] {
+            let (mut app, window) = playing_app(survival);
+            app.world_mut().spawn((
+                Cell(1),
+                ComputedNode { size: Vec2::splat(72.), ..default() },
+                UiGlobalTransform::from_xy(172., 500.),
+            ));
+            let moved = |x| WindowEvent::CursorMoved(CursorMoved {
+                window, position: Vec2::new(x, 500.), delta: None,
+            });
+            let button = |state| WindowEvent::MouseButtonInput(MouseButtonInput {
+                window, button: MouseButton::Left, state,
+            });
+            let down = || button(ButtonState::Pressed);
+            let up = || button(ButtonState::Released);
+
+            // Holding a gameplay click over a slot must not start an inventory gesture.
+            step(&mut app, [moved(100.), down()]);
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(550));
+            step(&mut app, []);
+            assert_eq!(app.world().resource::<Gesture>().split, None);
+            step(&mut app, [up()]);
+
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::AltLeft);
+            step(&mut app, [moved(100.), down()]);
+            assert_eq!(app.world().resource::<Gesture>().split, None);
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(550));
+            step(&mut app, []);
+            assert_eq!(app.world().resource::<Gesture>().split, Some(0));
+            step(&mut app, [up()]);
+            assert_eq!(app.world().resource::<Gesture>().split, Some(0));
+            assert!(app.world().resource::<Client>().pending_intents().is_empty());
+
+            step(&mut app, [moved(172.), down(), up()]);
+            let pending = app.world().resource::<Client>().pending_intents();
+            assert_eq!(pending.len(), 1);
+            assert!(matches!(pending.back(),
+                Some(Intent::InventoryMove { from: 0, to: 1, single: true, split: true, .. })
+                | Some(Intent::CreativeMove { from: 0, to: 1, single: true, split: true, .. })
+            ));
+            step(&mut app, [moved(100.), down(), up()]);
+            assert_eq!(app.world().resource::<Gesture>().split, None);
             assert_eq!(app.world().resource::<Client>().pending_intents().len(), 1);
         }
     }
