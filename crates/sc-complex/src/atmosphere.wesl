@@ -259,9 +259,9 @@ fn render_clouds(
     sun_dir: vec3<f32>,
     sun_power: f32,
     fog_linear: vec3<f32>,
-    sky_fog: f32,
     time: f32,
     pixel_xy: vec2<f32>,
+    segment: u32,
 ) -> vec4<f32> {
     if ray_dir.y <= 0.006 {
         return vec4<f32>(0.0);
@@ -304,7 +304,8 @@ fn render_clouds(
 
     var accum_rgb = vec3<f32>(0.0);
     var trans = 1.0;
-    for (var i = 0u; i < steps; i++) {
+    let first = segment * (steps / 4u);
+    for (var i = first; i < first + steps / 4u; i++) {
         let u = (f32(i) + jitter) * inv_steps;
         let s = u * (0.36 + 0.64 * u);
         let step_dt = march_len * inv_steps * (0.36 + 1.28 * u);
@@ -350,7 +351,21 @@ fn render_clouds(
             }
         }
     }
-    let coverage = 1.0 - trans;
+    return vec4<f32>(accum_rgb, 1.0 - trans);
+}
+
+fn composite_clouds(
+    eye: vec3<f32>,
+    ray_dir: vec3<f32>,
+    sun_dir: vec3<f32>,
+    sun_power: f32,
+    fog_linear: vec3<f32>,
+    sky_fog: f32,
+    clouds: vec4<f32>,
+) -> vec4<f32> {
+    let coverage = clouds.a;
+    let anchor_y = clamp(eye.y, 62.0, CLOUD_BASE_Y - 70.0);
+    let t_enter = (CLOUD_BASE_Y - anchor_y) / max(ray_dir.y, 0.006);
     if coverage <= 0.001 {
         return vec4<f32>(0.0);
     }
@@ -361,7 +376,7 @@ fn render_clouds(
     if final_alpha <= 0.001 {
         return vec4<f32>(0.0);
     }
-    let unpremul = accum_rgb / max(coverage, 1e-4);
+    let unpremul = clouds.rgb / max(coverage, 1e-4);
     let sky_bg = mix(sky_gradient(fog_linear, fog_linear, ray_dir, sun_dir, sun_power), fog_linear, fog_w);
     let blended = mix(sky_bg, unpremul, exp(-t_enter * 0.000075));
     return vec4<f32>(blended * final_alpha, final_alpha);
