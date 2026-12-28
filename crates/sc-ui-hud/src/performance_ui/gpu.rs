@@ -1,19 +1,20 @@
-//! WebGPU permits timestamp writes at pass boundaries. Bracket Bevy's render
+//! Use pass boundaries for timestamps on both native and WebGPU. Bracket render
 //! command buffers with empty compute passes, and map one sample at a time.
-use sc_client::options::Options;
 use bevy::{
     diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic},
     platform::time::Instant,
     prelude::*,
     render::{
         Extract, ExtractSchedule, RenderApp, RenderStartup,
-        renderer::{PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems},
+        renderer::{
+            PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
+        },
     },
 };
+use sc_client::options::Options;
 use std::{
-    cell::Cell,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -24,12 +25,12 @@ use wgpu::{
     QuerySetDescriptor, QueryType,
 };
 
-const GPU_FRAME: DiagnosticPath = DiagnosticPath::const_new("render/web/elapsed_gpu");
+pub(super) const GPU_FRAME: DiagnosticPath = DiagnosticPath::const_new("render/frame_ms");
 const SAMPLE_BYTES: u64 = 16;
 
-thread_local! {
-    static GPU_MS: Cell<Option<f64>> = const { Cell::new(None) };
-}
+// Mapping can complete on a different thread from the main world.
+#[derive(Resource, Clone, Default)]
+struct Sample(Arc<Mutex<Option<f64>>>);
 
 #[derive(Resource, Default)]
 struct Enabled(bool);
@@ -45,17 +46,20 @@ struct Timer {
 }
 
 pub fn install(app: &mut App) {
-    app.register_diagnostic(Diagnostic::new(GPU_FRAME).with_suffix("ms"))
+    let sample = Sample::default();
+    app.insert_resource(sample.clone())
+        .register_diagnostic(Diagnostic::new(GPU_FRAME).with_suffix("ms"))
         .add_systems(PreUpdate, publish);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
+            .insert_resource(sample)
             .init_resource::<Enabled>()
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init)
             .add_systems(
                 RenderGraph,
                 (
-                    begin.in_set(RenderGraphSystems::Begin),
+                    begin.before(RenderGraphSystems::Begin),
                     end.after(RenderGraphSystems::Render)
                         .before(RenderGraphSystems::Submit),
                 ),
@@ -130,6 +134,8 @@ fn end(
     timer: Option<ResMut<Timer>>,
     device: Res<RenderDevice>,
     mut buffers: ResMut<PendingCommandBuffers>,
+    queue: Res<RenderQueue>,
+    sample: Res<Sample>,
 ) {
     let Some(mut timer) = timer else { return };
     if !std::mem::take(&mut timer.sampling) {
@@ -139,19 +145,18 @@ fn end(
     mark(&mut encoder, &timer.queries, 1);
     encoder.resolve_query_set(&timer.queries, 0..2, &timer.resolve, 0);
     encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.readback, 0, SAMPLE_BYTES);
+    let period = queue.get_timestamp_period();
+    let result_ms = sample.0.clone();
     let readback = timer.readback.clone();
     let pending = timer.pending.clone();
     pending.store(true, Ordering::Relaxed);
     encoder.map_buffer_on_submit(&timer.readback, MapMode::Read, .., move |result| {
         if result.is_ok()
             && let Ok(range) = readback.slice(..).get_mapped_range()
-            && let Ok(bytes) = <[u8; 16]>::try_from(&range[..])
+            && let ([start, end], []) = range.as_chunks::<8>()
+            && let Ok(mut sample) = result_ms.lock()
         {
-            let (timestamps, _) = bytes.as_chunks::<8>();
-            let ns =
-                u64::from_le_bytes(timestamps[1]).checked_sub(u64::from_le_bytes(timestamps[0]));
-            // WebGPU specifies one nanosecond per timestamp tick.
-            GPU_MS.set(ns.map(|ns| ns as f64 / 1e6));
+            *sample = elapsed_ms(*start, *end, period);
         }
         readback.unmap();
         pending.store(false, Ordering::Relaxed);
@@ -159,8 +164,21 @@ fn end(
     buffers.push_encoder(encoder, "end frame timing");
 }
 
-fn publish(mut diagnostics: Diagnostics) {
-    if let Some(ms) = GPU_MS.take() {
+fn elapsed_ms(start: [u8; 8], end: [u8; 8], period_ns: f32) -> Option<f64> {
+    let ticks = u64::from_le_bytes(end).checked_sub(u64::from_le_bytes(start))?;
+    Some(ticks as f64 * f64::from(period_ns) / 1e6)
+}
+
+fn publish(sample: Res<Sample>, mut diagnostics: Diagnostics) {
+    if let Some(ms) = sample.0.lock().ok().and_then(|mut value| value.take()) {
         diagnostics.add_measurement(&GPU_FRAME, || ms);
     }
+}
+
+#[test]
+fn elapsed_uses_device_tick_period_and_rejects_reversed_timestamps() {
+    let start = (1u64 << 60).to_le_bytes();
+    let end = ((1u64 << 60) + 5_000_000).to_le_bytes();
+    assert_eq!(elapsed_ms(start, end, 0.5), Some(2.5));
+    assert_eq!(elapsed_ms(end, start, 1.), None);
 }

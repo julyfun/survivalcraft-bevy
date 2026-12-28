@@ -14,8 +14,7 @@ use bevy::{
 };
 use std::fmt::Write;
 mod memory;
-#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-pub mod web;
+pub mod gpu;
 
 const CORNER_PADDING: &str = "     ";
 pub const GPU_SAMPLE_MAX_AGE_SECS: f32 = 2.5;
@@ -155,50 +154,24 @@ pub fn draw(
     }
 }
 
-/// Sum outermost disjoint spans only; ancestors already include nested passes.
-pub fn gpu_total(rows: &[(String, f64)]) -> Option<f64> {
-    let mut spans: Vec<_> = rows
-        .iter()
-        .filter_map(|(path, time)| {
-            path.strip_suffix("/elapsed_gpu")
-                .filter(|_| time.is_finite() && *time >= 0.)
-                .map(|name| (name, *time))
-        })
-        .collect();
-    if spans.is_empty() {
-        return None;
-    }
-    // Sort by path components so a parent's entire subtree is contiguous,
-    // including when sibling names contain spaces or punctuation. Icon warmup
-    // can produce thousands of spans; never compare every pair of spans.
-    spans.sort_unstable_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));
-    let mut root: Option<&str> = None;
-    let mut total = 0.;
-    for (name, time) in spans {
-        if root.is_some_and(|parent| {
-            name == parent
-                || name
-                    .strip_prefix(parent)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        }) {
-            continue;
+// Use the same refresh window for both costs and the frame budget. A single
+// long frame can otherwise dominate the exponentially smoothed frame time.
+fn recent_average(diagnostic: &bevy::diagnostic::Diagnostic) -> Option<f64> {
+    let now = Instant::now();
+    let mut sum = 0.;
+    let mut count = 0;
+    for sample in diagnostic.measurements() {
+        if now.duration_since(sample.time) < std::time::Duration::from_secs(1) && sample.value.is_finite() {
+            sum += sample.value;
+            count += 1;
         }
-        root = Some(name);
-        total += time;
     }
-    Some(total)
+    (count > 0).then(|| sum / f64::from(count))
 }
+
+/// Only whole-frame samples count. Per-pass diagnostics can overlap or omit draws.
 pub fn gpu_time(diagnostics: &DiagnosticsStore) -> Option<f64> {
-    gpu_total(
-        &diagnostics
-            .iter()
-            .filter_map(|d| {
-                let m = d.measurement()?;
-                (m.time.elapsed().as_secs_f32() < GPU_SAMPLE_MAX_AGE_SECS)
-                    .then(|| (d.path().to_string(), m.value))
-            })
-            .collect::<Vec<_>>(),
-    )
+    recent_average(diagnostics.get(&gpu::GPU_FRAME)?)
 }
 
 fn usage_label(ms: Option<f64>, frame_ms: Option<f64>) -> String {
@@ -272,12 +245,11 @@ pub fn update(
     } else if now >= timing.next {
         timing.next = now + 1.;
         timing.memory.sample(now, render_device.as_deref());
-        let fps = diagnostics
-            .get(&FrameTimeDiagnosticsPlugin::FPS)
-            .and_then(bevy::diagnostic::Diagnostic::smoothed);
         let frame_ms = diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-            .and_then(bevy::diagnostic::Diagnostic::smoothed);
+            .and_then(recent_average)
+            .filter(|ms| *ms > 0.);
+        let fps = frame_ms.map(|ms| 1000. / ms);
         let gpu = gpu_time(&diagnostics);
         let whole = |n: Option<f64>| n.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"));
         let mut value = format!(
@@ -371,18 +343,25 @@ fn fps_suffix_reserves_five_space_advances() {
     );
 }
 
-#[cfg(test)]
 #[test]
-fn gpu_time_excludes_nested_passes_and_never_invents_missing_measurements() {
-    assert_eq!(gpu_total(&[]), None);
-    assert_eq!(
-        gpu_total(&[
-            ("render/main/elapsed_gpu".into(), 4.),
-            ("render/main/opaque/elapsed_gpu".into(), 3.),
-            ("render/main alpha/elapsed_gpu".into(), 0.),
-            ("render/shadows/elapsed_gpu".into(), 2.),
-            ("render/main/elapsed_cpu".into(), 99.)
-        ]),
-        Some(6.)
-    );
+fn gpu_time_requires_a_recent_whole_frame() {
+    use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement, DiagnosticPath};
+    let mut store = DiagnosticsStore::default();
+    let now = Instant::now();
+    let mut pass = Diagnostic::new(DiagnosticPath::new("render/main/elapsed_gpu"));
+    pass.add_measurement(DiagnosticMeasurement { time: now, value: 0.1 });
+    store.add(pass);
+    assert_eq!(gpu_time(&store), None);
+
+    let mut frame = Diagnostic::new(gpu::GPU_FRAME);
+    frame.add_measurement(DiagnosticMeasurement {
+        time: now - std::time::Duration::from_secs(3),
+        value: 99.,
+    });
+    assert_eq!(recent_average(&frame), None);
+    for value in [2., 4.] {
+        frame.add_measurement(DiagnosticMeasurement { time: now, value });
+    }
+    store.add(frame);
+    assert_eq!(gpu_time(&store), Some(3.));
 }

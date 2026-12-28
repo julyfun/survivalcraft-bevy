@@ -484,9 +484,6 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     profile.install(&mut app);
-    #[cfg(not(all(target_os = "android", feature = "android-profile")))]
-    app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
-        .add_systems(Last, performance_ui::sample_gpu_for_overlay);
     #[cfg(target_os = "android")]
     {
         use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};

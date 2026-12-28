@@ -287,8 +287,7 @@ pub(super) fn install(
         .get_resource_or_insert_with(|| water_view_ui::Audit::new(false, false, false));
     app.init_resource::<blast_view::SoundChoices>();
     animated_texture::install(app);
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    performance_ui::web::install(app);
+    performance_ui::gpu::install(app);
     item_icons::install(app);
     app.world_mut()
         .get_resource_or_insert_with(|| behavior_ui::CaptureInput(false));
