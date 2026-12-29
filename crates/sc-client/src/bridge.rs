@@ -436,3 +436,55 @@ mod poke_phase_tests {
         assert_eq!(cancelled.advance(0., sc_world::protocol::DT * 0.25), 0.);
     }
 }
+
+/// Sample a replicated swing on the render clock. Never predict a new attack.
+#[derive(Default)]
+pub(crate) struct SwingClock {
+    received: f32,
+    elapsed: f32,
+}
+
+impl SwingClock {
+    pub fn sample(
+        &mut self,
+        view: Option<sc_world::slash::View>,
+        dt: f32,
+    ) -> Option<sc_world::slash::View> {
+        let Some(mut view) = view else {
+            *self = Self::default();
+            return None;
+        };
+        if view.elapsed < self.received || self.elapsed == 0. && view.elapsed > 0. {
+            self.elapsed = view.elapsed;
+        } else {
+            self.elapsed =
+                (self.elapsed + dt).clamp(view.elapsed, view.elapsed + 2. * sc_world::protocol::DT);
+        }
+        self.received = view.elapsed;
+        view.elapsed = self.elapsed.min(view.clip.duration);
+        Some(view)
+    }
+}
+
+#[test]
+fn swing_clock_moves_between_packets_and_stops_on_cancel() {
+    use sc_world::slash::{Clip, View};
+    let mut clock = SwingClock::default();
+    let mut view = View {
+        clip: Clip::parse(include_bytes!("../../../assets/actions/machete.json")).unwrap(),
+        elapsed: 0.15,
+        pitch: 0.,
+        yaw: 0.,
+    };
+    let mut now = clock.sample(Some(view), 0.).unwrap().elapsed;
+    for _ in 0..6 {
+        let next = clock.sample(Some(view), 1. / 120.).unwrap().elapsed;
+        assert!(next > now);
+        now = next;
+    }
+    assert_eq!(clock.sample(Some(view), 0.).unwrap().elapsed, now);
+    assert!(clock.sample(Some(view), 1.).unwrap().elapsed <= 0.15 + 2. / 30.);
+    view.elapsed = 0.03;
+    assert_eq!(clock.sample(Some(view), 0.01).unwrap().elapsed, 0.03);
+    assert!(clock.sample(None, 0.).is_none());
+}

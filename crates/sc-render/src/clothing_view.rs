@@ -1027,7 +1027,8 @@ fn leg_pose(
     let standing = Quat::from_rotation_x(-swing * a.travel.y + 0.75 * a.seated + split)
         * Quat::from_rotation_z(side * ((a.leg * a.travel.x).max(0.) * 0.56 + 0.5 * a.seated));
     let knee = origin.with_y(KNEE);
-    let flex = (0.22 + 0.26 * a.stride) * (side * a.phase.cos()).max(0.) * a.stride;
+    let recovery = (side * (a.phase + 0.4).cos()).max(0.);
+    let flex = (0.18 + 0.49 * a.stride) * recovery * a.stride;
     let flex = flex.lerp(0.35, air) * (1. - a.seated) * (1. - fold);
     let swing = standing.slerp(Quat::IDENTITY, fold);
     let upper_swing = swing * Quat::from_rotation_x(flex);
@@ -1074,10 +1075,11 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
     let motion = a.stride * fold;
     let shift = a.phase.cos() * a.stride;
     let bounce = shift * shift;
-    let hip = sc_world::slash::hip(fold) + Vec3::new(0.028 * shift, 0.011 * bounce, 0.);
+    let lift = 0.045 * (a.phase.sin() * a.stride).powi(2) * (1. - fold);
+    let hip = sc_world::slash::hip(fold) + Vec3::new(0.028 * shift, lift, 0.);
     let slash = a.slash;
     let work = a.dig * (1. - slash.weight);
-    let lean = (1. - fold) * (0.15 * a.stride.powi(2) * a.travel.y - 0.18 * work);
+    let lean = (1. - fold) * (0.22 * a.stride.powi(2) * a.travel.y - 0.18 * work);
     let twist = Quat::from_rotation_y(0.11 * shift + 0.24 * work)
         .slerp(Quat::from_rotation_y(slash.turn), slash.weight);
     let body = joint(

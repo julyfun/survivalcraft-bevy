@@ -114,6 +114,7 @@ pub struct Client {
     shared_map_chunks: Vec<SharedMapChunk>,
     map_changes: Option<VecDeque<IVec2>>,
     pub avatar: Option<AvatarTarget>,
+    pub swing: Option<sc_world::slash::View>,
     pub creatures: Vec<CreatureView>,
     creature_wire: sc_world::protocol::creature::Receiver,
     entity_wire: sc_world::protocol::entity::Receiver,
@@ -298,6 +299,7 @@ impl Client {
             shared_map_chunks: Vec::new(),
             map_changes: None,
             avatar: None,
+            swing: None,
             creatures: Vec::new(),
             creature_wire: Default::default(),
             entity_wire: Default::default(),
@@ -2617,7 +2619,6 @@ impl AvatarAngles {
             head: self.head.lerp(target.head, blend),
             hand1: self.hand1.lerp(target.hand1, blend),
             hand2: self.hand2.lerp(target.hand2, blend),
-            leg: self.leg.lerp(target.leg, blend),
             vertical: self.vertical.lerp(target.vertical, blend),
             dig: self.dig.lerp(target.dig, blend),
             seated: self.seated.lerp(target.seated, blend),
@@ -2637,6 +2638,7 @@ pub struct AvatarPose {
     yaw: Quat,
     fall: f32,
     poking: crate::bridge::PokePhase,
+    swing: crate::bridge::SwingClock,
     held: u32,
     pub angles: AvatarAngles,
     hand_offset: Vec3,
@@ -2650,6 +2652,7 @@ impl AvatarPose {
             yaw: Quat::from_rotation_y(target.yaw),
             fall: 0.,
             poking: crate::bridge::PokePhase::new(target.poking),
+            swing: default(),
             held: target.visible_held(),
             angles: AvatarAngles::world(target, t, 0., 0., target.poking, Vec2::ZERO),
             hand_offset: Vec3::from_array(target.hand_offset),
@@ -2657,7 +2660,7 @@ impl AvatarPose {
         }
     }
 
-    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32, local: bool) -> Transform {
+    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32, drive: Option<Vec3>) -> Transform {
         use std::f32::consts::TAU;
 
         self.poking.advance(target.poking, dt);
@@ -2672,23 +2675,38 @@ impl AvatarPose {
         let previous = self.feet;
         let next = target.feet();
         let teleported = previous.distance_squared(next) > 16.;
-        self.feet = if local || teleported || target.mount.is_some() {
+        self.feet = if drive.is_some() || teleported || target.mount.is_some() {
             next
         } else {
             previous.lerp(next, blend)
         };
-        let facing = Quat::from_rotation_y(target.yaw);
-        self.yaw = if local { facing } else { self.yaw.slerp(facing, blend) };
-        let distance = if !teleported && target.on_foot() {
-            (self.feet - previous).xz().length()
+        let step = if !teleported && target.on_foot() {
+            drive.map_or(self.feet - previous, |v| v * dt).with_y(0.)
         } else {
-            0.
+            Vec3::ZERO
         };
-        let fold = locomotion::crouch_weight(target.ground_crouch());
+        let distance = step.length();
         let speed = distance / dt.max(0.001);
-        // Short steps follow distance up to the full crouch cadence.
-        let cycles = (distance / 0.42).min(1.54 * dt);
-        let phase = (self.angles.phase + (distance * 4.).lerp(cycles * TAU, fold)).rem_euclid(TAU);
+        let facing = Quat::from_rotation_y(target.yaw);
+        if teleported || !target.on_foot() {
+            self.yaw = self.yaw.slerp(facing, blend);
+        } else if let Some(swing) = target.slash {
+            self.yaw = self
+                .yaw
+                .rotate_towards(Quat::from_rotation_y(swing.yaw), 24. * dt);
+        } else if target.aim_hand > 0. || target.poking > 0. {
+            self.yaw = self.yaw.rotate_towards(facing, 16. * dt);
+        } else if speed > 0.15 {
+            let heading = (-step.x).atan2(-step.z);
+            self.yaw = self
+                .yaw
+                .rotate_towards(Quat::from_rotation_y(heading), 11. * dt);
+        }
+        let fold = locomotion::crouch_weight(target.ground_crouch());
+        // Lengthen the stride as a walk becomes a run.
+        let cycles = (distance * 0.48).min((0.78 + 0.18 * speed).min(1.85) * dt);
+        let crouched = (distance / 0.42).min(1.54 * dt);
+        let phase = (self.angles.phase + TAU * cycles.lerp(crouched, fold)).rem_euclid(TAU);
         let stride = self
             .angles
             .stride
@@ -2698,7 +2716,7 @@ impl AvatarPose {
         } else {
             0.
         };
-        let step = (self.yaw.inverse() * (self.feet - previous)).xz();
+        let step = (self.yaw.inverse() * step).xz();
         let travel = if distance > 0. {
             self.angles.travel.lerp(step.normalize_or_zero(), blend)
         } else {
@@ -2746,7 +2764,8 @@ impl AvatarPose {
 pub fn avatars(
     mut commands: Commands,
     game: Res<Session>,
-    client: Res<Client>,
+    mut client: ResMut<Client>,
+    mut swing: Local<crate::bridge::SwingClock>,
     time: Res<Time>,
     seats: crate::camera_motion::Seats,
     eyes: Query<&Transform, (With<Player>, Without<PlayerAvatar>)>,
@@ -2762,7 +2781,10 @@ pub fn avatars(
         .iter()
         .map(|view| (view.id, AvatarTarget::from(view)))
         .collect();
+    // Keep the local clock running when the world model is hidden.
+    client.swing = swing.sample(client.avatar.and_then(|a| a.slash), dt);
     if let Some(mut own) = client.visible_own_avatar(&game) {
+        own.slash = client.swing;
         own.held = game.held().unwrap_or(0);
         if game.external_camera()
             && client.active_scope(&game).is_none()
@@ -2785,8 +2807,20 @@ pub fn avatars(
         }
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
-        if let Some(target) = targets.remove(&id.0) {
-            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0), id.0 == client.id);
+        if let Some(mut target) = targets.remove(&id.0) {
+            if id.0 != client.id {
+                target.slash = pose.swing.sample(target.slash, dt);
+            }
+            let drive = (id.0 == client.id && game.external_camera()).then(|| {
+                if client.prediction.driving()
+                    && let Some(motion) = client.prediction.walk_motion(dt)
+                {
+                    motion.velocity - motion.standing_velocity
+                } else {
+                    (target.feet() - pose.feet) / dt.max(0.001)
+                }
+            });
+            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0), drive);
             if target.rowing != 0 && !target.dead {
                 pose.angles.row(target.rowing, game.game_time);
             }
@@ -2860,6 +2894,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
         .find(|(id, _, _)| id.0 == 2)
         .unwrap();
     assert!(gait.angles.leg.abs() > 0.1);
+    assert!((gait.yaw * Vec3::NEG_Z).x > 0.);
     for _ in 0..10 {
         app.update();
     }
@@ -2915,9 +2950,9 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     assert!(is_tcp_io(&worker));
 }
 
-#[test]
-fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
-    let mut remote = RemotePlayerView {
+#[cfg(test)]
+fn armed_peer() -> RemotePlayerView {
+    RemotePlayerView {
         rowing: 0,
         riding: None,
         id: 2,
@@ -2943,7 +2978,37 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
             hand_rotation: [0.1, 0.2, 0.3],
         }),
         clothes_layers: Default::default(),
-    };
+    }
+}
+
+#[test]
+fn avatar_turns_with_travel_and_keeps_idle_heading() {
+    let mut remote = armed_peer();
+    remote.poking = 0.;
+    remote.aim = None;
+    for fps in [20, 60, 144] {
+        let dt = 1. / fps as f32;
+        let mut target = AvatarTarget::from(&remote);
+        let mut pose = AvatarPose::new(target, 0.);
+        target.yaw = 2.;
+        pose.advance(target, dt, 0., Some(Vec3::ZERO));
+        assert_eq!(pose.yaw, Quat::IDENTITY);
+        for direction in [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
+            for _ in 0..fps / 2 {
+                let old = pose.yaw;
+                pose.advance(target, dt, 0., Some(direction * 5.));
+                assert!(old.angle_between(pose.yaw) <= 11. * dt + 1e-4);
+            }
+            assert!((pose.yaw * Vec3::NEG_Z).abs_diff_eq(direction, 1e-4));
+        }
+        let cycles = pose.angles.phase / std::f32::consts::TAU;
+        assert!((cycles - 0.36).abs() < 0.001);
+    }
+}
+
+#[test]
+fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
+    let mut remote = armed_peer();
     let target = AvatarTarget::from(&remote);
     let mut pose = AvatarPose::new(target, 0.);
     assert_eq!(pose.held(), remote.held);
@@ -2952,7 +3017,7 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     assert!(rest.hand2.x > 1. && rest.hand1.x > 1. && rest.hand1.y < 0.);
 
     remote.health = 0.;
-    pose.advance(AvatarTarget::from(&remote), 0.1, 0., false);
+    pose.advance(AvatarTarget::from(&remote), 0.1, 0., None);
     assert_eq!(pose.held(), 0);
     assert_eq!(pose.angles.head, Vec2::ZERO);
     assert_eq!(pose.angles.hand1, Vec3::ZERO);

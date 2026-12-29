@@ -604,6 +604,7 @@ pub fn update(
         0.
     };
     let amount = sc_client::bridge::poke_amount(aim_pose.poke.advance(game.poking, dt));
+    let swing = client.swing;
     let lag = aim_pose.look_lag(camera.rotation, show_model && !loading, dt);
     let bob = bobbing(player, &client);
     if show_model && value.is_none() {
@@ -668,9 +669,7 @@ pub fn update(
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_2 * amount);
         let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
         let local = if let Some(model) = baked.filter(|_| sc_world::slash::machete(v)) {
-            let slash = client
-                .avatar
-                .and_then(|target| target.slash)
+            let slash = swing
                 .map(|view| {
                     let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
                     let mut pose = view.pose(yaw);
