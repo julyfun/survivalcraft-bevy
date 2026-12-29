@@ -699,6 +699,92 @@ fn boat_placement_uses_the_surface_hit_and_respects_inventory_and_limit() {
     }
 }
 
+fn iron_armor(wear: u32) -> sc_world::clothing::State {
+    let mut armor = sc_world::clothing::State::new(42);
+    for piece in [10, 3, 4, 9] {
+        let value = sc_world::item_damage::set(203 | (piece << 14), wear);
+        armor.process_clothing(value, 1);
+    }
+    armor
+}
+
+#[test]
+fn creative_machete_musket_and_thrown_spear_wear_villager_armor() {
+    let loaded_musket = 212 | (15 << 14);
+    for weapon in [124, loaded_musket, 82] {
+        let (mut world, mut actor) = fixture(weapon);
+        world.set_survival(false);
+        world.time_mut().calendar.game_time = 3.;
+        actor.view.inventory.enable_creative();
+        let eye = Vec3::from_array(actor.view.position);
+        let offset = if sc_world::slash::machete(weapon) {
+            actor.input.fire_weapon = true;
+            Vec3::NEG_Z * 1.4
+        } else {
+            actor.weapon.binding = Some((0, weapon));
+            actor.weapon.direction = Vec3::NEG_Z;
+            actor.weapon.state.start = Some(0.);
+            Vec3::new(0.35, 0., -3.)
+        };
+        add_resident(&mut world, actor);
+        let target = world.spawn_villager(eye + offset).unwrap();
+        world
+            .configure_player(target, |a| a.clothing = Some(iron_armor(0)))
+            .unwrap();
+        for _ in 0..20 {
+            world.run_authority_tick().unwrap();
+        }
+        let villager = world.player(target).unwrap();
+        let layers = &villager.view.clothes.layers;
+        assert!(
+            layers
+                .iter()
+                .flatten()
+                .any(|&v| sc_world::item_damage::get(v) > 0),
+            "weapon {weapon}"
+        );
+        assert_eq!(villager.view.health, 1.);
+    }
+}
+
+#[test]
+fn ownerless_bullets_break_worn_villager_armor_but_spare_creative_players() {
+    let (mut world, actor) = fixture(124);
+    world.set_survival(false);
+    let eye = Vec3::from_array(actor.view.position);
+    add_resident(&mut world, actor);
+    let target = world.spawn_villager(eye + 3. * Vec3::X).unwrap();
+    // Each worn piece can absorb 75 of the bullet's 80 power.
+    let armor = iron_armor(4);
+    for (id, speed) in [(1, -120.), (target, 120.)] {
+        world
+            .configure_player(id, |a| a.clothing = Some(armor.clone()))
+            .unwrap();
+        let bullet = sc_world::explosions::Debris {
+            value: 214,
+            position: (eye + 1.5 * Vec3::X).to_array(),
+            velocity: [speed, 0., 0.],
+            angular: [0.; 3],
+            stop: 1,
+            incendiary: false,
+            trail: None,
+        };
+        world.add_projectile(bullet, 0., None).unwrap();
+    }
+    world.run_authority_tick().unwrap();
+    let human = world.player(1).unwrap();
+    // Even a protected hit rolls a body slot. A missed shot would leave this unchanged.
+    assert_ne!(
+        human.clothing.as_ref().unwrap().random.state(),
+        armor.random.state()
+    );
+    assert_eq!(human.view.clothes.layers, armor.layers);
+    assert_eq!(human.view.health, 1.);
+    let villager = world.player(target).unwrap();
+    assert_eq!(villager.view.clothes.layers.iter().flatten().count(), 3);
+    assert!(0. < villager.view.health && villager.view.health < 1.);
+}
+
 #[test]
 fn moving_machete_sweeps_two_wolves_and_wears_once() {
     let (mut world, mut actor) = fixture(124);

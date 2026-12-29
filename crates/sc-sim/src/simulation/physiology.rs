@@ -412,7 +412,9 @@ fn process_gear(
                         .clothing
                         .as_mut()
                         .ok_or("Player clothing is missing")?;
-                    let (power, changes) = state.armor(power, !rules.survival);
+                    let invulnerable =
+                        life::invulnerable(BodyId::Player(request.player), rules.survival);
+                    let (power, changes) = state.armor(power, invulnerable);
                     events.clothing.push(ClothingEffect {
                         player: request.player,
                         position: body.body.position,

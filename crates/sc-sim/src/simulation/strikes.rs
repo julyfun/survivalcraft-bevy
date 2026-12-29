@@ -222,6 +222,7 @@ fn process(
             }
             let profile = catalog.creatures.health_of(template);
             let resilience = profile.attack;
+            let invulnerable = life::invulnerable(request.target, rules.survival);
             let mut power = request.power;
             if power > 0.
                 && let BodyId::Player(id) = request.target
@@ -233,7 +234,7 @@ fn process(
                     .clothing
                     .as_mut()
                     .ok_or("Strike clothing is missing")?;
-                let (remaining, effects) = clothing.armor(power, !rules.survival);
+                let (remaining, effects) = clothing.armor(power, invulnerable);
                 report.clothing = Some(physiology::ClothingEffect {
                     player: id,
                     position: physical.body.position,
@@ -254,7 +255,6 @@ fn process(
                         )
                         .resilience;
             }
-            let invulnerable = life::invulnerable(request.target, rules.survival);
             let mut target = kernel::Target {
                 health: health.health,
                 invulnerable,
