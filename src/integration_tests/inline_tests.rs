@@ -502,7 +502,8 @@ mod tests {
                     &world,
                     &input,
                     now + Duration::from_millis(40),
-                    Some(Vec3::ZERO)
+                    Some(Vec3::ZERO),
+                    Link::Remote,
                 )
                 .is_none()
         );
@@ -516,7 +517,8 @@ mod tests {
                     &world,
                     &input,
                     now + Duration::from_millis(80),
-                    Some(Vec3::ZERO)
+                    Some(Vec3::ZERO),
+                    Link::Remote,
                 )
                 .is_some()
         );
@@ -559,32 +561,159 @@ mod tests {
             jump: true,
             ..Input::default()
         };
-        p.advance(&world, &edge, at(29), Some(Vec3::ZERO));
+        p.advance(&world, &edge, at(29), Some(Vec3::ZERO), Link::Remote);
         let partial = p.accumulator;
         p.reconcile(seed.clone(), &world, at(29), false, 0.);
         assert_eq!(p.accumulator, partial);
         seed.frame += 1;
         p.reconcile(seed.clone(), &world, at(29), false, 0.);
         let idle = Input::default();
-        p.advance(&world, &idle, at(35), Some(Vec3::ZERO));
+        p.advance(&world, &idle, at(35), Some(Vec3::ZERO), Link::Remote);
         assert_eq!(p.last_steps(), 0);
-        p.advance(&world, &idle, at(64), Some(Vec3::ZERO));
+        p.advance(&world, &idle, at(64), Some(Vec3::ZERO), Link::Remote);
         assert_eq!(p.last_steps(), 1);
         assert!(p.steps[0].input.jump);
-        p.advance(&world, &idle, at(98), Some(Vec3::ZERO));
+        p.advance(&world, &idle, at(98), Some(Vec3::ZERO), Link::Remote);
         assert!(!p.steps[1].input.jump);
 
         seed.input_frame = p.frame();
         seed.frame = p.frame() + 3;
         p.reconcile(seed.clone(), &world, at(211), false, 0.);
-        p.advance(&world, &idle, at(211), Some(Vec3::ZERO));
+        p.advance(&world, &idle, at(211), Some(Vec3::ZERO), Link::Remote);
         assert_eq!(p.last_steps(), 1);
-        p.advance(&world, &edge, at(240), Some(Vec3::ZERO));
+        p.advance(&world, &edge, at(240), Some(Vec3::ZERO), Link::Remote);
         seed.frame = p.frame() + 1;
         p.reconcile(seed, &world, at(241), false, 0.);
-        p.advance(&world, &idle, at(246), Some(Vec3::ZERO));
+        p.advance(&world, &idle, at(246), Some(Vec3::ZERO), Link::Remote);
         assert_eq!(p.last_steps(), 1);
-        assert!(p.steps[0].input.jump);
+        let latest = p.steps.back().unwrap();
+        assert_eq!(latest.frame, p.frame());
+        assert!(latest.input.jump);
+    }
+
+    #[test]
+    fn local_flight_waits_for_physics_without_losing_the_stop_command() {
+        let (world, mut seed) = scene();
+        seed.flying = true;
+        seed.allow_flight = true;
+        let start = Instant::now();
+        let mut p = Prediction::default();
+        p.reconcile(seed.clone(), &world, start, true, 0.);
+        let forward = Input { active: true, axes: [0., 0., -1.], ..Default::default() };
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut eye = p.current;
+        for ms in (10..=700).step_by(10) {
+            let next = p.advance(&world, &forward, at(ms), Some(eye), Link::Local).unwrap();
+            assert!(next.z <= eye.z);
+            eye = next;
+        }
+        assert!(p.driving() && !p.paces_input(Link::Local));
+        assert_eq!(p.frame() - seed.frame, 3);
+        assert_eq!(eye, p.current);
+        let stop = Input { active: true, prediction_frame: p.frame(), ..Default::default() };
+        p.refresh_controls(&stop);
+        seed.frame += 1;
+        seed.input_frame = stop.prediction_frame;
+        p.reconcile(seed.clone(), &world, at(701), false, 0.);
+        assert_eq!(p.current.z, seed.body.position[2]);
+        p.advance(&world, &stop, at(710), Some(eye), Link::Local);
+        assert!(p.paces_input(Link::Local));
+        assert_eq!(p.last_steps(), 1);
+    }
+
+    #[test]
+    fn local_flight_under_sustained_overload_stays_with_authority_when_braking() {
+        let (mut world, mut seed) = scene();
+        for x in -1..=1 {
+            for z in -6..-1 {
+                world.ensure(IVec2::new(x, z));
+            }
+        }
+        seed.flying = true;
+        seed.allow_flight = true;
+        seed.body.position[1] = 110.;
+        let start = Instant::now();
+        let mut p = Prediction::default();
+        p.reconcile(seed.clone(), &world, start, true, 0.);
+        let mut eye = p.current;
+        let mut furthest = eye.z;
+        let mut input = Input { active: true, axes: [0., 0., -1.], ..Default::default() };
+        // Render at 120 Hz, simulate at 15 Hz, and release between ticks.
+        for frame in 1..=960 {
+            if frame == 611 {
+                input.axes = [0.; 3];
+            }
+            let now = start + Duration::from_secs_f64(frame as f64 / 120.);
+            eye = p.advance(&world, &input, now, Some(eye), Link::Local).unwrap();
+            furthest = furthest.min(eye.z);
+            assert!(eye.z - furthest < 0.1, "retreat at {frame}: {eye:?} vs {furthest}");
+            assert!(p.frame() <= seed.frame + 3);
+            if frame % 8 == 0 {
+                input.prediction_frame = p.frame();
+                p.refresh_controls(&input);
+                let previous = seed.clone();
+                simulate(&mut seed.body, &mut seed.flying, &previous, &input, &world, DT.into());
+                seed.motion = seed.body.motion.clone();
+                seed.frame += 1;
+                seed.input_frame = input.prediction_frame;
+                p.reconcile(seed.clone(), &world, now, false, 0.);
+            }
+        }
+        assert!(eye.z < -30.);
+        assert!((eye.z - seed.body.position[2]).abs() < 0.01);
+    }
+
+    #[test]
+    fn fallback_send_does_not_repeat_takeoff_after_missing_terrain_arrives() {
+        let (mut world, mut seed) = scene();
+        seed.allow_flight = true;
+        let start = Instant::now();
+        let mut p = Prediction::default();
+        p.reconcile(seed.clone(), &world, start, true, 0.);
+        let at = |ms| start + Duration::from_millis(ms);
+        let takeoff = Input {
+            active: true,
+            toggle_flight: true,
+            prediction_frame: p.frame(),
+            ..Default::default()
+        };
+        p.advance(&world, &takeoff, at(10), Some(p.current), Link::Local);
+        let chunk = world.chunks.remove(&IVec2::X).unwrap();
+        p.advance(&world, &takeoff, at(50), Some(p.current), Link::Local);
+        assert!(!p.paces_input(Link::Local));
+        p.refresh_controls(&takeoff);
+        seed.flying = true;
+        seed.frame += 1;
+        p.reconcile(seed, &world, at(70), false, 0.);
+        world.chunks.insert(IVec2::X, chunk);
+        p.advance(&world, &Input::default(), at(95), Some(p.current), Link::Local);
+        assert_eq!(p.last_steps(), 1);
+        assert!(p.flying);
+    }
+
+    #[test]
+    fn delayed_takeoff_survives_repeated_hold_ticks_and_clears_crouch_once() {
+        let (world, mut seed) = scene();
+        seed.allow_flight = true;
+        seed.body.target_crouch = 1.;
+        let start = Instant::now();
+        let mut p = Prediction::default();
+        p.reconcile(seed.clone(), &world, start, true, 0.);
+        let takeoff = Input { active: true, toggle_flight: true, ..Default::default() };
+        p.advance(&world, &takeoff, start + Duration::from_millis(34), Some(p.current), Link::Local);
+        let sent = p.frame();
+        for i in 1..=3 {
+            seed.frame += 1;
+            if i == 3 {
+                seed.input_frame = sent;
+                seed.flying = true;
+                seed.body.target_crouch = 0.;
+            }
+            p.reconcile(seed.clone(), &world, start + Duration::from_millis(i * 34), false, 0.);
+            assert!(p.flying);
+            assert_eq!(p.body.as_ref().unwrap().target_crouch, 0.);
+        }
+        assert!(p.steps.is_empty());
     }
 
     #[test]
@@ -607,6 +736,7 @@ mod tests {
                     &input,
                     start + Duration::from_secs_f64(frame as f64 / 120.),
                     Some(Vec3::ZERO),
+                    Link::Remote,
                 )
                 .unwrap();
             moving_frames += usize::from(frame > 8 && position.z > last.z);
@@ -622,6 +752,7 @@ mod tests {
                 &input,
                 start + Duration::from_secs(2),
                 Some(Vec3::ZERO),
+                Link::Remote,
             )
             .unwrap();
         assert!(after_jitter.z > last.z);
@@ -631,6 +762,7 @@ mod tests {
                 &input,
                 start + Duration::from_secs(3),
                 Some(Vec3::ZERO),
+                Link::Remote,
             )
             .unwrap();
         assert_eq!(
@@ -638,7 +770,8 @@ mod tests {
                 &world,
                 &input,
                 start + Duration::from_secs(4),
-                Some(Vec3::ZERO)
+                Some(Vec3::ZERO),
+                Link::Remote,
             ),
             Some(frozen)
         );
@@ -660,6 +793,7 @@ mod tests {
             &input,
             start + Duration::from_millis(100),
             Some(Vec3::ZERO),
+            Link::Remote,
         );
         seed.frame = p.steps.front().unwrap().frame;
         seed.input_frame = seed.frame;
@@ -706,17 +840,18 @@ mod tests {
             &walking,
             start + Duration::from_millis(100),
             Some(Vec3::ZERO),
+            Link::Remote,
         );
         let frame = p.frame();
         assert!(!p.steps.is_empty());
 
         let idle = Input::default();
-        p.advance(&world, &idle, start + Duration::from_millis(110), None);
+        p.advance(&world, &idle, start + Duration::from_millis(110), None, Link::Remote);
         for tick in 1..=30 {
             let at = start + Duration::from_millis(110 + tick * 33);
             seed.body.position[2] = 0.5 + 0.05 * tick.min(6) as f32;
             p.reconcile(seed.clone(), &world, at, false, 0.);
-            p.advance(&world, &idle, at, None);
+            p.advance(&world, &idle, at, None, Link::Remote);
         }
         let displayed = seed.body.eye_with_yaw(0.);
         assert_eq!(p.frame(), frame);
@@ -726,7 +861,8 @@ mod tests {
                 &world,
                 &idle,
                 start + Duration::from_millis(1101),
-                Some(displayed)
+                Some(displayed),
+                Link::Remote,
             ),
             Some(displayed)
         );
@@ -804,7 +940,7 @@ mod tests {
                 };
                 poses.push(
                     prediction
-                        .advance(core.simulation.terrain(), &input, now, Some(Vec3::ZERO))
+                        .advance(core.simulation.terrain(), &input, now, Some(Vec3::ZERO), Link::Remote)
                         .unwrap(),
                 );
                 if frame % 4 == 0 {
@@ -929,13 +1065,13 @@ mod tests {
             axes: [0., 0., -1.],
             ..Default::default()
         };
-        prediction.advance(core.simulation.terrain(), &fly_forward, t1, Some(Vec3::ZERO));
+        prediction.advance(core.simulation.terrain(), &fly_forward, t1, Some(Vec3::ZERO), Link::Local);
         let f1 = prediction.frame();
         let toggle = Input {
             toggle_flight: true,
             ..fly_forward.clone()
         };
-        prediction.advance(core.simulation.terrain(), &toggle, t2, Some(Vec3::ZERO));
+        prediction.advance(core.simulation.terrain(), &toggle, t2, Some(Vec3::ZERO), Link::Local);
         let f2 = prediction.frame();
         assert!(prediction.flying, "Client should be flying after toggle");
         seq += 1;
@@ -983,13 +1119,13 @@ mod tests {
         let mut speeds = Vec::new();
         let mut max_error = 0f32;
         let mut prev_pos = prediction
-            .advance(core.simulation.terrain(), &fly_forward, t2, Some(Vec3::ZERO))
+            .advance(core.simulation.terrain(), &fly_forward, t2, Some(Vec3::ZERO), Link::Local)
             .unwrap();
         let mut server_ticks = 0u32;
         for frame in 1..=480 {
             let now = t2 + Duration::from_secs_f64(frame as f64 / 120.);
             let pos = prediction
-                .advance(core.simulation.terrain(), &fly_forward, now, Some(prev_pos))
+                .advance(core.simulation.terrain(), &fly_forward, now, Some(prev_pos), Link::Local)
                 .unwrap();
             if prediction.last_steps() > 0 {
                 pending_inputs.push(Input {
@@ -1066,6 +1202,7 @@ mod tests {
             },
             t_hold,
             Some(prev_pos),
+            Link::Local,
         );
         assert!(!prediction.flying, "Local prediction toggled flight off");
         let hold_seed = Seed {

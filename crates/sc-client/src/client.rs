@@ -2246,7 +2246,7 @@ pub fn send_input(
     {
         let _ = io.probe(nonce);
     }
-    let mut prediction_driving = false;
+    let mut prediction_paces_input = false;
     let mut prediction_stepped = false;
     let advancing = time.delta_secs() > 0.;
     if advancing && let (Some(world), Some(camera)) = (&world, &mut camera) {
@@ -2256,19 +2256,26 @@ pub fn send_input(
             && game.intro.is_none()
             && !game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked);
         let input = client.input.clone();
+        use sc_world::movement_prediction::Link;
+        let link = if client.io.as_ref().is_some_and(ClientIo::is_local) {
+            Link::Local
+        } else {
+            Link::Remote
+        };
         if let Some(position) = client.prediction.advance(
             world,
             &input,
             Instant::now(),
             enabled.then_some(camera.translation),
+            link,
         ) {
             camera.translation = position;
         }
-        prediction_driving = client.prediction.driving();
+        prediction_paces_input = client.prediction.paces_input(link);
         prediction_stepped = client.prediction.last_steps() > 0;
         client.input.prediction_frame = client.prediction.frame();
     }
-    if prediction_driving {
+    if prediction_paces_input {
         client.send_elapsed = 0.;
         if !prediction_stepped {
             return;
@@ -2296,6 +2303,9 @@ pub fn send_input(
         };
     }
     let result = (|| -> Result<(), String> {
+        if !prediction_paces_input {
+            client.prediction.refresh_controls(&input);
+        }
         client.send(Intent::Input(input))?;
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         if client.entry_input == Some(0) {

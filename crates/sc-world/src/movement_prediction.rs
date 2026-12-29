@@ -15,6 +15,25 @@ use std::collections::VecDeque;
 const PREDICTION_GRACE: f32 = 2.5;
 const PREDICTION_STEPS: usize = 90;
 
+// Local snapshots normally arrive every tick. Allow brief coalescing without
+// accumulating a long speculative run when the simulation cannot keep up.
+const LOCAL_LEAD: u64 = 3;
+
+#[derive(Clone, Copy)]
+pub enum Link {
+    Local,
+    Remote,
+}
+
+impl Link {
+    fn limit(self, frame: u64) -> u64 {
+        match self {
+            Self::Local => frame.saturating_add(LOCAL_LEAD),
+            Self::Remote => u64::MAX,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Seed {
     pub body: Body,
@@ -97,6 +116,16 @@ impl Default for Prediction {
         }
     }
 }
+fn toggle_flight(body: &mut Body, flying: &mut bool, toggle: bool) -> bool {
+    if toggle {
+        *flying = !*flying;
+        if *flying {
+            body.target_crouch = 0.;
+        }
+    }
+    toggle && *flying
+}
+
 pub fn simulate(
     body: &mut Body,
     flying: &mut bool,
@@ -105,14 +134,7 @@ pub fn simulate(
     world: &Terrain,
     age: f64,
 ) {
-    let toggle_flight = input.toggle_flight && seed.allow_flight;
-    if toggle_flight {
-        *flying = !*flying;
-    }
-    let takeoff = toggle_flight && *flying;
-    if takeoff {
-        body.target_crouch = 0.;
-    }
+    let takeoff = toggle_flight(body, flying, input.toggle_flight && seed.allow_flight);
     let control = Control {
         axes: input.axes,
         yaw: input.yaw,
@@ -183,6 +205,38 @@ impl Prediction {
     pub fn driving(&self) -> bool {
         self.driving
     }
+    pub fn paces_input(&self, link: Link) -> bool {
+        self.driving
+            && (self.last_steps > 0
+                || self
+                    .seed
+                    .as_ref()
+                    .is_some_and(|s| self.frame < link.limit(s.frame)))
+    }
+
+    fn clear_edges(&mut self) {
+        self.jump = false;
+        self.crouch = false;
+        self.flight = false;
+    }
+
+    // A timer-driven send can replace the controls of the last predicted
+    // frame. Its one-shot actions still belong to the original simulation step.
+    pub fn refresh_controls(&mut self, input: &Input) {
+        // The timer also sends edges latched before terrain became unavailable.
+        self.clear_edges();
+        if let Some(step) = self
+            .steps
+            .back_mut()
+            .filter(|s| s.frame == input.prediction_frame)
+        {
+            step.input.axes = input.axes;
+            step.input.yaw = input.yaw;
+            step.input.pitch = input.pitch;
+            step.input.view_directed_flight = input.view_directed_flight;
+        }
+    }
+
     fn rendered(&self) -> Vec3 {
         self.previous
             .lerp(self.current, (self.accumulator / DT).clamp(0., 1.))
@@ -198,21 +252,22 @@ impl Prediction {
         if reset {
             self.steps.clear();
             self.accumulator = 0.;
-            self.jump = false;
-            self.crouch = false;
-            self.flight = false;
+            self.clear_edges();
         }
         let mut carried_jump = false;
         let mut carried_flight = false;
         let mut carried_crouch = false;
-        while self.steps.front().is_some_and(|s| s.frame <= seed.frame)
-            && let Some(popped) = self.steps.pop_front()
-        {
-            if popped.frame > seed.input_frame {
-                carried_jump |= popped.input.jump;
-                carried_flight ^= popped.input.toggle_flight;
-                carried_crouch ^= popped.input.toggle_crouch;
-            }
+        // A hold tick advances physics without consuming a new input. Keep
+        // its unacknowledged edges across subsequent snapshots, not its motion.
+        let confirmed = seed.frame.min(seed.input_frame);
+        while self.steps.front().is_some_and(|s| s.frame <= confirmed) {
+            self.steps.pop_front();
+        }
+        let held = self.steps.partition_point(|s| s.frame <= seed.frame);
+        for step in self.steps.iter().take(held) {
+            carried_jump |= step.input.jump;
+            carried_flight ^= step.input.toggle_flight;
+            carried_crouch ^= step.input.toggle_crouch;
         }
         // A hold tick must not keep postponing the next unsent input.
         if !reset
@@ -238,26 +293,29 @@ impl Prediction {
         if reset || !initialized {
             previous = body.eye_with_yaw(yaw);
         }
-        if self.steps.is_empty() {
-            if carried_flight && seed.allow_flight {
-                flying = !flying;
-            }
-            if carried_crouch && body.profile.can_crouch {
-                body.target_crouch = if body.target_crouch == 0. { 1. } else { 0. };
+        if held == self.steps.len() {
+            toggle_flight(&mut body, &mut flying, carried_flight && seed.allow_flight);
+            if carried_crouch && !carried_flight {
+                body.toggle_crouch();
                 if body.target_crouch > 0. {
                     flying = false;
                 }
             }
         }
-        for (index, step) in self.steps.iter().enumerate() {
-            previous = body.eye_with_yaw(step.input.yaw);
-            let mut replay = step.input.clone();
-            if step.frame <= seed.input_frame {
-                // One-shot edges from this input were already applied to the authoritative body.
+        // Coalesced commands took one physics step with the newest axes.
+        // Preserve the remaining intervals, but never replay superseded movement.
+        let consumed = self.steps.partition_point(|s| s.frame <= seed.input_frame);
+        for (index, step) in self.steps.iter().skip(held).enumerate() {
+            let mut replay = if step.frame <= seed.input_frame {
+                let mut replay = self.steps[consumed - 1].input.clone();
                 replay.jump = false;
                 replay.toggle_flight = false;
                 replay.toggle_crouch = false;
-            }
+                replay
+            } else {
+                step.input.clone()
+            };
+            previous = body.eye_with_yaw(replay.yaw);
             if index == 0 {
                 replay.jump |= carried_jump;
                 replay.toggle_flight ^= carried_flight;
@@ -294,6 +352,7 @@ impl Prediction {
         input: &Input,
         now: Instant,
         displayed_eye: Option<Vec3>,
+        link: Link,
     ) -> Option<Vec3> {
         self.last_steps = 0;
         self.driving = false;
@@ -309,9 +368,7 @@ impl Prediction {
             self.steps.clear();
             self.error = Vec3::ZERO;
             self.accumulator = 0.;
-            self.jump = false;
-            self.crouch = false;
-            self.flight = false;
+            self.clear_edges();
             return None;
         };
         if std::mem::take(&mut self.suspended)
@@ -345,20 +402,26 @@ impl Prediction {
             return None;
         };
         self.driving = true;
+        let limit = link.limit(seed.frame);
+        // Advance correction only as far as interpolation can progress.
+        let remaining = limit.saturating_sub(self.frame) as f32 * DT + (DT - self.accumulator);
+        let dt = dt.min(remaining);
+        self.error *= (-dt / 0.08).exp();
+        self.accumulator += dt;
+        if self.frame >= limit {
+            // Leave input edges to the regular send timer while waiting.
+            return Some(self.rendered());
+        }
         self.jump |= input.jump;
         self.crouch |= input.toggle_crouch;
         self.flight |= input.toggle_flight;
-        self.accumulator += dt;
-        while self.accumulator >= DT {
+        while self.accumulator >= DT && self.frame < limit {
             self.accumulator -= DT;
             self.last_steps = self.last_steps.saturating_add(1);
             let mut command = input.clone();
-            command.jump = self.jump;
-            command.toggle_crouch = self.crouch;
-            command.toggle_flight = self.flight;
-            self.jump = false;
-            self.crouch = false;
-            self.flight = false;
+            command.jump = std::mem::take(&mut self.jump);
+            command.toggle_crouch = std::mem::take(&mut self.crouch);
+            command.toggle_flight = std::mem::take(&mut self.flight);
             self.frame = self.frame.saturating_add(1);
             self.previous = self.current;
             simulate(
@@ -378,7 +441,7 @@ impl Prediction {
                 self.steps.pop_front();
             }
         }
-        self.error *= (-dt / 0.08).exp();
+        self.accumulator = self.accumulator.min(DT);
         Some(self.rendered())
     }
 }

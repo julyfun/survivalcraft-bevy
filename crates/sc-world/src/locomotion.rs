@@ -252,6 +252,16 @@ impl Body {
         self.drive(world, input, dt);
         self.integrate(world, input, dt, &mut [], &mut Fluids::default(), 0.)
     }
+    pub(crate) fn toggle_crouch(&mut self) {
+        if self.profile.can_crouch {
+            self.target_crouch = if self.target_crouch == 0. && self.standing.is_some() {
+                1.
+            } else {
+                0.
+            };
+        }
+    }
+
     pub fn drive(&mut self, world: &Terrain, input: &Control, dt: f32) -> bool {
         self.motion.slip = None;
         self.motion.footfalls.clear();
@@ -268,14 +278,8 @@ impl Body {
             self.crouch = 0.;
             self.target_crouch = 0.;
         }
-        if input.toggle_crouch && self.profile.can_crouch {
-            if self.target_crouch == 0. {
-                if self.standing.is_some() {
-                    self.target_crouch = 1.;
-                }
-            } else {
-                self.target_crouch = 0.;
-            }
+        if input.toggle_crouch {
+            self.toggle_crouch();
         }
         let flying = input.flying && self.target_crouch == 0.;
         let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
