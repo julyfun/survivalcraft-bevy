@@ -74,7 +74,7 @@ fn prepare(
     let weapon = held.is_some_and(|value| {
         sc_world::plugin_items::has_attachment(value) || sc_world::slash::machete(value)
     });
-    let attack = input.fire_weapon && !weapon;
+    let attack = input.fire_weapon && held.is_some() && !weapon;
     let dig = input.dig && !attack && (center || !weapon);
     let legacy_attack = dig && !center && (survival || input.action_ray.is_touch());
     if !dig || life.health <= 0. {

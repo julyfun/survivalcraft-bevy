@@ -17,6 +17,15 @@ fn setup(survival: bool, tcp: bool) -> Harness {
     )
     .unwrap();
     sc_validation::roaming_course::prepare_escape(&mut c).unwrap();
+    if !survival {
+        // A low-power held item reaches the fish without killing it.
+        let observer = c.players().nth(1).unwrap().view.id;
+        c.simulation
+            .configure_player(observer, |p| {
+                assert!(p.view.inventory.add_slot(0, 3, 1));
+            })
+            .unwrap();
+    }
     let tokens: Vec<_> = c.players().map(|p| p.token.clone()).collect();
     let runtime = Runtime::new(
         c,
@@ -171,7 +180,8 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                     h.peers[1]
                         .send(Intent::Input(Input {
                             active: true,
-                            dig: true,
+                            dig: survival,
+                            fire_weapon: !survival,
                             yaw: (-delta.x).atan2(-delta.z),
                             pitch: (delta.y / delta.length()).asin(),
                             ..Default::default()

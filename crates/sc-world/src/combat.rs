@@ -149,6 +149,8 @@ pub struct Miner {
     #[serde(skip)]
     pub dig_blocked: bool,
 }
+pub const MIN_ATTACK_INTERVAL: f32 = 0.66;
+
 impl Miner {
     pub fn new(seed: u32) -> Self {
         Self {
@@ -161,7 +163,7 @@ impl Miner {
         }
     }
     pub fn hit_with(&mut self, data: &Data, c: &Hit) -> Option<Swing> {
-        if c.time - self.last <= 0.6600000262260437 {
+        if c.time - self.last <= f64::from(MIN_ATTACK_INTERVAL) {
             return None;
         }
         self.last = c.time;

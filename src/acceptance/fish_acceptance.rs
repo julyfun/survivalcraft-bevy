@@ -198,14 +198,14 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
         assert!(after["version"] == sc_sim::authority::SAVE_VERSION);
     }
 }
-pub(super) fn input(h: &mut Harness, active: bool, dig: bool) {
+pub(super) fn input(h: &mut Harness, active: bool, fire_weapon: bool) {
     let me = h.peers[0].you.as_ref().unwrap();
     let fish = &h.runtime.core.creatures().next().unwrap().view;
     let delta = Vec3::from_array(fish.position) + Vec3::Y * 0.15 - Vec3::from_array(me.position);
     h.peers[0]
         .send(Intent::Input(Input {
             active,
-            dig,
+            fire_weapon,
             yaw: (-delta.x).atan2(-delta.z),
             pitch: (delta.y / delta.length()).asin(),
             ..Default::default()

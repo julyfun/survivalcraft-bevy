@@ -263,6 +263,7 @@ pub(super) type ToolUser = (
 #[derive(Component, Clone)]
 pub struct Actions {
     pub(super) slash: Option<super::slash::Swing>,
+    pub(super) follow_up: Option<super::slash::FollowUp>,
     pub weapon: sc_world::weapon_aim::Session,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub inspecting_stats: bool,
@@ -373,6 +374,7 @@ impl PlayerBundle {
             metabolism: Metabolism(None),
             actions: Actions {
                 slash: None,
+                follow_up: None,
                 weapon: Default::default(),
                 ranged: None,
                 inspecting_stats: false,
@@ -458,6 +460,7 @@ impl From<Actor> for PlayerBundle {
         };
         let actions = Actions {
             slash: None,
+            follow_up: None,
             weapon: actor.weapon,
             ranged: actor.ranged,
             inspecting_stats: actor.inspecting_stats,

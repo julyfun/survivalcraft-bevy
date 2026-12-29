@@ -182,8 +182,12 @@ fn admit(
                     {
                         actions.crossbow_drag = None;
                     }
-                    if !input.active || life.health <= 0. || conditions.sleep_blocked() {
+                    let inactive = !input.active || life.health <= 0. || conditions.sleep_blocked();
+                    if inactive || cancel_weapon || input.selected != controller.input.selected {
                         actions.slash = None;
+                        actions.follow_up = None;
+                    }
+                    if inactive {
                         controller.simulated_frame = 0;
                         controller.consumed_input_frame = 0;
                     }
@@ -227,6 +231,7 @@ fn connections(
                 .get_mut(*entity)
                 .map_err(|_| "Connection player components are missing")?;
             actions.slash = None;
+            actions.follow_up = None;
             controller.input = Input::default();
             controller.simulated_frame = 0;
             controller.consumed_input_frame = 0;

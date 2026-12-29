@@ -294,12 +294,6 @@ fn finish(
                 pool.0
                     .add(value, 1, position, Some(velocity), None, frame.age);
             }
-            if wear && let Some(s) = &mut actions.slash {
-                s.item = equipment
-                    .inventory
-                    .item(usize::from(values.selected))
-                    .unwrap_or(0);
-            }
         }
         projection.0.poking = actions.miner.phase;
         projection.0.dig_time = actions.miner.visible_time(frame.game_time);

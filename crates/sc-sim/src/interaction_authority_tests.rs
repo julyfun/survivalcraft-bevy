@@ -139,6 +139,10 @@ fn connected_body_and_stale_chunk_revision_block_resident_mining() {
     };
     core.simulation
         .configure_player(owner, |actor| {
+            // Exercise the targeted attack path. Fists and machetes use swept contacts.
+            actor.view.inventory.slots[0] = Default::default();
+            assert!(actor.view.inventory.add_slot(0, 3, 1));
+            actor.view.selected = 0;
             actor.input = Input {
                 fire_weapon: true,
                 dig: false,

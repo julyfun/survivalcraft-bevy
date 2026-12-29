@@ -11,6 +11,8 @@ pub fn machete(value: u32) -> bool {
 pub struct Clip {
     pub duration: f32,
     pub contact: [f32; 2],
+    pub reach: f32,
+    pub radius: f32,
     yaw: [i16; 3],
     pitch: [i16; 3],
     turn: [i16; 3],
@@ -32,20 +34,39 @@ pub struct Pose {
     pub pitch: f32,
 }
 
-impl Clip {
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moves {
+    pub machete: [Clip; 4],
+    pub fist: Clip,
+}
+
+impl Moves {
+    pub fn bundled() -> Self {
+        Self::parse(include_bytes!("../../../assets/actions/melee.json"))
+            .unwrap_or_else(|error| panic!("Invalid bundled melee actions: {error}"))
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let clip: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let [start, end] = clip.contact;
-        if !(0.4..=1.5).contains(&clip.duration)
-            || !(0.08..=clip.duration - 0.22).contains(&start)
-            || !(start + 0.10..=clip.duration - 0.1).contains(&end)
-            || !clip.yaw.iter().all(|x| (-110..=110).contains(x))
-            || !clip.pitch.iter().all(|x| (-60..=60).contains(x))
-            || !clip.turn.iter().all(|x| (-65..=65).contains(x))
-        {
-            return Err("Invalid machete timing or joint angle".into());
+        let moves: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if !moves.fist.valid(0.4) || !moves.machete.iter().all(|clip| clip.valid(1.2)) {
+            return Err("Invalid melee timing, reach or joint angle".into());
         }
-        Ok(clip)
+        Ok(moves)
+    }
+}
+
+impl Clip {
+    fn valid(self, max_reach: f32) -> bool {
+        let [start, end] = self.contact;
+        (crate::combat::MIN_ATTACK_INTERVAL..=1.5).contains(&self.duration)
+            && start >= 0.06
+            && (start + 0.10..=self.duration - 0.07).contains(&end)
+            && (0.1..=max_reach).contains(&self.reach)
+            && (0.06..=0.2).contains(&self.radius)
+            && self.yaw.iter().all(|x| (-110..=110).contains(x))
+            && self.pitch.iter().all(|x| (-60..=60).contains(x))
+            && self.turn.iter().all(|x| (-65..=65).contains(x))
     }
 
     pub fn pose(self, t: f32) -> Pose {
@@ -107,6 +128,6 @@ impl View {
         let forward =
             Quat::from_rotation_y(pose.yaw) * Quat::from_rotation_x(pose.pitch) * Vec3::NEG_Z;
         let hand = pivot + forward * WRIST * arm_scale(fold);
-        (hand, hand + forward * 0.72)
+        (hand, hand + forward * self.clip.reach)
     }
 }

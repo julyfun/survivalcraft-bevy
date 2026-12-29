@@ -1,14 +1,14 @@
-//! Advance the equipped blade during normal movement. Contacts use the same
+//! Advance a melee swing during normal movement. Contacts use the same
 //! body registry, damage policy and item wear as other melee attacks.
 use super::{entities::*, *};
 use sc_world::{
-    locomotion, raycast,
-    slash::{Clip, View},
+    locomotion, protocol::ActionRay, raycast,
+    slash::{Clip, Moves, View},
 };
 
 #[derive(Resource)]
 pub(super) struct Clips {
-    current: Clip,
+    current: Moves,
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     modified: Option<std::time::SystemTime>,
 }
@@ -16,8 +16,7 @@ pub(super) struct Clips {
 impl Default for Clips {
     fn default() -> Self {
         Self {
-            current: Clip::parse(include_bytes!("../../../../assets/actions/machete.json"))
-                .unwrap_or_else(|e| panic!("{e}")),
+            current: Moves::bundled(),
             #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
             modified: None,
         }
@@ -26,10 +25,10 @@ impl Default for Clips {
 
 impl Clips {
     // Resolve only on attack edges. An in-flight swing owns a copy of the old clip.
-    fn next(&mut self) -> Clip {
+    fn next(&mut self) -> Moves {
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         if let Ok(root) = sc_world::asset_files::find_assets() {
-            let path = root.join("actions/machete.json");
+            let path = root.join("actions/melee.json");
             if let Ok(meta) = path.metadata()
                 && let Ok(stamp) = meta.modified()
                 && self.modified != Some(stamp)
@@ -37,9 +36,9 @@ impl Clips {
                 && let Ok(bytes) = std::fs::read(path)
             {
                 self.modified = Some(stamp);
-                match Clip::parse(&bytes) {
+                match Moves::parse(&bytes) {
                     Ok(clip) => self.current = clip,
-                    Err(error) => warn!("Invalid machete clip: {error}"),
+                    Err(error) => warn!("Invalid melee moves: {error}"),
                 }
             }
         }
@@ -54,8 +53,20 @@ pub(super) struct Swing {
     pub item: u32,
     pub worn: bool,
     selected: u8,
+    stage: usize,
+    buffered: Option<ActionRay>,
     feet: Vec3,
     hits: Vec<BodyId>,
+}
+
+// Recovery is over. Keep only the next step, without blocking use or mining.
+#[derive(Clone, Copy)]
+pub(super) struct FollowUp {
+    selected: u8,
+    item: u32,
+    stage: usize,
+    buffered: Option<ActionRay>,
+    until: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -84,10 +95,10 @@ impl Sweep {
         }
         // Subdivide the swept blade, not just its tip. Bound the relative movement
         // per sample below the blade thickness, including the moving target.
-        const RADIUS: f32 = 0.075;
+        let radius = self.view.clip.radius;
         let relative = (self.after - self.before - motion).length() / self.dt;
         let steps =
-            (((hi - lo) * (14. / (end - start) + relative) / RADIUS).ceil() as u32).clamp(1, 256);
+            (((hi - lo) * (14. / (end - start) + relative) / radius).ceil() as u32).clamp(1, 256);
         for i in 0..=steps {
             let elapsed = lo + (hi - lo) * i as f32 / steps as f32;
             let u = (elapsed - self.view.elapsed) / self.dt;
@@ -99,7 +110,7 @@ impl Sweep {
             .blade(feet, self.fold, self.facing);
             let delta = tip - hand;
             let past = motion * (1. - u);
-            let pad = Vec3::splat(RADIUS);
+            let pad = Vec3::splat(radius);
             let Some(t) =
                 raycast::ray_box(hand + past, delta, min - pad, max + pad).filter(|t| *t <= 1.)
             else {
@@ -132,43 +143,65 @@ pub(super) fn update(
         .get::<CharacterValues>(entity)
         .ok_or("Missing slash stance")?;
     let selected = values.selected;
+    let level = values.level;
     let item = world
         .get::<Equipment>(entity)
-        .and_then(|e| e.inventory.item(usize::from(selected)));
-    let actions = world
-        .get::<Actions>(entity)
-        .ok_or("Missing slash actions")?;
+        .ok_or("Missing melee equipment")?
+        .inventory
+        .item(usize::from(selected))
+        .unwrap_or(0);
     let active = controller.active(frame.tick)
         && !input.cancel_aim
         && world.get::<Life>(entity).is_some_and(|l| l.health > 0.)
         && !world
             .get::<Conditions>(entity)
             .is_some_and(Conditions::sleep_blocked);
-    let blade = item.is_some_and(sc_world::slash::machete);
-    let pressed = input.fire_weapon || (input.use_item && input.action_ray.is_touch());
-    if let Some(s) = &actions.slash {
-        if !active || s.selected != selected || Some(s.item) != item {
-            world
-                .get_mut::<Actions>(entity)
-                .ok_or("Missing slash actions")?
-                .slash = None;
+    let blade = sc_world::slash::machete(item);
+    let pressed = (input.fire_weapon || (blade && input.use_item && input.action_ray.is_touch()))
+        .then_some(input.action_ray);
+    let mut actions = world
+        .get_mut::<Actions>(entity)
+        .ok_or("Missing slash actions")?;
+    if actions.slash.is_none() && actions.follow_up.is_none() && pressed.is_none() {
+        return Ok(false);
+    }
+    if !active || (!blade && item != 0) {
+        actions.slash = None;
+        actions.follow_up = None;
+        return Ok(false);
+    }
+    if let Some(s) = &mut actions.slash {
+        if s.selected != selected || s.item != item {
+            actions.slash = None;
             return Ok(false);
         }
+        s.buffered = s.buffered.or(pressed);
     } else {
-        if !active || !blade || !pressed {
+        let follow = actions
+            .follow_up
+            .take()
+            .filter(|f| f.selected == selected && f.item == item && frame.game_time <= f.until);
+        let Some(ray) = follow.and_then(|f| f.buffered).or(pressed) else {
+            actions.follow_up = follow;
             return Ok(false);
-        }
-        let id = (item.unwrap_or(0) & 1023) as u16;
+        };
+        let id = (item & 1023) as u16;
         let mining = world.resource::<sc_world::miner::Profiles>();
         let rules = world.resource::<Rules>();
-        if !mining.sufficient(id, values.level, !rules.survival, rules.mechanics) {
+        if blade && !mining.sufficient(id, level, !rules.survival, rules.mechanics) {
             let level = mining.all().get(&id).map_or(1, |p| p.level);
             melee::insufficient(world, player, u32::from(id), level);
             return Ok(true);
         }
-        let clip = world.resource_mut::<Clips>().next();
+        let moves = world.resource_mut::<Clips>().next();
+        let step = follow.map_or(0, |f| f.stage % moves.machete.len());
+        let clip = if blade {
+            moves.machete[step]
+        } else {
+            moves.fist
+        };
         world
-            .run_system_cached_with(begin, (player, entity, clip))
+            .run_system_cached_with(begin, (player, entity, clip, step, ray))
             .map_err(|e| e.to_string())??;
     }
     let body = &world
@@ -214,7 +247,7 @@ pub(super) fn update(
                 .map_or(Vec3::ZERO, |result| {
                     Vec3::from_array(body.body.position) - Vec3::from_array(result.initial)
                 });
-            let reach = Vec3::splat(2.5);
+            let reach = Vec3::splat(1.9 + view.clip.reach + view.clip.radius);
             let start = sweep.before + motion;
             if start.min(feet).cmpgt(max + reach).any() || start.max(feet).cmplt(min - reach).any()
             {
@@ -225,8 +258,14 @@ pub(super) fn update(
             }
         }
         contacts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let check_weapon = blade && !contacts.is_empty() && !swing.worn;
         if view.elapsed < view.clip.contact[0] {
-            melee::swoosh(world, feet + Vec3::Y, 0.)?;
+            let mut actions = world
+                .get_mut::<Actions>(entity)
+                .ok_or("Missing slash actions")?;
+            let miner = actions.combat.as_mut().ok_or("Missing melee statistics")?;
+            let pitch = sc_world::combat::float(&mut miner.random, -0.2, 0.2);
+            melee::swoosh(world, feet + Vec3::Y, pitch)?;
         }
         for (_, target, point, direction) in contacts {
             if let Some(s) = world
@@ -246,12 +285,34 @@ pub(super) fn update(
                 strikes::Policy { friendly_fire },
             )?;
         }
+        // All contacts in this sweep use the same blade, even on its last hit.
+        if check_weapon {
+            let remaining = world
+                .get::<Equipment>(entity)
+                .and_then(|e| e.inventory.item(usize::from(selected)));
+            let mut actions = world
+                .get_mut::<Actions>(entity)
+                .ok_or("Missing slash actions")?;
+            if let Some(value) = remaining.filter(|&v| sc_world::slash::machete(v)) {
+                if let Some(s) = &mut actions.slash {
+                    s.item = value;
+                }
+            } else {
+                actions.slash = None;
+            }
+        }
     }
     let mut actions = world
         .get_mut::<Actions>(entity)
         .ok_or("Missing slash actions")?;
     if next >= view.clip.duration {
-        actions.slash = None;
+        actions.follow_up = actions.slash.take().map(|s| FollowUp {
+            item: s.item,
+            selected: s.selected,
+            stage: s.stage + 1,
+            buffered: s.buffered,
+            until: frame.game_time + 0.25,
+        });
     } else if let Some(s) = &mut actions.slash {
         s.feet = feet;
         s.view.elapsed = next;
@@ -266,24 +327,25 @@ type Attacker = (
     &'static Equipment,
     &'static Conditions,
     &'static Metabolism,
-    &'static Controller,
 );
 
+type Start = (PlayerId, Entity, Clip, usize, ActionRay);
+
 fn begin(
-    In((player, entity, clip)): In<(PlayerId, Entity, Clip)>,
+    In((player, entity, clip, step, ray)): In<Start>,
     mut players: Query<Attacker>,
     frame: Res<Frame>,
     rules: Res<Rules>,
     catalog: Res<Catalog>,
     combat: Res<sc_world::combat::Profiles>,
 ) -> Result<(), String> {
-    let (mut actions, body, values, equipment, conditions, metabolism, controller) = players
+    let (mut actions, body, values, equipment, conditions, metabolism) = players
         .get_mut(entity)
         .map_err(|_| "Missing slash attacker")?;
     let item = equipment
         .inventory
         .item(usize::from(values.selected))
-        .ok_or("Missing blade")?;
+        .unwrap_or(0);
     let id = (item & 1023) as u16;
     actions.miner.cell = None;
     actions.dig_target = None;
@@ -291,13 +353,12 @@ fn begin(
         .combat
         .get_or_insert_with(|| melee::player_miner(rules.seed, player));
     if miner.attempts != 0
-        && miner.last > 0.
-        && frame.game_time - miner.last < f64::from(clip.duration)
+        && frame.game_time - miner.last < f64::from(sc_world::combat::MIN_ATTACK_INTERVAL)
     {
         return Ok(());
     }
     miner.dig_blocked = true;
-    let direction = controller.input.action_ray.direction();
+    let direction = ray.direction();
     let yaw = direction.map_or(values.yaw, |d| (-d.x).atan2(-d.z));
     let pitch = direction
         .map_or(values.pitch, |d| d.y.clamp(-1., 1.).asin())
@@ -322,6 +383,8 @@ fn begin(
         item,
         worn: false,
         selected: values.selected,
+        stage: step,
+        buffered: None,
         feet: Vec3::from_array(body.body.position),
         hits: Vec::new(),
     });
@@ -333,7 +396,7 @@ mod tests {
     use super::*;
 
     fn sweep() -> Sweep {
-        let clip = Clips::default().current;
+        let clip = Moves::bundled().machete[0];
         Sweep {
             view: View {
                 clip,
@@ -345,7 +408,7 @@ mod tests {
             after: Vec3::new(0.5, 90., 1.45),
             fold: 0.,
             facing: 0.,
-            dt: clip.duration,
+            dt: clip.contact[0] + clip.contact[1],
         }
     }
 
@@ -371,7 +434,7 @@ mod tests {
     #[test]
     fn crouched_blade_rotates_with_its_wielder() {
         let mut view = sweep().view;
-        view.elapsed = 0.3;
+        view.elapsed = view.clip.contact[0].midpoint(view.clip.contact[1]);
         let (hand, tip) = view.blade(Vec3::ZERO, 1., 0.);
         assert!(hand.y < 1.);
         let angle = std::f32::consts::PI;
@@ -383,11 +446,17 @@ mod tests {
     }
 
     #[test]
-    fn clip_rejects_invalid_windows_and_preserves_current_swing() {
-        let bytes = include_str!("../../../../assets/actions/machete.json");
+    fn changing_moves_preserves_the_current_swing() {
+        let bytes = include_bytes!("../../../../assets/actions/melee.json");
+        let mut data: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         let current = sweep().view;
-        assert!(Clip::parse(bytes.replace("0.20", "0.44").as_bytes()).is_err());
-        let next = Clip::parse(bytes.replace("0.64", "0.72").as_bytes()).unwrap();
-        assert_ne!(current.clip.duration, next.duration);
+        data["machete"][0]["duration"] = 1.0.into();
+        let next = Moves::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_ne!(current.clip, next.machete[0]);
+        data["machete"][1]["duration"] = 0.4.into();
+        assert!(Moves::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+        data["machete"][1]["duration"] = 0.66.into();
+        data["fist"]["radius"] = (-1.).into();
+        assert!(Moves::parse(&serde_json::to_vec(&data).unwrap()).is_err());
     }
 }

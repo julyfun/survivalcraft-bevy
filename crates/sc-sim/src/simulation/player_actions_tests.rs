@@ -810,18 +810,173 @@ fn center_attack_never_breaks_a_block_and_holding_can_mine_even_with_a_blade() {
         actor.input.action_ray = ActionRay::Center(Vec3::NEG_Z.to_array());
         actor.input.fire_weapon = item != 124;
         let entity = add_resident(&mut world, actor);
-        let rules = || Rules { survival: false, ..default() };
-        world.set_tick(90);
+        let rules = || Rules {
+            survival: false,
+            ..default()
+        };
+        world.set_tick(1);
         world.time_mut().calendar.game_time = 3.;
         world.run_player_action(rules(), 1, true, true).unwrap();
         assert_eq!(world.terrain().value(block), 3);
-        if item != 124 {
+        if item == 0 {
+            let fist = sc_world::slash::Moves::bundled().fist;
+            assert_eq!(
+                world
+                    .player(1)
+                    .unwrap()
+                    .network_view(1, false)
+                    .slash
+                    .unwrap()
+                    .clip,
+                fist
+            );
+            world.set_step_delta(fist.duration);
+            world.run_player_action(rules(), 1, true, true).unwrap();
+            world.set_step_delta(DT);
+        } else if item != 124 {
             assert!(world.player(1).unwrap().view.poking > 0.);
         }
         world.world.get_mut::<Controller>(entity).unwrap().input.dig = true;
-        world.set_tick(105);
+        world.set_tick(16);
         world.time_mut().calendar.game_time = 3.5;
         world.run_player_action(rules(), 1, true, true).unwrap();
         assert_eq!(world.terrain().value(block), 0);
     }
+}
+
+fn swing_step(
+    world: &mut AuthorityWorld,
+    entity: Entity,
+    fire: bool,
+) -> Option<sc_world::slash::View> {
+    let tick = world.tick() + 1;
+    world.set_tick(tick);
+    world.set_step_delta(DT);
+    world.time_mut().calendar.game_time += f64::from(DT);
+    let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
+    controller.last_input = tick;
+    controller.input.fire_weapon = fire;
+    world
+        .run_player_action(
+            Rules {
+                survival: true,
+                ..default()
+            },
+            1,
+            true,
+            true,
+        )
+        .unwrap();
+    world.player(1).unwrap().network_view(tick, false).slash
+}
+
+#[test]
+fn machete_buffers_one_click_and_resets_after_a_pause() {
+    let (mut world, actor) = fixture(124);
+    let entity = add_resident(&mut world, actor);
+    let clips = sc_world::slash::Moves::bundled().machete;
+    for (index, clip) in clips.into_iter().enumerate() {
+        let view = swing_step(&mut world, entity, index == 0).unwrap();
+        assert_eq!(view.clip, clip);
+        let start = world.tick();
+        for _ in 0..2 {
+            swing_step(&mut world, entity, index < 3);
+        }
+        while swing_step(&mut world, entity, false).is_some() {}
+        let interval = (world.tick() + 1 - start) as f32 * DT;
+        assert!((0.66..0.66 + DT).contains(&interval));
+    }
+    for _ in 0..10 {
+        assert!(swing_step(&mut world, entity, false).is_none());
+    }
+    assert_eq!(
+        world.player(1).unwrap().combat.as_ref().unwrap().attempts,
+        4
+    );
+    assert_eq!(swing_step(&mut world, entity, true).unwrap().clip, clips[0]);
+    while swing_step(&mut world, entity, false).is_some() {}
+    for _ in 0..10 {
+        swing_step(&mut world, entity, false);
+    }
+    assert_eq!(swing_step(&mut world, entity, true).unwrap().clip, clips[0]);
+}
+
+#[test]
+fn buffered_machete_keeps_the_touch_direction() {
+    let (mut world, actor) = fixture(124);
+    let entity = add_resident(&mut world, actor);
+    swing_step(&mut world, entity, true);
+    let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
+    controller.input.use_item = true;
+    controller.input.action_ray = ActionRay::Touch([0.6, 0., -0.8]);
+    swing_step(&mut world, entity, false);
+    world.world.get_mut::<Controller>(entity).unwrap().input.action_ray = ActionRay::View;
+    while swing_step(&mut world, entity, false).is_some() {}
+    let next = swing_step(&mut world, entity, false).unwrap();
+    assert!((next.yaw + 0.6f32.asin()).abs() < 1e-5);
+}
+
+fn standing_target(world: &mut AuthorityWorld, mut actor: Actor, id: PlayerId, x: f32, distance: f32) {
+    actor.view.id = id;
+    actor.view.position[0] = x;
+    actor.view.position[2] -= distance;
+    let body = sc_world::locomotion::Body::from_eye(actor.view.position.into());
+    let initial = body.position;
+    actor.body = Some(body);
+    let entity = add_resident(world, actor);
+    world.world.get_mut::<IntegrationResult>(entity).unwrap().initial = initial;
+}
+
+#[test]
+fn broken_machete_cancels_the_buffered_swing() {
+    use sc_world::item_damage::{properties, set};
+    let (mut world, actor) = fixture(set(124, properties(124).durability as u32));
+    standing_target(&mut world, actor.clone(), 2, 0.5, 1.2);
+    let entity = add_resident(&mut world, actor);
+    for tick in 0..25 {
+        // The first cut breaks the blade. Trying to punch cannot skip recovery.
+        let swing = swing_step(&mut world, entity, tick < 2 || tick == 12);
+        if world.player(1).unwrap().view.inventory.item(0).is_none() {
+            assert!(swing.is_none());
+        }
+    }
+    let owner = world.player(1).unwrap();
+    assert_eq!(owner.view.inventory.item(0), None);
+    assert_eq!(owner.combat.as_ref().unwrap().attempts, 1);
+}
+
+#[test]
+fn empty_hand_hits_two_bodies_once_and_plays_one_swoosh() {
+    let (mut world, mut actor) = fixture(0);
+    actor.view.inventory.slots.fill(Slot::default());
+    for (id, x) in [(2, 0.32), (3, 0.88)] {
+        standing_target(&mut world, actor.clone(), id, x, 0.75);
+    }
+    let entity = add_resident(&mut world, actor);
+    assert_eq!(
+        swing_step(&mut world, entity, true).unwrap().clip,
+        sc_world::slash::Moves::bundled().fist
+    );
+    while swing_step(&mut world, entity, false).is_some() {}
+    let owner = world.player(1).unwrap();
+    let combat = owner.combat.as_ref().unwrap();
+    assert_eq!((combat.attempts, combat.hits), (1, 1));
+    assert_eq!(owner.view.inventory.item(0), None);
+    for id in [2, 3] {
+        assert!(world.player(id).unwrap().view.health < 1.);
+    }
+    let pitches: Vec<_> = world
+        .outbox()
+        .iter()
+        .filter_map(|(id, message)| match message {
+            sc_world::protocol::ServerMessage::MaterialSound(sound)
+                if *id == 1 && sound.name == "Audio/Swoosh" =>
+            {
+                Some(sound.pitch)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pitches.len(), 1);
+    assert!((-0.2..=0.2).contains(&pitches[0]));
 }

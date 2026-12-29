@@ -468,10 +468,10 @@ impl SwingClock {
 
 #[test]
 fn swing_clock_moves_between_packets_and_stops_on_cancel() {
-    use sc_world::slash::{Clip, View};
+    use sc_world::slash::{Moves, View};
     let mut clock = SwingClock::default();
     let mut view = View {
-        clip: Clip::parse(include_bytes!("../../../assets/actions/machete.json")).unwrap(),
+        clip: Moves::bundled().machete[0],
         elapsed: 0.15,
         pitch: 0.,
         yaw: 0.,

@@ -89,6 +89,7 @@ pub struct Client {
     pub chat_token: String,
     pub sequence: u64,
     pub snapshot_acknowledged: u64,
+    snapshot_selected: u8,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     entry_input: Option<u64>,
     pub tick: u64,
@@ -115,6 +116,7 @@ pub struct Client {
     map_changes: Option<VecDeque<IVec2>>,
     pub avatar: Option<AvatarTarget>,
     pub swing: Option<sc_world::slash::View>,
+    swing_clock: crate::bridge::SwingClock,
     pub creatures: Vec<CreatureView>,
     creature_wire: sc_world::protocol::creature::Receiver,
     entity_wire: sc_world::protocol::entity::Receiver,
@@ -274,6 +276,7 @@ impl Client {
             chat_token: String::new(),
             sequence: 0,
             snapshot_acknowledged: 0,
+            snapshot_selected: 0,
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             entry_input: None,
             tick: 0,
@@ -300,6 +303,7 @@ impl Client {
             map_changes: None,
             avatar: None,
             swing: None,
+            swing_clock: default(),
             creatures: Vec::new(),
             creature_wire: Default::default(),
             entity_wire: Default::default(),
@@ -1006,6 +1010,7 @@ impl Client {
         client.aim = you.aim.clone();
         client.scope = you.scope;
         client.ranged = you.ranged.clone();
+        client.snapshot_selected = you.selected;
         client.avatar = Some(AvatarTarget::from(&you));
         client.incoming = incoming;
         client.connected = true;
@@ -1901,6 +1906,7 @@ pub fn receive(
                 }
                 game.elapsed = elapsed;
                 game.game_time = game_time;
+                client.snapshot_selected = you.selected;
                 client.avatar = Some(AvatarTarget::from(&you));
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
@@ -2590,7 +2596,7 @@ impl AvatarAngles {
             travel,
             slash: target
                 .slash
-                .filter(|_| sc_world::slash::machete(target.held))
+                .filter(|_| target.held == 0 || sc_world::slash::machete(target.held))
                 .map(|view| view.pose(target.yaw))
                 .unwrap_or_default(),
             seated: f32::from(target.mount.is_some()),
@@ -2765,7 +2771,6 @@ pub fn avatars(
     mut commands: Commands,
     game: Res<Session>,
     mut client: ResMut<Client>,
-    mut swing: Local<crate::bridge::SwingClock>,
     time: Res<Time>,
     seats: crate::camera_motion::Seats,
     eyes: Query<&Transform, (With<Player>, Without<PlayerAvatar>)>,
@@ -2782,7 +2787,8 @@ pub fn avatars(
         .map(|view| (view.id, AvatarTarget::from(view)))
         .collect();
     // Keep the local clock running when the world model is hidden.
-    client.swing = swing.sample(client.avatar.and_then(|a| a.slash), dt);
+    let local = client.avatar.filter(|_| usize::from(client.snapshot_selected) == game.selected);
+    client.swing = client.swing_clock.sample(local.and_then(|a| a.slash), dt);
     if let Some(mut own) = client.visible_own_avatar(&game) {
         own.slash = client.swing;
         own.held = game.held().unwrap_or(0);
