@@ -2,11 +2,14 @@ use bevy::{asset::RenderAssetUsages, image::ImageSampler, input::{mouse::MouseWh
 use sc_client::{client::Client, Session};
 use sc_render::world_texture::WorldAtlas;
 use sc_world::{horizon, terrain::{self, Terrain}};
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 use crate::SurfaceCache;
 #[path = "relief.rs"]
 mod relief;
+#[path = "raster.rs"]
+mod raster;
 use relief::{Cell, Swatch};
+use raster::render_frame;
 
 const W: u32 = 512;
 const H: u32 = 320;
@@ -22,6 +25,7 @@ pub struct SeedCache {
     tiles: HashMap<SeedTileKey, (u64, SeedTile)>,
     tick: u64,
     frame: Vec<Cell>,
+    grid: raster::Grid,
 }
 
 impl SeedCache {
@@ -249,7 +253,7 @@ fn draw(game: Res<Session>, mut view: ResMut<MapView>, client: Res<Client>, terr
     let geo = terrain.geography();
     let start = (*profile.get_or_insert_with(|| std::env::var_os("SC_WORLDMAP_PROFILE").is_some())).then(bevy::platform::time::Instant::now);
     let input = RenderInput { geo, flat: terrain.flat, seed_available: client.seed_terrain_available, sky_light, tiles: &terrain.tiles, chunks: &cache.chunks, current: &client.visits.current, server: client.server_tiles(), visible: &client.visits.visible, pixels: &atlas.source_pixels, averages: atlas.averages(), center, zoom: view.zoom };
-    let shift = shift.filter(|&delta| !overlay_dirty && view.last_view.is_some_and(|(old, ..)| same_samples(&input, old, delta)));
+    let shift = shift.filter(|_| !overlay_dirty);
     let (stats, exposed_chunks_only) = render_frame(&input, data, &mut view.seed_cache, shift);
     view.last_view = Some((center, view.zoom, client.seed_terrain_available, terrain.flat, sky_light));
     view.chunks_covered_all = exposed_chunks_only && (shift.is_none() || view.chunks_covered_all);
@@ -281,286 +285,9 @@ pub fn render_map(input: &RenderInput<'_>, data: &mut [u8], seed_cache: &mut See
     render_frame(input, data, seed_cache, None).0
 }
 
-fn texel(coord: f32, size: usize) -> usize {
-    (((coord - coord.floor()) * size as f32) as usize).min(size - 1)
-}
-
-// Subpixel rounding at a block or texture boundary can change a sample even
-// when the intended movement is an exact number of screen pixels.
-fn same_samples(input: &RenderInput<'_>, old: Vec2, delta: IVec2) -> bool {
-    let tile = if input.zoom < 2. { 1 } else { ((input.pixels.len() / 4).isqrt() / 16).max(1) };
-    let aligned = |size: u32, prev: f32, next: f32, shift: i32| {
-        let sample = |px, center| {
-            let coord = world_coord(px, center, size, input.zoom);
-            (coord.floor(), texel(coord, tile))
-        };
-        ((-shift).max(0)..size as i32 - shift.max(0)).all(|i| sample((i + shift) as u32, prev) == sample(i as u32, next))
-    };
-    aligned(W, old.x, input.center.x, delta.x) && aligned(H, old.y, input.center.y, delta.y)
-}
-
-fn prepare_frame(data: &mut [Cell], rgba: &mut [[u8; 4]], shift: Option<IVec2>) -> ((u32, u32, u32, u32), usize) {
-    let Some(shift) = shift else {
-        data.fill(Cell::default());
-        return ((0, 0, 0, 0), (W * H) as usize);
-    };
-    let (left, top) = ((-shift.x).max(0) as u32, (-shift.y).max(0) as u32);
-    let (right, bottom) = ((W as i32 - shift.x.max(0)) as u32, (H as i32 - shift.y.max(0)) as u32);
-    for row in 0..bottom - top {
-        let y = if shift.y >= 0 { top + row } else { bottom - 1 - row };
-        let src = ((y as i32 + shift.y) as u32 * W + (left as i32 + shift.x) as u32) as usize;
-        let dst = (y * W + left) as usize;
-        data.copy_within(src..src + (right - left) as usize, dst);
-        rgba.copy_within(src..src + (right - left) as usize, dst);
-    }
-    for y in 0..H {
-        let row = (y * W) as usize;
-        if y < top || y >= bottom {
-            data[row..row + W as usize].fill(Cell::default());
-        } else {
-            data[row..row + left as usize].fill(Cell::default());
-            data[row + right as usize..row + W as usize].fill(Cell::default());
-        }
-    }
-    ((left, top, right, bottom), (W * H - (right - left) * (bottom - top)) as usize)
-}
-
-fn render_frame(input: &RenderInput<'_>, data: &mut [u8], seed_cache: &mut SeedCache, shift: Option<IVec2>) -> (RenderStats, bool) {
-    let mut frame = std::mem::take(&mut seed_cache.frame);
-    frame.resize((W * H) as usize, Cell::default());
-    let rgba = data.as_chunks_mut::<4>().0;
-    let (keep, remaining) = prepare_frame(&mut frame, rgba, shift);
-    let (tiles_drawn, remaining, chunks_covered_all) = render_overlay(input, &mut frame, keep, remaining);
-    let seed_calls = if remaining > 0 { fill_seed_tiles(input, &mut frame, seed_cache, keep) } else { 0 };
-    relief::draw(&frame, rgba, input, keep);
-    seed_cache.frame = frame;
-    (RenderStats { seed_calls, tiles_drawn }, chunks_covered_all)
-}
-
 #[inline]
 fn world_coord(px: u32, center: f32, dim: u32, zoom: f32) -> f32 {
     center + (px as f32 - dim as f32 / 2.) / zoom
-}
-
-fn pixel_span(lo: i32, hi: i32, center: f32, dim: u32, zoom: f32) -> Range<u32> {
-    let half = dim as f32 / 2.;
-    let mut a = ((lo as f32 - center) * zoom + half).floor().clamp(0., dim as f32) as u32;
-    let mut b = ((hi as f32 - center) * zoom + half).ceil().clamp(0., dim as f32) as u32;
-    let cell = |px: u32| world_coord(px, center, dim, zoom).floor() as i32;
-    while a > 0 && cell(a - 1) >= lo { a -= 1; }
-    while a < b && cell(a) < lo { a += 1; }
-    while b < dim && cell(b) < hi { b += 1; }
-    while b > a && cell(b - 1) >= hi { b -= 1; }
-    a..b
-}
-
-#[inline]
-fn light_factor(level: u8) -> f32 {
-    (level as f32 / 15.).clamp(0.15, 1.)
-}
-
-#[derive(Clone, Copy)]
-struct Paint {
-    slot: usize,
-    tint: [u8; 3],
-    light: f32,
-    swatch: Swatch,
-}
-
-fn shade(input: &RenderInput<'_>, sample: horizon::Sample, light: u8) -> Paint {
-    let top = sample.top_value();
-    let slot = sc_render::render::face_slot(input.tiles, top, 4) as usize;
-    let (t, h) = terrain::unpack_climate(sample.climate);
-    let tint = terrain::tint_srgb((top & 1023) as u16, t, h, sample.height as i32, true);
-    let base = input.averages.get(slot).map_or([0; 3], |c| [(c.x * 255.) as u8, (c.y * 255.) as u8, (c.z * 255.) as u8]);
-    Paint { slot, tint, light: light_factor(light), swatch: Swatch::new(sample, rgb_of(base, tint)) }
-}
-
-#[inline]
-fn rgb_of(base: [u8; 3], tint: [u8; 3]) -> [u8; 3] {
-    std::array::from_fn(|i| (u16::from(base[i]) * u16::from(tint[i]) / 255) as u8)
-}
-
-fn write_span(input: &RenderInput<'_>, data: &mut [Cell], y: u32, xs: Range<u32>, shaded: Paint, atlas_width: usize, remaining: &mut usize) {
-    let Paint { slot, tint, light, swatch } = shaded;
-    if input.zoom >= 2. && atlas_width >= 16 {
-        let tile = atlas_width / 16;
-        let py = world_coord(y, input.center.y, H, input.zoom);
-        let row_base = (slot / 16 * tile + texel(py, tile)) * atlas_width * 4;
-        let slot_x = slot % 16 * tile;
-        for x in xs {
-            let offset = (y * W + x) as usize;
-            if data[offset].known() { continue; }
-            *remaining -= 1;
-            let px = world_coord(x, input.center.x, W, input.zoom);
-            let tx = slot_x + texel(px, tile);
-            let mut surface = swatch;
-            if let Some(texel) = input.pixels.get(row_base + tx * 4..row_base + tx * 4 + 3) { surface.rgb = rgb_of([texel[0], texel[1], texel[2]], tint); }
-            data[offset] = surface.lit(light);
-        }
-    } else {
-        let cell = swatch.lit(light);
-        for x in xs {
-            let offset = (y * W + x) as usize;
-            if data[offset].known() { continue; }
-            *remaining -= 1;
-            data[offset] = cell;
-        }
-    }
-}
-
-fn seed_lod(zoom: f32) -> u8 {
-    ((1. / zoom).log2().ceil() as i32).clamp(0, 4) as u8
-}
-
-fn generate_seed_tile(input: &RenderInput<'_>, tile_xz: IVec2, step: i32) -> SeedTile {
-    let mut buf = Vec::with_capacity((SEED_TILE * SEED_TILE) as usize);
-    let origin = tile_xz * (SEED_TILE * step);
-    for lz in 0..SEED_TILE {
-        let cz = origin.y + lz * step;
-        for lx in 0..SEED_TILE {
-            let cx = origin.x + lx * step;
-            let sample = horizon::sample(input.geo, input.flat, IVec2::new(cx, cz));
-            buf.push(shade(input, sample, 15).swatch);
-        }
-    }
-    buf.into_boxed_slice()
-}
-
-fn blit_seed_tile(input: &RenderInput<'_>, data: &mut [Cell], origin: IVec2, step: i32, (xs, ys): (Range<u32>, Range<u32>), tile: &[Swatch]) {
-    let scale = 0.62 * light_factor(input.sky_light);
-    for y in ys {
-        let lz = (world_coord(y, input.center.y, H, input.zoom).floor() as i32 - origin.y).div_euclid(step).clamp(0, SEED_TILE - 1) as usize;
-        let row = lz * SEED_TILE as usize;
-        for x in xs.clone() {
-            let o = (y * W + x) as usize;
-            if data[o].known() { continue; }
-            let lx = (world_coord(x, input.center.x, W, input.zoom).floor() as i32 - origin.x).div_euclid(step).clamp(0, SEED_TILE - 1) as usize;
-            data[o] = tile[row + lx].lit(scale);
-        }
-    }
-}
-
-fn fill_seed_tiles(input: &RenderInput<'_>, data: &mut [Cell], cache: &mut SeedCache, keep: (u32, u32, u32, u32)) -> usize {
-    if !input.seed_available {
-        return 0;
-    }
-    let lod = seed_lod(input.zoom);
-    let step = 1i32 << lod;
-    let span = SEED_TILE * step;
-    let tx0 = (world_coord(0, input.center.x, W, input.zoom).floor() as i32).div_euclid(span);
-    let tx1 = (world_coord(W - 1, input.center.x, W, input.zoom).floor() as i32).div_euclid(span);
-    let tz0 = (world_coord(0, input.center.y, H, input.zoom).floor() as i32).div_euclid(span);
-    let tz1 = (world_coord(H - 1, input.center.y, H, input.zoom).floor() as i32).div_euclid(span);
-    let mut missing = Vec::new();
-    for tz in tz0..=tz1 {
-        for tx in tx0..=tx1 {
-            let tile_xz = IVec2::new(tx, tz);
-            let origin = tile_xz * span;
-            let Some(bounds) = tile_bounds(input, origin, span, keep) else { continue; };
-            if !bounds.1.clone().any(|y| bounds.0.clone().any(|x| !data[(y * W + x) as usize].known())) { continue; }
-            if let Some(tile) = cache.touch((tile_xz, lod)) {
-                blit_seed_tile(input, data, origin, step, bounds, tile);
-            } else {
-                missing.push((tile_xz, origin, bounds));
-            }
-        }
-    }
-    if missing.is_empty() { return 0; }
-    let seed_calls = missing.len() * (SEED_TILE * SEED_TILE) as usize;
-    let generated: Vec<_> = if missing.len() > 1 && let Some(pool) = bevy::tasks::ComputeTaskPool::try_get() {
-        use bevy::tasks::ParallelSlice;
-        missing.par_splat_map(pool, None, |_, chunk| {
-            chunk.iter().map(|&(tile_xz, _, _)| ((tile_xz, lod), generate_seed_tile(input, tile_xz, step))).collect::<Vec<_>>()
-        }).into_iter().flatten().collect()
-    } else {
-        missing.iter().map(|&(tile_xz, _, _)| ((tile_xz, lod), generate_seed_tile(input, tile_xz, step))).collect()
-    };
-    for ((_, origin, bounds), (_, tile)) in missing.iter().zip(&generated) {
-        blit_seed_tile(input, data, *origin, step, bounds.clone(), tile);
-    }
-    cache.insert_and_evict(generated);
-    seed_calls
-}
-
-fn tile_bounds(input: &RenderInput<'_>, origin: IVec2, span: i32, (left, top, right, bottom): (u32, u32, u32, u32)) -> Option<(Range<u32>, Range<u32>)> {
-    let xs = pixel_span(origin.x, origin.x + span, input.center.x, W, input.zoom);
-    let ys = pixel_span(origin.y, origin.y + span, input.center.y, H, input.zoom);
-    (!xs.is_empty() && !ys.is_empty() && !(xs.start >= left && xs.end <= right && ys.start >= top && ys.end <= bottom)).then_some((xs, ys))
-}
-
-#[expect(clippy::too_many_arguments, reason = "tile rasterizer takes bounds, atlas width, remaining pixel count, and surface lookup")]
-fn draw_tile_clipped(input: &RenderInput<'_>, data: &mut [Cell], origin: IVec2, step: i32, (xs, ys): (Range<u32>, Range<u32>), atlas_width: usize, remaining: &mut usize, mut surface_at: impl FnMut(usize) -> Option<crate::Surface>) {
-    if *remaining == 0 { return; }
-    if input.zoom * step as f32 <= 1. {
-        for y in ys {
-            let gz = (world_coord(y, input.center.y, H, input.zoom).floor() as i32 - origin.y).div_euclid(step);
-            for x in xs.clone() {
-                let offset = (y * W + x) as usize;
-                if data[offset].known() { continue; }
-                let gx = (world_coord(x, input.center.x, W, input.zoom).floor() as i32 - origin.x).div_euclid(step);
-                if let Some(surface) = surface_at((gx + 16 * gz) as usize) {
-                    let paint = shade(input, surface.sample, surface.light.unwrap_or(input.sky_light));
-                    data[offset] = paint.swatch.lit(paint.light);
-                    *remaining -= 1;
-                    if *remaining == 0 { return; }
-                }
-            }
-        }
-    } else {
-        let spans = |base, center, size| -> [Range<u32>; 16] {
-            std::array::from_fn(|i| {
-                let lo = base + i as i32 * step;
-                pixel_span(lo, lo + step, center, size, input.zoom)
-            })
-        };
-        let columns = spans(origin.x, input.center.x, W);
-        for (gz, cys) in spans(origin.y, input.center.y, H).into_iter().enumerate() {
-            if cys.is_empty() { continue; }
-            for (gx, cxs) in columns.iter().enumerate() {
-                if cxs.is_empty() || !cys.clone().any(|y| cxs.clone().any(|x| !data[(y * W + x) as usize].known())) { continue; }
-                let Some(surface) = surface_at(gx + 16 * gz) else { continue; };
-                let shaded = shade(input, surface.sample, surface.light.unwrap_or(input.sky_light));
-                for y in cys.clone() { write_span(input, data, y, cxs.clone(), shaded, atlas_width, remaining); }
-                if *remaining == 0 { return; }
-            }
-        }
-    }
-}
-
-fn draw_visit(input: &RenderInput<'_>, data: &mut [Cell], tile: &horizon::Tile, bounds: (Range<u32>, Range<u32>), atlas_width: usize, remaining: &mut usize) {
-    draw_tile_clipped(input, data, tile.key.origin(), i32::from(tile.key.step), bounds, atlas_width, remaining, |i| tile.samples.top(i).map(|sample| crate::Surface { sample, light: None }));
-}
-
-fn render_overlay(input: &RenderInput<'_>, data: &mut [Cell], keep: (u32, u32, u32, u32), mut remaining: usize) -> (usize, usize, bool) {
-    if remaining == 0 { return (0, 0, true); }
-    let atlas_width = (input.pixels.len() / 4).isqrt();
-    let mut tiles_drawn = 0;
-    for (&key, columns) in input.chunks {
-        if let Some(bounds) = tile_bounds(input, key * 16, 16, keep) {
-            draw_tile_clipped(input, data, key * 16, 1, bounds, atlas_width, &mut remaining, |i| columns[i]);
-            tiles_drawn += 1;
-            if remaining == 0 { return (tiles_drawn, 0, true); }
-        }
-    }
-    for tile in input.current.values() {
-        if let Some(bounds) = tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep) {
-            draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
-            tiles_drawn += 1;
-            if remaining == 0 { return (tiles_drawn, 0, false); }
-        }
-    }
-    let mut tiles: Vec<_> = input.server.values().map(|tile| (tile, 0u8))
-        .chain(input.visible.values().map(|tile| (tile, 1u8)))
-        .filter_map(|(tile, prio)| tile_bounds(input, tile.key.origin(), 16 * i32::from(tile.key.step), keep).map(|bounds| (tile, prio, bounds)))
-        .collect();
-    tiles.sort_unstable_by_key(|(tile, prio, _)| (tile.key.step, *prio));
-    for (tile, _, bounds) in tiles {
-        draw_visit(input, data, tile, bounds, atlas_width, &mut remaining);
-        tiles_drawn += 1;
-        if remaining == 0 { break; }
-    }
-    (tiles_drawn, remaining, false)
 }
 
 #[cfg(test)]
@@ -589,9 +316,11 @@ fn overlay_priority_and_seed_cache_work() {
     for zoom in [0.37, 1.73, 3.5] {
         let input = RenderInput { geo: &geo, flat: false, seed_available: true, sky_light: 15, tiles: &tiles, chunks: &chunks, current: &current, server: &empty, visible: &visible, pixels: &[], averages: &averages, center: Vec2::splat(-0.5), zoom };
         let mut out = vec![0; (W * H * 4) as usize];
-        let (px, py) = (pixel_span(-1, 0, input.center.x, W, zoom), pixel_span(-1, 0, input.center.y, H, zoom));
-        let sample_px = |buf: &[u8]| buf[((py.start * W + px.start) * 4) as usize..][..4].to_vec();
         let first = render_map(&input, &mut out, &mut cache);
+        let x = cache.grid.x.coords.binary_search(&-1).expect("visible column");
+        let y = cache.grid.y.coords.binary_search(&-1).expect("visible row");
+        let pixel = cache.grid.y.starts[y] * W as usize + cache.grid.x.starts[x];
+        let sample_px = |buf: &[u8]| buf[pixel * 4..][..4].to_vec();
         assert!(out.chunks_exact(4).all(|p| p[3] == 255));
         let second = render_map(&input, &mut out, &mut cache);
         assert_eq!(first.seed_calls > 0, zoom != 3.5);
@@ -604,10 +333,10 @@ fn overlay_priority_and_seed_cache_work() {
             assert!(out == shifted, "shift mismatch at zoom={zoom}, delta={shift}");
         }
         let chunk_rgba = sample_px(&out);
-        let index = (py.start * W + px.start) as usize;
+        let index = y * W as usize + x;
         let cell = cache.frame[index];
         assert_eq!(cell.swatch.height, 70);
-        assert_eq!(cell.swatch.rgb, shade(&input, chunks[&IVec2::splat(-1)][255].unwrap().sample, 15).swatch.rgb);
+        assert_eq!(cell.swatch.rgb, [51, 127, 63]);
         let no_chunks = RenderInput { chunks: &HashMap::new(), ..input };
         render_map(&no_chunks, &mut out, &mut cache);
         let current_rgba = sample_px(&out);
@@ -633,25 +362,47 @@ fn overlay_priority_and_seed_cache_work() {
         assert_ne!(current_rgba, server_rgba);
         assert_ne!(server_rgba, visible_rgba);
     }
+}
 
-    let atlas: Vec<_> = (0..256 * 256 * 4).map(|i| (i / 4) as u8).collect();
-    let input = RenderInput { geo: &geo, flat: false, seed_available: false, sky_light: 15, tiles: &tiles, chunks: &chunks, current: &empty, server: &empty, visible: &empty, pixels: &atlas, averages: &averages, center: Vec2::ZERO, zoom: 4. };
+#[cfg(test)]
+#[test]
+fn fractional_pan_resamples_changed_texels_and_reuses_the_surface() {
+    let geo = sc_world::geography::Geography::new(7, Default::default());
+    let tile = [0; 1024];
+    let empty = HashMap::new();
+    let atlas: Vec<_> = (0..256 * 256).flat_map(|p| [(p % 16 * 15) as u8, (p / 256 % 16 * 15) as u8, 80, 255]).collect();
+    let surface = crate::Surface {
+        sample: horizon::Sample { block_value: 3, height: 70, climate: 0, cover: horizon::Cover::None },
+        light: Some(15),
+    };
     let mut out = vec![0; (W * H * 4) as usize];
-    render_map(&input, &mut out, &mut cache);
-    let delta = IVec2::new(-1, 3);
-    let moved = RenderInput { center: input.center + delta.as_vec2() / input.zoom, ..input };
-    assert!(same_samples(&moved, input.center, delta));
-    render_frame(&moved, &mut out, &mut cache, Some(delta));
     let mut fresh = vec![0; out.len()];
-    render_map(&moved, &mut fresh, &mut cache);
-    assert!(out == fresh);
-    let old = Vec2::splat(512.);
-    let shift = IVec2::new(2, 0);
-    let rounded = RenderInput { center: old + shift.as_vec2() / 3.5, zoom: 3.5, ..input };
-    assert!(!same_samples(&rounded, old, shift));
-    let old = Vec2::new(-0.06250003, 0.);
-    let rounded = RenderInput { center: old + shift.as_vec2() / 3.5, ..rounded };
-    assert!(!same_samples(&rounded, old, shift));
+    for (center, zoom, shift) in [
+        (Vec2::splat(512.), 3.5, IVec2::new(2, 0)),
+        (Vec2::new(-0.06250003, 0.), 3.5, IVec2::new(2, 0)),
+        (Vec2::new(-96., -40.), 3.5, IVec2::new(24, 12)),
+        (Vec2::ZERO, 4., IVec2::new(-1, 3)),
+    ] {
+        let mut chunks = HashMap::new();
+        for z in -4..=4 {
+            for x in -6..=6 {
+                let key = (center / 16.).floor().as_ivec2() + IVec2::new(x, z);
+                chunks.insert(key, Box::new([Some(surface); 256]));
+            }
+        }
+        let input = RenderInput {
+            geo: &geo, flat: false, seed_available: false, sky_light: 15, tiles: &tile,
+            chunks: &chunks, current: &empty, server: &empty, visible: &empty,
+            pixels: &atlas, averages: &[], center, zoom,
+        };
+        let mut cache = SeedCache::default();
+        let full = render_map(&input, &mut out, &mut cache);
+        let moved = RenderInput { center: center + shift.as_vec2() / zoom, ..input };
+        let (pan, _) = render_frame(&moved, &mut out, &mut cache, Some(shift));
+        render_map(&moved, &mut fresh, &mut cache);
+        assert!(pan.tiles_drawn < full.tiles_drawn);
+        assert!(out == fresh, "texture mismatch at {center}, zoom={zoom}");
+    }
 }
 
 #[cfg(test)]

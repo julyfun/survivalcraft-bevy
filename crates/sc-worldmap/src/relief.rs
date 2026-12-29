@@ -1,6 +1,10 @@
 //! Fixed low sun from the upper left. Work in surface columns, so zooming
 //! in preserves the block textures without turning their texels into slopes.
-use super::{EMPTY_RGBA, H, RenderInput, W, world_coord};
+use super::{
+    EMPTY_RGBA, RenderInput,
+    raster::{Grid, WIDTH, rgb_of},
+};
+use bevy::math::{Vec3A, Vec4};
 use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
 use sc_world::{block_properties, fluids, horizon};
 
@@ -40,6 +44,7 @@ impl Swatch {
         Cell {
             swatch: self,
             light: (scale * 255.).round() as u8,
+            texture: None,
         }
     }
 }
@@ -48,6 +53,7 @@ impl Swatch {
 pub(super) struct Cell {
     pub swatch: Swatch,
     light: u8,
+    pub texture: Option<(u8, [u8; 3])>,
 }
 
 impl Cell {
@@ -62,71 +68,43 @@ impl Cell {
         let warm = exposure.max(0.);
         let cool = (-exposure).max(0.);
         let light = f32::from(self.light) / 255.;
-        let mut rgb = [255; 4];
-        for (i, v) in self.swatch.rgb.into_iter().enumerate() {
-            let base = f32::from(v);
-            let shaded = match self.swatch.material {
-                Material::Snow => {
-                    [244., 235., 223.][i] + warm * [60., 67., 74.][i] - cool * [174., 145., 89.][i]
-                }
-                Material::Water => base * (1. - cool),
-                _ => {
-                    base * (1. + warm - cool * 0.87)
-                        + warm * [88., 43., 12.][i]
-                        + cool * [1., 13., 49.][i]
-                }
-            };
-            rgb[i] = ((base + (shaded.min(255.) - base) * 0.94) * light).round() as u8;
-        }
-        rgb
+        let [r, g, b] = self.swatch.rgb;
+        let base = Vec3A::new(r as f32, g as f32, b as f32);
+        let shaded = match self.swatch.material {
+            Material::Snow => {
+                Vec3A::new(244., 235., 223.) + Vec3A::new(60., 67., 74.) * warm
+                    - Vec3A::new(174., 145., 89.) * cool
+            }
+            Material::Water => base * (1. - cool),
+            _ => {
+                base * (1. + warm - cool * 0.87)
+                    + Vec3A::new(88., 43., 12.) * warm
+                    + Vec3A::new(1., 13., 49.) * cool
+            }
+        };
+        let rgb = (base + (shaded.min(Vec3A::splat(255.)) - base) * 0.94) * light;
+        [
+            rgb.x.round() as u8,
+            rgb.y.round() as u8,
+            rgb.z.round() as u8,
+            255,
+        ]
     }
 }
 
-fn axis(size: u32, center: f32, zoom: f32) -> Vec<usize> {
-    let mut starts = Vec::with_capacity(size as usize + 1);
-    let mut last = None;
-    for px in 0..size {
-        let coord = world_coord(px, center, size, zoom).floor() as i32;
-        if last != Some(coord) {
-            starts.push(px as usize);
-            last = Some(coord);
-        }
-    }
-    starts.push(size as usize);
-    starts
-}
-
-const WIDTH: usize = W as usize;
-const REACH: usize = 42;
-
-// Only reuse pixels whose entire lighting neighborhood moved with them.
-// A moving edge can both introduce a new caster and uncover an old shadow.
-fn interior(starts: &[usize], lo: u32, hi: u32, reach: usize) -> std::ops::Range<usize> {
-    let n = starts.len() - 1;
-    if lo == 0 && hi as usize == starts[n] {
-        return 0..n;
-    }
-    let start = starts.partition_point(|&p| p < lo as usize) + reach;
-    let end = starts
-        .partition_point(|&p| p <= hi as usize)
-        .saturating_sub(2);
-    start.min(end)..end
-}
+pub(super) const REACH: usize = 42;
+pub(super) const RISE: usize = (REACH * 53 + 50) / 100;
 
 struct Field {
-    xs: Vec<usize>,
-    ys: Vec<usize>,
+    width: usize,
     heights: Vec<f32>,
 }
 
 impl Field {
-    fn new(pixels: &[Cell], xs: Vec<usize>, ys: Vec<usize>) -> Self {
-        // Reserve zero for unexplored cells, including on maps with sea level at zero.
-        let mut heights = Vec::with_capacity((xs.len() - 1) * (ys.len() - 1));
-        for &y in &ys[..ys.len() - 1] {
-            let row = &pixels[y * WIDTH..][..WIDTH];
-            for &x in &xs[..xs.len() - 1] {
-                let c = row[x];
+    fn new(pixels: &[Cell], width: usize) -> Self {
+        let mut heights = Vec::with_capacity(width * (pixels.len() / WIDTH));
+        for row in pixels.chunks_exact(WIDTH) {
+            for c in &row[..width] {
                 heights.push(if c.known() {
                     f32::from(c.swatch.height) + 1.
                 } else {
@@ -134,11 +112,10 @@ impl Field {
                 });
             }
         }
-        Self { xs, ys, heights }
+        Self { width, heights }
     }
-
     fn row(&self, y: usize) -> &[f32] {
-        let n = self.xs.len() - 1;
+        let n = self.width;
         &self.heights[y * n..][..n]
     }
 
@@ -156,7 +133,17 @@ impl Field {
             let target = &self.row(y)[from..end];
             let d = dx as f32;
             let gain = 0.87 / (1.2 + 0.095 * d);
-            for ((value, &a), &b) in shadow[from - start..].iter_mut().zip(source).zip(target) {
+            let (groups, tail) = shadow[from - start..].as_chunks_mut::<4>();
+            let (src, src_tail) = source.as_chunks::<4>();
+            let (dst, dst_tail) = target.as_chunks::<4>();
+            for ((values, a), b) in groups.iter_mut().zip(src).zip(dst) {
+                let a = Vec4::from_array(*a);
+                let cast =
+                    (a - Vec4::from_array(*b) - Vec4::splat(0.67 * d)) * gain + Vec4::splat(0.348);
+                let high = Vec4::from_array(*values).max(cast);
+                *values = Vec4::select(a.cmpeq(Vec4::ZERO), Vec4::ZERO, high).to_array();
+            }
+            for ((value, &a), &b) in tail.iter_mut().zip(src_tail).zip(dst_tail) {
                 let cast = (a - b - 0.67 * d) * gain + 0.348;
                 *value = if a == 0. { 0. } else { value.max(cast) };
             }
@@ -175,8 +162,8 @@ impl Field {
         };
         let left = x.saturating_sub(1);
         let up = y.saturating_sub(1);
-        let right = (x + 1).min(self.xs.len() - 2);
-        let down = (y + 1).min(self.ys.len() - 2);
+        let right = (x + 1).min(self.width - 1);
+        let down = (y + 1).min(self.heights.len() / self.width - 1);
         let a = height(left, up);
         let b = height(x, up);
         let c = height(right, up);
@@ -208,9 +195,14 @@ fn sunlight_is_directional_and_never_crosses_unknown_columns() {
     .lit(1.);
     let mut pixels = vec![ground; WIDTH * 32];
     let sample = |pixels: &[Cell], x: usize, y: usize| {
-        let field = Field::new(pixels, (0..=64).collect(), (0..=32).collect());
-        let mut shadow = [0.];
+        let field = Field::new(pixels, 64);
+        let mut shadow = [0.; 5];
         field.shadows(y, x, &mut shadow);
+        for (offset, &value) in shadow.iter().enumerate() {
+            let mut scalar = [0.];
+            field.shadows(y, x + offset, &mut scalar);
+            assert_eq!(scalar[0], value);
+        }
         ground.color(field.exposure(x, y, Material::Ground, shadow[0]))
     };
     let sun = sample(&pixels, 44, 24);
@@ -226,46 +218,63 @@ fn sunlight_is_directional_and_never_crosses_unknown_columns() {
 }
 
 pub(super) fn draw(
-    pixels: &[Cell],
+    cells: &[Cell],
     mut data: &mut [[u8; 4]],
     input: &RenderInput<'_>,
-    (left, top, right, bottom): (u32, u32, u32, u32),
+    grid: &Grid,
+    (reuse_x, reuse_y): (Vec<bool>, Vec<bool>),
 ) {
-    let field = Field::new(
-        pixels,
-        axis(W, input.center.x, input.zoom),
-        axis(H, input.center.y, input.zoom),
-    );
-    let safe_x = interior(&field.xs, left, right, REACH);
-    let safe_y = interior(&field.ys, top, bottom, (REACH * 53 + 50) / 100);
+    let field = Field::new(cells, grid.x.coords.len());
+    let xs = &grid.x.starts;
+    let ys = &grid.y.starts;
+    let tile = grid.atlas / 16;
+    // Leave a contiguous band of unchanged columns out of the ray sweep.
+    let left = reuse_x.iter().position(|&keep| keep).unwrap_or(0);
+    let right = left + reuse_x[left..].iter().take_while(|&&keep| keep).count();
     const ROWS: usize = 16;
     let draw_rows = |index: usize, block: &mut [[u8; 4]]| {
         let start = index * ROWS;
         let end = start + block.len() / WIDTH;
-        let first = field.ys.partition_point(|&y| y <= start) - 1;
-        for y in first..field.ys.len() - 1 {
-            if field.ys[y] >= end {
+        let first = ys.partition_point(|&y| y <= start) - 1;
+        for y in first..ys.len() - 1 {
+            if ys[y] >= end {
                 break;
             }
-            let skip = if safe_y.contains(&y) {
-                safe_x.clone()
-            } else {
-                0..0
-            };
             let mut shadows = [0.; WIDTH];
-            for cols in [0..skip.start, skip.end..field.xs.len() - 1] {
-                if cols.is_empty() {
+            if reuse_y[y] && right > left {
+                field.shadows(y, 0, &mut shadows[..left]);
+                field.shadows(y, right, &mut shadows[right..field.width]);
+            } else {
+                field.shadows(y, 0, &mut shadows[..field.width]);
+            }
+            for x in 0..field.width {
+                if reuse_y[y] && reuse_x[x] {
                     continue;
                 }
-                field.shadows(y, cols.start, &mut shadows[cols.clone()]);
-                for x in cols {
-                    let material = pixels[field.ys[y] * WIDTH + field.xs[x]].swatch.material;
-                    let light = field.exposure(x, y, material, shadows[x]);
-                    for row in field.ys[y].max(start)..field.ys[y + 1].min(end) {
-                        for col in field.xs[x]..field.xs[x + 1] {
-                            block[(row - start) * WIDTH + col] =
-                                pixels[row * WIDTH + col].color(light);
+                let mut cell = cells[y * WIDTH + x];
+                let light = field.exposure(x, y, cell.swatch.material, shadows[x]);
+                let rows = ys[y].max(start)..ys[y + 1].min(end);
+                if tile > 0
+                    && let Some((slot, tint)) = cell.texture
+                {
+                    let sx = slot as usize % 16 * tile;
+                    let sy = slot as usize / 16 * tile;
+                    for row in rows {
+                        let base = (sy + grid.y.texels[row]) * grid.atlas + sx;
+                        let dst = &mut block[(row - start) * WIDTH..][..WIDTH];
+                        let span = xs[x]..xs[x + 1];
+                        for (pixel, &tx) in dst[span.clone()].iter_mut().zip(&grid.x.texels[span]) {
+                            let p = (base + tx) * 4;
+                            let texel = &input.pixels[p..p + 3];
+                            cell.swatch.rgb = rgb_of([texel[0], texel[1], texel[2]], tint);
+                            *pixel = cell.color(light);
                         }
+                    }
+                } else {
+                    let rgba = cell.color(light);
+                    for row in rows {
+                        let offset = (row - start) * WIDTH;
+                        block[offset + xs[x]..offset + xs[x + 1]].fill(rgba);
                     }
                 }
             }
