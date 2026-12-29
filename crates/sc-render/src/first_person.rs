@@ -541,7 +541,7 @@ pub fn update(
         && (loading || game.world_view_visible())
         && game.health > 0.
         && game.intro.is_none()
-        && !game.external_camera()
+        && player.bob.external_eye().is_none()
         && client.active_scope(&game).is_none();
     #[cfg(not(target_arch = "wasm32"))]
     if game.playing {

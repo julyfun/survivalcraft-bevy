@@ -334,24 +334,7 @@ fn resolve(
     } else {
         return fallback();
     };
-    // Read-only reconstruction of snapshot body bounds. The server repeats the query.
-    let bodies = client
-        .others
-        .iter()
-        .map(|v| sc_world::locomotion::Body {
-            position: (Vec3::from_array(v.position)
-                - sc_world::locomotion::eye_offset(v.crouch, v.yaw))
-            .to_array(),
-            profile: catalog.creatures.bodies.get("Player").copied().unwrap_or_default(),
-            crouch: v.crouch,
-            ..default()
-        })
-        .chain(client.creatures.iter().map(|v| sc_world::locomotion::Body {
-            position: v.position,
-            profile: catalog.creatures.bodies.get(&v.model).copied().unwrap_or_default(),
-            ..default()
-        }));
-    let nearest = bodies
+    let nearest = crate::player_input::bodies(client, catalog)
         .filter_map(|b| {
             let (min, max) = b.bounds();
             sc_world::raycast::body_distance(camera.translation, *camera.forward(), min, max, 3.)

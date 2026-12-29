@@ -36,6 +36,7 @@ pub enum MoreAction {
     Fog,
     Lightning,
     Time,
+    Camera,
     Chat,
     Extension(&'static MoreActionSpec),
     Local(&'static LocalActionSpec),
@@ -77,11 +78,12 @@ fn actions(menu: Option<&MoreMenu>) -> impl Iterator<Item = MoreAction> + '_ {
 }
 
 impl MoreAction {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Precipitation,
         Self::Fog,
         Self::Lightning,
         Self::Time,
+        Self::Camera,
         Self::Chat,
     ];
 
@@ -91,6 +93,7 @@ impl MoreAction {
             Self::Fog => keybindings::FOG,
             Self::Lightning => keybindings::LIGHTNING,
             Self::Time => keybindings::TIME,
+            Self::Camera => keybindings::CAMERA,
             Self::Chat => keybindings::CHAT,
             Self::Extension(spec) => spec.action,
             Self::Local(spec) => spec.action,
@@ -103,12 +106,15 @@ impl MoreAction {
             Self::Fog => Intent::ToggleFog,
             Self::Lightning => Intent::SummonLightning,
             Self::Time => Intent::CycleTime,
-            Self::Chat | Self::Local(_) => return None,
+            Self::Camera | Self::Chat | Self::Local(_) => return None,
             Self::Extension(spec) => Intent::ExtensionCommand(spec.option.id.into()),
         })
     }
 
     fn visible(self, game: &Session) -> bool {
+        if matches!(self, Self::Camera) {
+            return survival_hud::visible(game) && !game.just_entered;
+        }
         if matches!(self, Self::Chat | Self::Local(_)) {
             return more_visible(game);
         }
@@ -117,7 +123,7 @@ impl MoreAction {
                 Self::Precipitation | Self::Fog => game.weather.enabled,
                 Self::Lightning => true,
                 Self::Time => game.environment.mode == 0,
-                Self::Chat => unreachable!(),
+                Self::Camera | Self::Chat => unreachable!(),
                 Self::Extension(spec) => spec.option.enabled(&game.rules.extensions),
                 Self::Local(_) => unreachable!(),
             }
@@ -133,6 +139,8 @@ impl MoreAction {
             (Self::Lightning, true) => Rect::new(1., 389., 69., 453.),
             (Self::Time, false) => Rect::new(71., 389., 139., 453.),
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
+            (Self::Camera, false) => Rect::new(443., 397., 511., 461.),
+            (Self::Camera, true) => Rect::new(373., 397., 441., 461.),
             (Self::Chat, _) | (Self::Extension(_), _) | (Self::Local(_), _) => return None,
         })
     }
@@ -171,11 +179,11 @@ pub fn setup(
         ))
         .with_children(|row| {
             for action in actions(menu.as_deref()) {
-                let touch = action.binding().label_key;
-                let desktop = if matches!(action, MoreAction::Time) {
-                    "ui-time-button"
-                } else {
-                    touch
+                let label = action.binding().label_key;
+                let (desktop, touch) = match action {
+                    MoreAction::Camera => ("ui-camera-button", "ui-touch-camera-button"),
+                    MoreAction::Time => ("ui-time-button", label),
+                    _ => (label, label),
                 };
                 row.spawn((
                     action,
@@ -245,7 +253,9 @@ impl MoreInput<'_> {
         if self.game.page == Page::Pause || !action.visible(&self.game) || self.blocked() {
             return;
         }
-        if let MoreAction::Local(spec) = action {
+        if matches!(action, MoreAction::Camera) {
+            self.game.toggle_camera();
+        } else if let MoreAction::Local(spec) = action {
             (spec.activate)(&mut self.game, &mut self.client);
         } else if let Some(intent) = action.intent() {
             self.client.queue(intent);
@@ -290,7 +300,7 @@ pub fn keyboard(
         return;
     }
     for action in actions(Some(&more)) {
-        if matches!(action, MoreAction::Chat) {
+        if matches!(action, MoreAction::Chat | MoreAction::Camera) {
             continue;
         }
         if options.keybindings.just_pressed(action.binding(), &keys) {
@@ -403,6 +413,24 @@ mod tests {
             .init_resource::<crate::creative_ui::CategoryDialog>()
             .add_systems(Update, (keyboard, update));
         app
+    }
+
+    #[test]
+    fn camera_button_toggles_local_view_only_in_open_menu() {
+        let mut app = test_app();
+        let eye = app.world_mut().spawn(MoreAction::Camera).observe(activate).id();
+        app.world_mut().trigger(Activate { entity: eye });
+        assert!(!app.world().resource::<Session>().external_view);
+        app.world_mut().resource_mut::<MoreMenu>().open = true;
+        app.world_mut().resource_mut::<Session>().rules.mode = Mode::Survival;
+        for expected in [true, false] {
+            app.world_mut().trigger(Activate { entity: eye });
+            assert_eq!(app.world().resource::<Session>().external_view, expected);
+            assert!(app.world().resource::<Client>().pending_intents().is_empty());
+        }
+        app.world_mut().resource_mut::<Session>().health = 0.;
+        app.world_mut().trigger(Activate { entity: eye });
+        assert!(!app.world().resource::<Session>().external_view);
     }
 
     #[test]

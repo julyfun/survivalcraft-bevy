@@ -1,13 +1,9 @@
 //! Device-independent replicated aim data adapted to desktop presentation.
-use sc_client::{
-    Player,
-    Session,
-    client::Client,
-};
-use sc_i18n::i18n::I18n;
-use sc_world::weapon_aim::Notice;
 use bevy::prelude::*;
 use fluent_bundle::FluentArgs;
+use sc_client::{Player, Session, client::Client};
+use sc_i18n::i18n::I18n;
+use sc_world::weapon_aim::Notice;
 #[derive(Component)]
 pub struct Sights;
 pub fn notice(reason: Notice, locale: &I18n) -> String {
@@ -42,14 +38,16 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         ZIndex(3),
     ));
 }
+type CrosshairFilter = (With<sc_client::bridge::Crosshair>, Without<Sights>);
+
 pub fn update(
     client: Res<Client>,
     game: Res<Session>,
     options: Res<sc_client::options::Options>,
     scale: Res<UiScale>,
-    camera: Single<(&Camera, &GlobalTransform), With<Player>>,
+    camera: Single<(&Camera, &Transform, &Player)>,
     mut sights: Single<(&mut Node, &mut Visibility), With<Sights>>,
-    mut crosshair: Query<&mut Visibility, (With<sc_client::bridge::Crosshair>, Without<Sights>)>,
+    mut crosshair: Query<(&mut Visibility, &mut UiTransform), CrosshairFilter>,
 ) {
     let scoped = client.active_scope(&game).is_some();
     let active = if scoped {
@@ -60,7 +58,17 @@ pub fn update(
             .as_ref()
             .filter(|a| game.playing && game.health > 0. && a.slot as usize == game.selected)
     };
-    for mut c in &mut crosshair {
+    let global = GlobalTransform::from(*camera.1);
+    let eye = camera.2.bob.external_eye();
+    for (mut c, mut transform) in &mut crosshair {
+        let offset = eye
+            .and_then(|eye| {
+                let point = eye.translation + eye.forward() * camera.2.bob.aim_distance;
+                let pixel = camera.0.world_to_viewport(&global, point).ok()?;
+                Some((pixel - camera.0.logical_viewport_size()? * 0.5) / scale.0)
+            })
+            .unwrap_or_default();
+        transform.translation = Val2::px(offset.x, offset.y);
         *c = if options.controls == sc_client::options::Controls::Mouse
             && !scoped
             && active.is_none()
@@ -76,9 +84,10 @@ pub fn update(
         return;
     };
     let direction = Vec3::from_array(aim.direction);
+    let origin = eye.unwrap_or(*camera.1).translation;
     let Some(center) = camera
         .0
-        .world_to_viewport(camera.1, camera.1.translation() + direction * 50.)
+        .world_to_viewport(&global, origin + direction * 50.)
         .ok()
     else {
         *sights.1 = Visibility::Hidden;
@@ -87,10 +96,7 @@ pub fn update(
     let right = sc_world::navigation::normalize(direction.cross(Vec3::Y));
     let edge = camera
         .0
-        .world_to_viewport(
-            camera.1,
-            camera.1.translation() + direction * 50. + right * 8.,
-        )
+        .world_to_viewport(&global, origin + direction * 50. + right * 8.)
         .unwrap_or(center);
     // Camera projection returns logical window pixels; absolute UI nodes use
     // virtual root units. UiScale already incorporates the window DPI.

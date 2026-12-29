@@ -2506,6 +2506,7 @@ pub struct AvatarAngles {
     pub hand1: Vec3,
     pub hand2: Vec3,
     pub leg: f32,
+    pub travel: Vec2,
     pub seated: f32,
     pub crouch: f32,
     pub phase: f32,
@@ -2535,7 +2536,7 @@ impl AvatarAngles {
         }
     }
 
-    fn world(target: AvatarTarget, t: f32, phase: f32, stride: f32, poke: f32) -> Self {
+    fn world(target: AvatarTarget, t: f32, phase: f32, stride: f32, poke: f32, travel: Vec2) -> Self {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
         if target.dead {
             return Self::default();
@@ -2550,7 +2551,7 @@ impl AvatarAngles {
         let swing = phase.sin() * stride;
         let arm = |idle: f32, spread: f32, side: f32| {
             Vec3::new(
-                (idle - side * 0.65 * swing).lerp(62f32.to_radians() * (1. - weight), fold),
+                (idle + side * 0.65 * swing * travel.y).lerp(62f32.to_radians() * (1. - weight), fold),
                 0.,
                 side * spread.lerp(17f32.to_radians(), fold),
             )
@@ -2574,7 +2575,8 @@ impl AvatarAngles {
             ),
             hand1,
             hand2,
-            leg: 0.9 * swing,
+            leg: 0.72 * swing,
+            travel,
             seated: f32::from(target.mount.is_some()),
             crouch,
             phase,
@@ -2633,13 +2635,13 @@ impl AvatarPose {
             fall: 0.,
             poking: crate::bridge::PokePhase::new(target.poking),
             held: target.visible_held(),
-            angles: AvatarAngles::world(target, t, 0., 0., target.poking),
+            angles: AvatarAngles::world(target, t, 0., 0., target.poking, Vec2::ZERO),
             hand_offset: Vec3::from_array(target.hand_offset),
             hand_rotation: Vec3::from_array(target.hand_rotation),
         }
     }
 
-    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32) -> Transform {
+    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32, local: bool) -> Transform {
         use std::f32::consts::TAU;
 
         self.poking.advance(target.poking, dt);
@@ -2654,12 +2656,13 @@ impl AvatarPose {
         let previous = self.feet;
         let next = target.feet();
         let teleported = previous.distance_squared(next) > 16.;
-        self.feet = if teleported || target.mount.is_some() {
+        self.feet = if local || teleported || target.mount.is_some() {
             next
         } else {
             previous.lerp(next, blend)
         };
-        self.yaw = self.yaw.slerp(Quat::from_rotation_y(target.yaw), blend);
+        let facing = Quat::from_rotation_y(target.yaw);
+        self.yaw = if local { facing } else { self.yaw.slerp(facing, blend) };
         let distance = if !teleported && target.on_foot() {
             (self.feet - previous).xz().length()
         } else {
@@ -2679,8 +2682,14 @@ impl AvatarPose {
         } else {
             0.
         };
+        let step = (self.yaw.inverse() * (self.feet - previous)).xz();
+        let travel = if distance > 0. {
+            self.angles.travel.lerp(step.normalize_or_zero(), blend)
+        } else {
+            self.angles.travel
+        };
         self.angles.approach(
-            AvatarAngles::world(target, t, phase, stride, self.poking.value()),
+            AvatarAngles::world(target, t, phase, stride, self.poking.value(), travel),
             dt,
         );
         let fall = self.fall * self.fall;
@@ -2693,13 +2702,6 @@ impl AvatarPose {
     pub fn light_probe(&self, transform: &Transform) -> Vec3 {
         let height = locomotion::stance_height(locomotion::HEIGHT, self.angles.crouch);
         transform.translation + transform.up() * (0.95 * height)
-    }
-
-    pub(crate) fn camera_target(&self) -> Vec3 {
-        let standing = locomotion::HEIGHT;
-        let weight = locomotion::crouch_weight(self.angles.crouch);
-        let height = standing.lerp(locomotion::stance_height(standing, 1.), weight);
-        self.feet + Vec3::Y * (0.9 * height)
     }
 
     pub fn held(&self) -> u32 {
@@ -2758,7 +2760,7 @@ pub fn avatars(
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
-            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0));
+            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0), id.0 == client.id);
             if target.rowing != 0 && !target.dead {
                 pose.angles.row(target.rowing, game.game_time);
             }
@@ -2918,12 +2920,12 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     let target = AvatarTarget::from(&remote);
     let mut pose = AvatarPose::new(target, 0.);
     assert_eq!(pose.held(), remote.held);
-    let rest = AvatarAngles::world(target, 0., 0., 0., 0.);
+    let rest = AvatarAngles::world(target, 0., 0., 0., 0., Vec2::ZERO);
     assert!(pose.angles.hand2.x > rest.hand2.x, "forward strike rotates +X");
     assert!(rest.hand2.x > 1. && rest.hand1.x > 1. && rest.hand1.y < 0.);
 
     remote.health = 0.;
-    pose.advance(AvatarTarget::from(&remote), 0.1, 0.);
+    pose.advance(AvatarTarget::from(&remote), 0.1, 0., false);
     assert_eq!(pose.held(), 0);
     assert_eq!(pose.angles.head, Vec2::ZERO);
     assert_eq!(pose.angles.hand1, Vec3::ZERO);

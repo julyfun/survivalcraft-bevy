@@ -10,12 +10,52 @@ use bevy::{
 };
 use sc_client::{Page, Player, Session, client::Client, keybindings as action, options};
 
+pub(crate) fn bodies<'a>(
+    client: &'a Client,
+    catalog: &'a sc_world::catalog::Catalog,
+) -> impl Iterator<Item = sc_world::locomotion::Body> + 'a {
+    // Read-only reconstruction of snapshot body bounds. The server repeats the query.
+    let mount = client.riding.and_then(sc_world::riding::RidingView::seated);
+    client
+        .others
+        .iter()
+        .map(|v| sc_world::locomotion::Body {
+            position: (Vec3::from_array(v.position)
+                - sc_world::locomotion::eye_offset(v.crouch, v.yaw))
+            .to_array(),
+            profile: catalog.creatures.bodies.get("Player").copied().unwrap_or_default(),
+            crouch: v.crouch,
+            ..default()
+        })
+        .chain(client.creatures.iter().filter(move |v| Some(v.id) != mount).map(|v| sc_world::locomotion::Body {
+            position: v.position,
+            profile: catalog.creatures.bodies.get(&v.model).copied().unwrap_or_default(),
+            ..default()
+        }))
+}
+
+fn focus_distance(
+    client: &Client,
+    catalog: &sc_world::catalog::Catalog,
+    start: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> f32 {
+    bodies(client, catalog)
+        .filter_map(|body| {
+            let (min, max) = body.bounds();
+            sc_world::raycast::ray_box(start, dir, min, max)
+        })
+        .fold(limit, f32::min)
+}
+
 type Controls<'w> = (
     Res<'w, ButtonInput<KeyCode>>,
     Res<'w, AccumulatedMouseMotion>,
     Res<'w, AccumulatedMouseScroll>,
     Res<'w, ButtonInput<MouseButton>>,
     Res<'w, sc_world::throwable::Profiles>,
+    Option<Res<'w, sc_world::catalog::Catalog>>,
     Res<'w, options::Options>,
     Option<Res<'w, Touches>>,
     Option<ResMut<'w, touch_controls::State>>,
@@ -77,7 +117,7 @@ pub fn move_player(
     chat: Option<Res<crate::messages_ui::ChatComposer>>,
     more_chat_hover: MoreChatHover,
 ) {
-    let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
+    let (keys, motion, scroll, mouse, throwables, catalog, options, touches, mut touch) = controls;
     let focused = window.as_deref().is_none_or(|w| w.focused);
     let shortcut_keys = [KeyCode::SuperLeft, KeyCode::SuperRight, KeyCode::PrintScreen];
     let system_shortcut =
@@ -150,7 +190,7 @@ pub fn move_player(
     }
     if control {
         if tapped(action::CAMERA) {
-            game.external_view = !game.external_view;
+            game.toggle_camera();
         }
         let look = if touch_mode {
             (touch.look / touch_unit)
@@ -214,14 +254,26 @@ pub fn move_player(
     client.input.active =
         client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
     let mouse_control = control && !touch_mode && !game.map_open;
+    let external = game.external_camera() && client.active_scope(&game).is_none();
     let touch_direction = touch.dig.or(touch.place).and_then(|point| {
         let view = (*view)?;
         let window = window.as_deref()?;
         let point =
             touch_target_point(point, window.resolution.size(), view.logical_target_size()?)?;
-        view.viewport_to_world(&GlobalTransform::from(**pos), point)
-            .ok()
-            .map(|ray| *ray.direction)
+        let camera = if external { p.bob.view(**pos) } else { **pos };
+        let ray = view.viewport_to_world(&GlobalTransform::from(camera), point).ok()?;
+        if camera.translation == pos.translation {
+            return Some(*ray.direction);
+        }
+        // Pick from the shoulder, then validate the actual action from the eye below.
+        let start = camera.translation;
+        let hit = sc_world::raycast::action(
+            &world, start, *ray.direction, game.held(), touch.dig.is_some(), false,
+        );
+        let limit = hit.map_or(15., |hit| hit.distance);
+        let target = start + ray.direction * focus_distance(&client, catalog.as_deref()?, start, *ray.direction, limit);
+        let delta = target - pos.translation;
+        (delta.dot(*pos.forward()) > 0.).then(|| delta.normalize())
     });
     let touch_dig = touch.dig.is_some() && touch_direction.is_some();
     let held = game.held();
@@ -253,15 +305,19 @@ pub fn move_player(
     client.input.use_item |= right_pressed && !scoped;
     if !touch_mode || touch_direction.is_some() {
         client.input.action_direction = touch_direction.map(|ray| ray.to_array());
-        client.input.target = sc_world::raycast::action(
+        let hit = sc_world::raycast::action(
             &world,
             pos.translation,
             touch_direction.unwrap_or(*pos.forward()),
             game.held(),
             client.input.dig || client.dig_pressed,
             game.survival,
-        )
-        .map(|h| sc_world::protocol::Target {
+        );
+        if external && let Some(catalog) = catalog.as_deref() {
+            let limit = hit.as_ref().map_or(50., |h| h.distance);
+            p.bob.aim_distance = focus_distance(&client, catalog, pos.translation, *pos.forward(), limit);
+        }
+        client.input.target = hit.map(|h| sc_world::protocol::Target {
             cell: h.cell.to_array(),
             value: world.value(h.cell),
             revision: client.revision(sc_world::terrain::key(h.cell)),

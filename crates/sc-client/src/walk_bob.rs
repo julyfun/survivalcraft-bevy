@@ -1,5 +1,5 @@
 //! Render the local view after movement and interaction have sampled the eye.
-use crate::client::{AvatarPose, AvatarTarget, Client, PlayerAvatar};
+use crate::client::{AvatarTarget, Client, PlayerAvatar};
 use crate::{Player, Session};
 use bevy::prelude::*;
 use sc_world::{
@@ -14,8 +14,14 @@ pub struct State {
     pub offset: f32,
     sleep_progress: f32,
     eye: Option<Transform>,
+    retraction: f32,
+    pub aim_distance: f32,
 }
 impl State {
+    pub fn external_eye(&self) -> Option<Transform> {
+        self.eye.filter(|_| self.sleep_progress == 0.)
+    }
+
     pub fn advance(&mut self, input: Motion) {
         let dt = input.dt;
         self.phase.advance(input);
@@ -34,23 +40,30 @@ impl State {
     }
 }
 
-fn follow(camera: &mut Transform, target: Vec3, world: &Terrain) {
-    const BACK: f32 = 2.25;
-    const UP: f32 = 1.75;
-    const CLEARANCE: f32 = 0.6;
-    let pitch = camera.rotation.to_euler(EulerRot::YXZ).1;
-    let tilt = UP.atan2(BACK).min(pitch + std::f32::consts::FRAC_PI_2);
-    camera.rotation *= Quat::from_rotation_x(-tilt);
-    let back = *camera.back();
-    let distance = BACK.hypot(UP);
-    let end = target + back * (distance + CLEARANCE);
-    let hit = sc_world::raycast::segment_matching(world, target, end, |value| {
-        (0..6).any(|face| sc_world::shapes::ladders::face_transparent(value, face) == Some(false))
-    });
-    let length = hit.map_or(distance, |h| {
-        (h.distance - CLEARANCE).max(0.2_f32.min(h.distance * 0.5))
-    });
-    camera.translation = target + back * length;
+const ARM: Vec3 = Vec3::new(1.26, 0.48, 2.7);
+const FOCUS: f32 = 4.;
+
+impl State {
+    pub fn view(&self, eye: Transform) -> Transform {
+        if (1. - self.retraction) * ARM.length() < 0.72 {
+            return eye;
+        }
+        let target = eye.translation + eye.forward() * FOCUS;
+        Transform::from_translation(eye.translation + eye.rotation * ARM * (1. - self.retraction))
+            .looking_at(target, Vec3::Y)
+    }
+
+    fn follow(&mut self, camera: &mut Transform, world: &Terrain, dt: f32) {
+        let delta = camera.rotation * ARM;
+        let clear = sc_world::locomotion::sweep_fraction(world, camera.translation, delta, 0.21);
+        // Retract immediately, then let the camera move back out gradually.
+        self.retraction = (self.retraction - 3. * dt).max(1. - clear);
+        let view = self.view(*camera);
+        if view.translation != camera.translation {
+            self.eye = Some(*camera);
+            *camera = view;
+        }
+    }
 }
 
 /// Remove last frame's presentation before snapshots, prediction or ray inputs.
@@ -67,10 +80,14 @@ pub fn apply(
     game: Res<Session>,
     client: Res<Client>,
     world: Res<Terrain>,
-    avatars: Query<(&PlayerAvatar, &AvatarPose)>,
+    mut avatars: Query<(&PlayerAvatar, &mut Visibility)>,
     time: Res<Time>,
     mut camera: Single<(&mut Transform, &mut Player)>,
 ) {
+    let mut own = avatars.iter_mut().find(|(id, _)| id.0 == client.id);
+    if let Some((_, visibility)) = &mut own {
+        visibility.set_if_neq(Visibility::Visible);
+    }
     if !game.started || !client.connected || game.health <= 0. || game.intro.is_some() {
         camera.1.bob = State::default();
         return;
@@ -109,8 +126,34 @@ pub fn apply(
             transform.translation.y += bob.offset;
         }
     }
-    if external && let Some((_, pose)) = avatars.iter().find(|(id, _)| id.0 == client.id) {
-        bob.eye = Some(**transform);
-        follow(transform, pose.camera_target(), &world);
+    if external && let Some((_, mut visibility)) = own {
+        bob.follow(transform, &world, dt);
+        if bob.eye.is_none() {
+            *visibility = Visibility::Hidden;
+        }
+    } else {
+        bob.retraction = 0.;
     }
+}
+
+#[test]
+fn shoulder_keeps_focus_and_recovers_from_obstructions() {
+    let mut world = Terrain::new(0, true);
+    let eye = Transform::from_xyz(0.5, 90.5, 0.5);
+    let mut bob = State::default();
+    let mut camera = eye;
+    bob.follow(&mut camera, &world, 0.016);
+    let aim = (eye.translation + eye.forward() * FOCUS - camera.translation).normalize();
+    assert!(camera.forward().dot(aim) > 0.99999);
+    let wall = IVec3::new(0, 90, 1);
+    world.edit(wall, 3);
+    camera = eye;
+    bob.eye = None;
+    bob.follow(&mut camera, &world, 0.016);
+    assert!(bob.external_eye().is_none());
+    assert_eq!(camera, eye);
+    world.edit(wall, 0);
+    bob.follow(&mut camera, &world, 0.1);
+    assert!(bob.external_eye().is_some());
+    assert!(camera.translation.z < 2.);
 }

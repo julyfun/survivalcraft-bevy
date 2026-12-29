@@ -599,7 +599,7 @@ fn sync_held_item(
         held_visual.cache = Some((key, light, brightness));
     }
     let local = third_person_held_transform(in_hand, pose.hand_offset(), pose.hand_rotation());
-    commands.entity(entity).insert((local, Visibility::Visible));
+    commands.entity(entity).insert((local, Visibility::Inherited));
 }
 fn refresh(
     v: &mut Visual,
@@ -1023,16 +1023,23 @@ fn leg_pose(
     lift: f32,
 ) -> [Transform; 2] {
     let origin = PELVIS + Vec3::X * (side * LEG_X);
-    let standing = Quat::from_rotation_x(side * a.leg + 0.75 * a.seated)
-        * Quat::from_rotation_z(side * 0.5 * a.seated);
+    let swing = side * a.leg * (1. - a.seated);
+    let standing = Quat::from_rotation_x(-swing * a.travel.y + 0.75 * a.seated)
+        * Quat::from_rotation_z(side * ((a.leg * a.travel.x).max(0.) * 0.56 + 0.5 * a.seated));
+    let knee = origin.with_y(KNEE);
+    let flex = 0.35 * (side * a.phase.cos()).max(0.) * a.stride * (1. - a.seated) * (1. - fold);
+    let swing = standing.slerp(Quat::IDENTITY, fold);
+    let upper_swing = swing * Quat::from_rotation_x(flex);
+    let lower_swing = swing * Quat::from_rotation_x(-flex);
     if fold == 0. {
-        return [joint(origin, origin, standing, Vec3::ONE); 2];
+        let top = joint(origin, hip + origin - PELVIS, upper_swing, Vec3::ONE);
+        let bottom = joint(knee, top.transform_point(knee), lower_swing, Vec3::ONE);
+        return [top, bottom];
     }
 
     // Solve in the forward plane after projecting the splayed knee and boot onto it.
     let open = side * 21f32.to_radians() * fold;
     let spread = Quat::from_rotation_z(open);
-    let knee = origin.with_y(KNEE);
     let thigh = spread * (knee - origin);
     let toe = spread.inverse() * Vec3::new(side * 0.09247, -KNEE - 0.00042, -0.08983);
     let drop = hip.y - 0.053 * lift;
@@ -1046,16 +1053,15 @@ fn leg_pose(
     };
     let upper = -thigh.y;
     let lower = toe.y.hypot(toe.z * fold);
-    let swing = standing.slerp(Quat::IDENTITY, fold);
     let bend = Quat::from_rotation_x(pitch + angle(upper, lower));
     let ankle = Quat::from_rotation_x(pitch - angle(lower, upper) - (-toe.z * fold).atan2(-toe.y));
     let scale = Vec3::splat(drop / -(bend * thigh + ankle * toe).y);
     let start = hip + Vec3::X * (side * (LEG_X + 0.014 * fold));
-    let top = joint(origin, start, swing * bend * spread, scale);
+    let top = joint(origin, start, upper_swing * bend * spread, scale);
     let bottom = joint(
         knee,
         top.transform_point(knee),
-        swing * ankle * spread.inverse(),
+        lower_swing * ankle * spread.inverse(),
         scale,
     );
     [top, bottom]
@@ -1065,7 +1071,7 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
     use std::f32::consts::{PI, TAU};
     let fold = sc_world::locomotion::crouch_weight(a.crouch);
     let motion = a.stride * fold;
-    let shift = a.phase.cos() * motion;
+    let shift = a.phase.cos() * a.stride;
     let bounce = shift * shift;
     let hip = PELVIS.lerp(Vec3::new(0., 0.36, 0.206), fold)
         + Vec3::new(0.028 * shift, 0.011 * bounce, 0.);

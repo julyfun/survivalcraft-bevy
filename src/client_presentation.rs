@@ -576,7 +576,7 @@ pub(super) fn install(
         .add_systems(
             Update,
             weapon_view::update
-                .after(client::receive)
+                .after(walk_bob::apply)
                 .after(ui_layout::update)
                 .after(player_input::move_player)
                 .run_if(world_active),

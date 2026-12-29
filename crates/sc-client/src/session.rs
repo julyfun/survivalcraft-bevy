@@ -180,6 +180,10 @@ impl Session {
         self.inventory.item(self.selected)
     }
 
+    pub fn toggle_camera(&mut self) {
+        self.external_view = !self.external_view;
+    }
+
     pub fn external_camera(&self) -> bool {
         self.external_view
             && self.started

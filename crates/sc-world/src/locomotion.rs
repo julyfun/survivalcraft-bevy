@@ -659,6 +659,21 @@ fn body_box(position: Vec3, inset: Vec3, size: Vec3) -> Box3 {
         value: 0,
     }
 }
+/// Fraction of a segment a cube can travel before contacting a solid shape.
+pub fn sweep_fraction(world: &Terrain, start: Vec3, delta: Vec3, half: f32) -> f32 {
+    let pad = Vec3::splat(half);
+    let end = start + delta;
+    terrain_boxes(world, Box3 {
+        min: start.min(end) - pad,
+        max: start.max(end) + pad,
+        velocity: Vec3::ZERO,
+        value: 0,
+    })
+    .into_iter()
+    .filter_map(|b| crate::raycast::ray_box(start, delta, b.min - pad, b.max + pad))
+    .fold(1., f32::min)
+}
+
 fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
     let lo = b.min.floor().as_ivec3();
     let hi = b.max.floor().as_ivec3();
