@@ -1252,7 +1252,7 @@ impl Core {
             let args: Vec<_> = words.collect();
             let event = match (command, args.as_slice()) {
                 ("/kit", [name]) => ServerMessage::Notification(
-                    self.simulation.give_kit(player.entity, name)?,
+                    self.give_kit(id, name)?,
                 ),
                 ("/kit", _) => return Err("Usage: /kit <name>".into()),
                 _ => ServerMessage::Chat {

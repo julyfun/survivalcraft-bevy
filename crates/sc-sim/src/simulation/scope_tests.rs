@@ -59,7 +59,7 @@ static TEST_ITEMS: [ItemDef; 1] = [ItemDef {
     attachment: Some(ATT),
 }];
 
-fn register_test_scope() {
+pub(crate) fn register_test_scope() {
     plugin_items::register(&TEST_ITEMS);
 }
 

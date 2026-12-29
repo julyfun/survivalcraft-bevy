@@ -15,6 +15,19 @@ pub fn player_bounds(feet: Vec3, height: f32, inset: f32) -> Bounds {
         max: feet + Vec3::new(half, height, half) - Vec3::splat(inset),
     }
 }
+pub(crate) fn occupied(world: &World, min: Vec3, max: Vec3) -> bool {
+    let ids = world.resource::<Identities>();
+    ids.players
+        .values()
+        .chain(ids.creatures.values())
+        .filter(|&&e| world.get::<Simulated>(e).is_some() || world.get::<Villager>(e).is_some())
+        .filter_map(|&e| world.get::<PhysicalBody>(e))
+        .any(|body| {
+            let (lo, hi) = body.body.bounds();
+            min.cmplt(hi).all() && max.cmpgt(lo).all()
+        })
+}
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub hit: sc_world::terrain::RayHit,

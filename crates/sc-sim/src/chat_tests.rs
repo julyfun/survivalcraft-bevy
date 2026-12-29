@@ -148,6 +148,11 @@ fn kit_requires_creative_and_an_exact_public_command() {
         core.send_chat(id, None, "/kit gun".into()),
         Err("Action requires Creative mode".into())
     );
+    assert_eq!(
+        core.send_chat(id, None, "/kit gunkit".into()),
+        Err("Action requires Creative mode".into())
+    );
+    assert_eq!(core.simulation.chests().count(), 0);
     assert_eq!(core.player(id).unwrap().view.inventory, &before);
 
     let mut core = open_core(&dir, false);
@@ -199,6 +204,97 @@ fn kit_skips_missing_scope_but_requires_all_base_items() {
         &Inventory::creative()
     );
     assert!(!core.simulation.save_requested());
+}
+
+#[test]
+fn gunkit_places_a_persistent_chest_without_touching_inventory() {
+    crate::simulation::inventories::scope_tests::register_test_scope();
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_core(&dir, false);
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    core.configure_player(id, |p| {
+        p.view.position = [5.5, 80. + sc_world::locomotion::EYE, 5.5];
+        p.body = None;
+        p.view.yaw = 0.;
+    });
+    let front = IVec3::new(5, 80, 4);
+    core.simulation.terrain_mut().ensure(key(front));
+    let before = core.player(id).unwrap().view.inventory.clone();
+    let revision = core.revision();
+    core.simulation.drain_outbox();
+    core.send_chat(id, None, "/kit gunkit".into()).unwrap();
+    assert!(core.revision() > revision);
+    assert_eq!(core.simulation.terrain().get(front), 45);
+    let chest = core.simulation.chest(&front.to_array()).unwrap();
+    assert!(chest.valid());
+    let slots = chest.slots.clone();
+    let mut totals = std::collections::BTreeMap::new();
+    for s in slots.iter().filter(|s| s.count > 0) {
+        let block = &core.simulation.catalog().blocks[&((s.value & 1023) as u16)];
+        *totals.entry((block.crafting.as_str(), s.value >> 14)).or_insert(0) += s.count;
+    }
+    for &(item, count) in crate::kits::GUNKIT {
+        let item = item.trim_end_matches('?');
+        let (name, data) = item.split_once(':').unwrap_or((item, "0"));
+        assert_eq!(totals.remove(&(name, data.parse().unwrap())), Some(count));
+    }
+    assert!(totals.is_empty());
+    assert!(
+        core.simulation
+            .drain_outbox()
+            .iter()
+            .any(|(to, m)| *to == id
+                && matches!(m,ServerMessage::Notification(msg) if msg.contains("gunkit")))
+    );
+    core.send_chat(id, None, "/kit gunkit".into()).unwrap();
+    assert_eq!(core.simulation.chests().count(), 2);
+    assert_eq!(core.player(id).unwrap().view.inventory, &before);
+    core.save().unwrap();
+    drop(core);
+    let restored = open_core(&dir, false);
+    assert_eq!(
+        restored.simulation.chest(&front.to_array()).unwrap().slots,
+        slots
+    );
+}
+
+#[test]
+fn gunkit_never_replaces_blocks_and_skips_an_unregistered_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_core(&dir, false);
+    let (id, _) = core.join("Alice".into(), None).unwrap();
+    core.simulation
+        .catalog_mut()
+        .blocks
+        .retain(|_, b| b.crafting != "sniperscope");
+    let player = core.player(id).unwrap();
+    let feet = Vec3::from_array(player.view.position)
+        .with_y(player.bounds(0.).0.y)
+        .floor()
+        .as_ivec3();
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if x != 0 || z != 0 {
+                core.edit(feet + IVec3::new(x, 0, z), 3);
+            }
+        }
+    }
+    let revision = core.revision();
+    assert!(core.send_chat(id, None, "/kit gunkit".into()).is_err());
+    assert_eq!(core.revision(), revision);
+    assert_eq!(core.simulation.chests().count(), 0);
+    let free = feet + IVec3::X;
+    core.edit(free, 0);
+    core.edit(free + IVec3::Y, 0);
+    core.send_chat(id, None, "/kit gunkit".into()).unwrap();
+    let chest = core.simulation.chest(&free.to_array()).unwrap();
+    assert!(chest.valid());
+    assert!(chest.slots.iter().all(|s| s.value & 1023 != 264));
+    assert!(
+        core.simulation.drain_outbox().iter().any(
+            |(_, m)| matches!(m,ServerMessage::Notification(msg) if msg.contains("sniperscope"))
+        )
+    );
 }
 
 #[test]

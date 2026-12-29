@@ -217,16 +217,7 @@ fn housing(terrain: &Terrain, house: House) -> Option<Villager> {
 
 fn occupied(world: &World, resident: &Villager) -> bool {
     let (min, max) = sc_world::locomotion::Body::from_eye(Vec3::from_array(resident.home)).bounds();
-    let ids = world.resource::<Identities>();
-    ids.players
-        .values()
-        .chain(ids.creatures.values())
-        .filter(|&&e| world.get::<Simulated>(e).is_some() || world.get::<Villager>(e).is_some())
-        .filter_map(|&e| world.get::<PhysicalBody>(e))
-        .any(|body| {
-            let (lo, hi) = body.body.bounds();
-            min.cmplt(hi).all() && max.cmpgt(lo).all()
-        })
+    placement::occupied(world, min, max)
 }
 
 fn settle(world: &mut World, center: IVec2, mut homes: Vec<House>) -> Result<(), String> {
