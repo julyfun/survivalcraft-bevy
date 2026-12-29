@@ -53,7 +53,7 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
                 };
                 actor.body = None;
                 actor.view.inventory.slots[0] = Default::default();
-                assert!(actor.view.inventory.add_slot(0, 125, 1));
+                assert!(actor.view.inventory.add_slot(0, 114, 1));
                 actor.view.selected = 0;
             })
             .unwrap();

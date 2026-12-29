@@ -11,6 +11,7 @@ pub struct Audit {
     enabled: bool,
     phase: u8,
     shots: u8,
+    last_swing: f64,
     saves: u64,
     death: Option<f64>,
     xp: BTreeSet<u64>,
@@ -48,9 +49,14 @@ pub fn audit(
         "Melee capture timeout phase {}",
         audit.phase
     );
+    let attack = view.time.elapsed_secs() > 4. && audit.phase < 2
+        && view.game.elapsed - audit.last_swing > 0.8;
+    if attack {
+        audit.last_swing = view.game.elapsed;
+    }
     client.input = Input {
         active: view.time.elapsed_secs() > 4. && audit.phase < 3,
-        dig: audit.phase < 2,
+        fire_weapon: attack || client.input.fire_weapon,
         yaw: 0.,
         pitch: -0.23,
         selected: 0,

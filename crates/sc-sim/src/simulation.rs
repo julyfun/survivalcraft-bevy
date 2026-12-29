@@ -23,6 +23,7 @@ pub mod inventories;
 pub mod items;
 pub mod life;
 pub mod melee;
+mod slash;
 pub mod mining;
 pub mod mod_brains;
 pub mod models;
@@ -270,6 +271,7 @@ impl Plugin for AuthorityPlugin {
         footfalls::configure(app);
         motion::configure(app);
         strikes::configure(app);
+        app.init_resource::<slash::Clips>();
         melee::configure(app);
         mining::configure(app);
         placement::configure(app);
@@ -416,13 +418,26 @@ pub fn merge_edges(next: &mut Input, previous: &Input) {
     next.aim_started |= previous.aim_started;
     next.cancel_aim |= previous.cancel_aim;
     next.zoom_steps = next.zoom_steps.saturating_add(previous.zoom_steps) % 3;
-    next.fire_weapon |= previous.fire_weapon;
+    if previous.fire_weapon
+        && !next.fire_weapon
+        && previous.selected == next.selected
+        && next.active
+        && !next.cancel_aim
+    {
+        next.fire_weapon = true;
+        next.action_direction = previous.action_direction;
+    }
     next.jump |= previous.jump;
-    if previous.use_item && !next.use_item && !next.dig && previous.action_direction.is_some() {
+    if previous.selected == next.selected
+        && previous.use_item
+        && !next.use_item
+        && !next.dig
+        && previous.action_direction.is_some()
+    {
         next.action_direction = previous.action_direction;
         next.target = previous.target.clone();
     }
-    next.use_item |= previous.use_item;
+    next.use_item |= previous.use_item && previous.selected == next.selected;
     next.toggle_flight ^= previous.toggle_flight;
     next.toggle_crouch ^= previous.toggle_crouch;
     next.toggle_mount ^= previous.toggle_mount;

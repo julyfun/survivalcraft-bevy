@@ -399,6 +399,7 @@ impl Peer {
                         current.selected = you.selected;
                         current.mining = you.mining;
                         current.poking = you.poking;
+                        current.slash = you.slash;
                         current.dig_time = you.dig_time;
                         current.acknowledged = you.acknowledged;
                         current.aim = you.aim;

@@ -110,7 +110,10 @@ fn execute(world: &mut World, action: Action) -> Result<(), String> {
     let prepared = world
         .run_system_cached_with(prepare, entity)
         .map_err(|error| format!("Player action preparation failed: {error}"))??;
-    let operation = if prepared.priority {
+    let swinging = slash::update(world, player, entity, friendly_fire)?;
+    let operation = if swinging {
+        weapons::Operation::Cancel
+    } else if prepared.priority {
         let used = interactions::run_action(world, player, loose_enabled, friendly_fire);
         world
             .get_mut::<Controller>(entity)
@@ -126,7 +129,7 @@ fn execute(world: &mut World, action: Action) -> Result<(), String> {
         weapons::Operation::Update
     };
     let consumed = weapons::run_action(world, weapons::Request { player, operation })?;
-    if !consumed && !prepared.priority {
+    if !swinging && !consumed && !prepared.priority {
         let controller = world
             .get::<Controller>(entity)
             .ok_or("Action input is missing")?;

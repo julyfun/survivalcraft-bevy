@@ -210,6 +210,7 @@ impl Welcome {
                 life: None,
                 mining: None,
                 poking: 0.,
+                slash: None,
                 dig_time: 0.,
                 acknowledged: 0,
                 lightning_strikes: 0,
@@ -2337,6 +2338,7 @@ pub struct AvatarTarget {
     pub dead: bool,
     flying: bool,
     poking: f32,
+    pub slash: Option<sc_world::slash::View>,
     held: u32,
     aim_hand: f32,
     hand_offset: [f32; 3],
@@ -2368,6 +2370,7 @@ impl From<&PlayerMotion> for AvatarTarget {
             dead: view.health <= 0.,
             flying: view.flying,
             poking: view.poking,
+            slash: view.slash,
             held: 0,
             aim_hand,
             hand_offset,
@@ -2388,6 +2391,7 @@ impl From<&RemotePlayerView> for AvatarTarget {
             dead: view.health <= 0.,
             flying: view.flying,
             poking: view.poking,
+            slash: view.slash,
             held: view.held,
             aim_hand,
             hand_offset,
@@ -2507,6 +2511,9 @@ pub struct AvatarAngles {
     pub hand2: Vec3,
     pub leg: f32,
     pub travel: Vec2,
+    pub slash: sc_world::slash::Pose,
+    pub vertical: f32,
+    pub dig: f32,
     pub seated: f32,
     pub crouch: f32,
     pub phase: f32,
@@ -2575,8 +2582,15 @@ impl AvatarAngles {
             ),
             hand1,
             hand2,
-            leg: 0.72 * swing,
+            leg: (0.57 + 0.25 * stride) * swing,
+            vertical: 0.,
+            dig: crate::bridge::poke_amount(poke),
             travel,
+            slash: target
+                .slash
+                .filter(|_| sc_world::slash::machete(target.held))
+                .map(|view| view.pose(target.yaw))
+                .unwrap_or_default(),
             seated: f32::from(target.mount.is_some()),
             crouch,
             phase,
@@ -2604,6 +2618,8 @@ impl AvatarAngles {
             hand1: self.hand1.lerp(target.hand1, blend),
             hand2: self.hand2.lerp(target.hand2, blend),
             leg: self.leg.lerp(target.leg, blend),
+            vertical: self.vertical.lerp(target.vertical, blend),
+            dig: self.dig.lerp(target.dig, blend),
             seated: self.seated.lerp(target.seated, blend),
             ..target
         };
@@ -2688,10 +2704,20 @@ impl AvatarPose {
         } else {
             self.angles.travel
         };
-        self.angles.approach(
-            AvatarAngles::world(target, t, phase, stride, self.poking.value(), travel),
-            dt,
-        );
+        let facing = AvatarTarget {
+            yaw: self.yaw.to_euler(EulerRot::YXZ).0,
+            ..target
+        };
+        let mut angles = AvatarAngles::world(facing, t, phase, stride, self.poking.value(), travel);
+        if target.on_foot() && !teleported && dt > 0. {
+            angles.vertical = ((self.feet.y - previous.y) / (4. * dt)).clamp(-1., 1.);
+            let free = (1. - fold) * (1. - (target.aim_hand / 1.4).clamp(0., 1.));
+            let balance =
+                free * Vec3::new(-0.42 * angles.vertical, 0., 0.39 * angles.vertical.abs());
+            angles.hand1 -= balance;
+            angles.hand2 += balance;
+        }
+        self.angles.approach(angles, dt);
         let fall = self.fall * self.fall;
         let tilt = Quat::from_rotation_x(fall * std::f32::consts::FRAC_PI_2);
         let pivot = self.yaw * Vec3::NEG_Z * (0.5 * locomotion::HEIGHT * fall);
@@ -2905,6 +2931,7 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
         crouch: 0.,
         health: 1.,
         poking: 0.3,
+        slash: None,
         held: 191 | (8 << 14),
         aim: Some(sc_world::weapon_aim::View {
             slot: 0,

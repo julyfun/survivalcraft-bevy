@@ -69,7 +69,10 @@ fn prepare(
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
     let held = equipment.inventory.item(usize::from(values.selected));
-    let dig = controller.input.dig && !held.is_some_and(sc_world::plugin_items::has_attachment);
+    let dig = controller.input.dig
+        && !held.is_some_and(|value| {
+            sc_world::plugin_items::has_attachment(value) || sc_world::slash::machete(value)
+        });
     if !dig || life.health <= 0. {
         actions.dig_target = None;
     }
@@ -230,13 +233,10 @@ pub enum Resolution {
     Block(BlockUse),
 }
 
-pub(super) fn nearest_body(
+pub(super) fn targets(
     world: &World,
     owner: PlayerId,
-    eye: Vec3,
-    direction: Vec3,
-    reach: f32,
-) -> Option<(BodyId, f32)> {
+) -> impl Iterator<Item = (BodyId, Entity)> + '_ {
     let identities = world.resource::<Identities>();
     let mount = identities
         .players
@@ -244,25 +244,33 @@ pub(super) fn nearest_body(
         .and_then(|&e| world.get::<riding::Rider>(e))
         .map(|r| r.mount);
     players::active(world)
-        .filter(|&(id, _)| id != owner)
+        .filter(move |&(id, _)| id != owner)
         .map(|(id, entity)| (BodyId::Player(id), entity))
         .chain(
             world
                 .resource::<residents::Registry>()
                 .0
                 .iter()
-                .filter(|&&id| Some(id) != mount)
-                .filter_map(|&id| {
+                .filter(move |&&id| Some(id) != mount)
+                .filter_map(move |&id| {
                     identities
                         .creatures
                         .get(&id)
                         .map(|&entity| (BodyId::Creature(id), entity))
                 }),
         )
+        .filter(|(_, e)| world.get::<BodyPending>(*e).is_none())
+}
+
+pub(super) fn nearest_body(
+    world: &World,
+    owner: PlayerId,
+    eye: Vec3,
+    direction: Vec3,
+    reach: f32,
+) -> Option<(BodyId, f32)> {
+    targets(world, owner)
         .filter_map(|(id, entity)| {
-            if world.get::<BodyPending>(entity).is_some() {
-                return None;
-            }
             let (min, max) = world.get::<PhysicalBody>(entity)?.body.bounds();
             raycast::body_distance(eye, direction, min, max, reach).map(|distance| (id, distance))
         })
@@ -284,6 +292,9 @@ impl Cursor {
         )
     }
     fn melee(&self, terrain: &Terrain) -> Option<melee::Request> {
+        if self.context.held.is_some_and(sc_world::slash::machete) {
+            return None;
+        }
         self.select(terrain, Mode::Interaction)
             .1
             .then_some(self.nearest)

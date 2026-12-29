@@ -182,11 +182,9 @@ pub fn model_mesh(m: &Model) -> Mesh {
     ))
 }
 
-const PELVIS: Vec3 = Vec3::new(0., 0.714, -0.008);
 const KNEE: f32 = 0.36;
 const LEG_X: f32 = 0.09;
-const SHOULDER: Vec3 = Vec3::new(0.181, 1.242, -0.003);
-const WRIST: f32 = 0.56;
+use sc_world::slash::{PELVIS, SHOULDER, WRIST, arm_scale};
 
 impl Model {
     fn triangle(&mut self, face: [Vertex; 3]) {
@@ -1023,11 +1021,14 @@ fn leg_pose(
     lift: f32,
 ) -> [Transform; 2] {
     let origin = PELVIS + Vec3::X * (side * LEG_X);
-    let swing = side * a.leg * (1. - a.seated);
-    let standing = Quat::from_rotation_x(-swing * a.travel.y + 0.75 * a.seated)
+    let air = a.vertical.abs();
+    let swing = side * a.leg * (1. - a.seated) * (1. - air);
+    let split = side * 0.38 * a.vertical;
+    let standing = Quat::from_rotation_x(-swing * a.travel.y + 0.75 * a.seated + split)
         * Quat::from_rotation_z(side * ((a.leg * a.travel.x).max(0.) * 0.56 + 0.5 * a.seated));
     let knee = origin.with_y(KNEE);
-    let flex = 0.35 * (side * a.phase.cos()).max(0.) * a.stride * (1. - a.seated) * (1. - fold);
+    let flex = (0.22 + 0.26 * a.stride) * (side * a.phase.cos()).max(0.) * a.stride;
+    let flex = flex.lerp(0.35, air) * (1. - a.seated) * (1. - fold);
     let swing = standing.slerp(Quat::IDENTITY, fold);
     let upper_swing = swing * Quat::from_rotation_x(flex);
     let lower_swing = swing * Quat::from_rotation_x(-flex);
@@ -1073,13 +1074,16 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
     let motion = a.stride * fold;
     let shift = a.phase.cos() * a.stride;
     let bounce = shift * shift;
-    let hip = PELVIS.lerp(Vec3::new(0., 0.36, 0.206), fold)
-        + Vec3::new(0.028 * shift, 0.011 * bounce, 0.);
-    let twist = Quat::from_rotation_y(4f32.to_radians() * shift);
+    let hip = sc_world::slash::hip(fold) + Vec3::new(0.028 * shift, 0.011 * bounce, 0.);
+    let slash = a.slash;
+    let work = a.dig * (1. - slash.weight);
+    let lean = (1. - fold) * (0.15 * a.stride.powi(2) * a.travel.y - 0.18 * work);
+    let twist = Quat::from_rotation_y(0.11 * shift + 0.24 * work)
+        .slerp(Quat::from_rotation_y(slash.turn), slash.weight);
     let body = joint(
         PELVIS,
         hip,
-        twist * Quat::from_rotation_x(-60f32.to_radians() * fold),
+        twist * Quat::from_rotation_x(-60f32.to_radians() * fold + lean * (1. - slash.weight)),
         Vec3::new(1., 1. - 0.14 * fold, 1.),
     );
     let neck = Vec3::new(0., 1.381, 0.0235);
@@ -1101,13 +1105,24 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
         } * a.stride;
         let shoulder = SHOULDER.with_x(side * SHOULDER.x);
         let target = body.transform_point(shoulder) + Vec3::X * (side * fold * 0.024);
+        let target = if side > 0. && slash.weight > 0. {
+            target.lerp(sc_world::slash::shoulder(slash.turn, fold), slash.weight)
+        } else {
+            target
+        };
         let pitch = hand.x - 13f32.to_radians() * reach * fold;
         let rotation = twist * Quat::from_euler(EulerRot::YXZ, hand.y, pitch, hand.z);
+        let strike = if side > 0. {
+            Quat::from_rotation_y(slash.yaw) * Quat::from_rotation_x(PI * 0.5 + slash.pitch)
+        } else {
+            twist * Quat::from_euler(EulerRot::YXZ, -0.32, 0.83, -0.44)
+        };
+        let rotation = rotation.slerp(strike, slash.weight);
         let arm = joint(
             shoulder,
             target,
             rotation,
-            Vec3::new(1., 1. - 0.11 * fold, 1.),
+            Vec3::new(1., arm_scale(fold), 1.),
         );
         (arm, leg_pose(a, hip, side, fold, reach, lift))
     });
@@ -1117,7 +1132,7 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
     let grip = joint(
         wrist,
         arm.transform_point(SHOULDER + wrist),
-        arm.rotation,
+        arm.rotation * Quat::from_rotation_x(-PI * 0.5 * slash.weight),
         Vec3::ONE,
     );
     move |bone| match bone {

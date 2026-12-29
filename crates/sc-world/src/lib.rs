@@ -128,3 +128,5 @@ pub fn validate_authority() -> Result<(), &'static str> {
         generation::validate_underground()
     })
 }
+
+pub mod slash;

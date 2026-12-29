@@ -183,6 +183,7 @@ fn admit(
                         actions.crossbow_drag = None;
                     }
                     if !input.active || life.health <= 0. || conditions.sleep_blocked() {
+                        actions.slash = None;
                         controller.simulated_frame = 0;
                         controller.consumed_input_frame = 0;
                     }
@@ -225,6 +226,7 @@ fn connections(
             let (mut controller, mut actions, mut projection, conditions) = players
                 .get_mut(*entity)
                 .map_err(|_| "Connection player components are missing")?;
+            actions.slash = None;
             controller.input = Input::default();
             controller.simulated_frame = 0;
             controller.consumed_input_frame = 0;

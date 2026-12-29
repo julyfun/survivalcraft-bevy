@@ -364,6 +364,8 @@ pub struct PlayerView {
     pub mining: Option<([i32; 3], f32)>,
     #[serde(default)]
     pub poking: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<crate::slash::View>,
     #[serde(default)]
     pub dig_time: f32,
     pub acknowledged: u64,
@@ -392,6 +394,8 @@ pub struct PlayerMotion {
     pub mining: Option<([i32; 3], f32)>,
     #[serde(default)]
     pub poking: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<crate::slash::View>,
     #[serde(default)]
     pub dig_time: f32,
     pub acknowledged: u64,
@@ -420,6 +424,7 @@ impl From<&PlayerView> for PlayerMotion {
             selected: v.selected,
             mining: v.mining,
             poking: v.poking,
+            slash: v.slash,
             dig_time: v.dig_time,
             acknowledged: v.acknowledged,
             aim: v.aim.clone(),
@@ -450,6 +455,8 @@ pub struct RemotePlayerView {
     pub health: f32,
     #[serde(default)]
     pub poking: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<crate::slash::View>,
     #[serde(default)]
     pub held: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +485,7 @@ impl From<&PlayerView> for RemotePlayerView {
             crouch: v.crouch,
             health: v.health,
             poking: v.poking,
+            slash: v.slash,
             held,
             rowing: v.riding.map_or(0, |r| r.rowing),
             riding: v.riding.and_then(crate::riding::RidingView::seated),
@@ -805,6 +813,7 @@ mod tests {
             crouch: 0.,
             health: 1.,
             poking: 0.4,
+            slash: None,
             held: 191 | (15 << 14),
             aim: Some(aim),
             clothes_layers: Default::default(),

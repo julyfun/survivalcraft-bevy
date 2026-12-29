@@ -236,6 +236,11 @@ pub fn move_player(
     };
     client.input.yaw = p.yaw;
     client.input.pitch = p.pitch;
+    if client.input.selected != game.selected as u8 {
+        client.input.fire_weapon = false;
+        client.input.use_item = false;
+        client.dig_pressed = false;
+    }
     client.input.selected = game.selected as u8;
     let can_drop = focused
         && !sleep_blocked
@@ -283,9 +288,10 @@ pub fn move_player(
         (touch_dig && touch.dig_pressed) || (mouse_control && mouse.just_pressed(MouseButton::Left));
     let right_pressed = (mouse_control && mouse.just_pressed(MouseButton::Right))
         || (touch.place.is_some() && touch_direction.is_some());
-    client.input.dig = !scoped && left_down;
-    client.dig_pressed = !scoped && control && (client.dig_pressed || left_pressed);
-    client.input.fire_weapon |= scoped && control && left_pressed;
+    let weapon_click = scoped || held.is_some_and(sc_world::slash::machete);
+    client.input.dig = !weapon_click && left_down;
+    client.dig_pressed = !weapon_click && control && (client.dig_pressed || left_pressed);
+    client.input.fire_weapon |= weapon_click && control && left_pressed;
     client.input.jump |= (control && tapped(action::JUMP)) || touch.jump;
     client.input.view_directed_flight =
         client.view_directed_flight && keyboard_z == 0. && touch.movement.y != 0.;
@@ -322,7 +328,8 @@ pub fn move_player(
             value: world.value(h.cell),
             revision: client.revision(sc_world::terrain::key(h.cell)),
         });
-    } else if !control || !(client.dig_pressed || client.input.use_item) {
+    } else if !control || !(client.dig_pressed || client.input.use_item || client.input.fire_weapon)
+    {
         client.input.action_direction = None;
         client.input.target = None;
     }

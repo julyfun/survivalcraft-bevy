@@ -18,7 +18,7 @@ fn fixture(value: u32) -> (AuthorityWorld, Actor) {
         throwing: None,
     });
     world.set_terrain(terrain);
-    world.set_catalog(Catalog::load(std::path::Path::new("assets")).unwrap());
+    world.set_catalog(Catalog::load(&sc_world::asset_files::find_assets().unwrap()).unwrap());
     (world, actor)
 }
 
@@ -662,4 +662,104 @@ fn boat_placement_uses_the_surface_hit_and_respects_inventory_and_limit() {
             assert!((0. ..std::f32::consts::TAU).contains(&boat.view.yaw));
         }
     }
+}
+
+#[test]
+fn moving_machete_sweeps_two_wolves_and_wears_once() {
+    let (mut world, mut actor) = fixture(124);
+    actor.view.selected = 0;
+    let owner = actor.view.id;
+    add_resident(&mut world, actor);
+    let wolves = [-0.02, 1.02].map(|x| {
+        world
+            .spawn_creature_from_template(42, "Wolf_Gray", Vec3::new(x, 65., -1.42), 0., 0.25)
+            .unwrap()
+    });
+    let mut visible = false;
+    for tick in 0..26 {
+        let command = controls::Command {
+            player: owner,
+            sequence: tick + 1,
+            tick: world.tick(),
+            intent: sc_world::protocol::Intent::Input(Input {
+                active: true,
+                axes: [0., 0., -1.],
+                pitch: -0.24,
+                fire_weapon: tick == 2,
+                ..default()
+            }),
+        };
+        let (results, _) = world.run_control(
+            world.active_rules(),
+            world.phase_frame(),
+            controls::Pass::Commands(vec![command]),
+        );
+        assert!(results.0[0].2.is_ok());
+        world.run_authority_tick().unwrap();
+        let player = world.player(owner).unwrap();
+        let view = player.network_view(world.tick(), false);
+        assert_eq!(view.slash, player.remote_view(world.tick()).slash);
+        visible |= view.slash.is_some();
+    }
+    let player = world.player(owner).unwrap();
+    assert!(visible && player.view.position[2] < 0.);
+    let combat = player.combat.as_ref().unwrap();
+    assert_eq!((combat.attempts, combat.hits), (1, 1));
+    assert_eq!(player.view.inventory.item(0), Some(124 | (1 << 18)));
+    for wolf in wolves {
+        assert!(world.creature(wolf).unwrap().view.health < 1.);
+    }
+}
+
+#[test]
+fn machete_uses_touch_attack_and_ignores_legacy_dig() {
+    let (mut world, mut actor) = fixture(124);
+    actor.input.dig = true;
+    let block = aim_at_block(&mut world, &mut actor);
+    let entity = add_resident(&mut world, actor);
+    let rules = || Rules {
+        survival: false,
+        ..Default::default()
+    };
+    world.time_mut().calendar.game_time = 3.;
+    world.run_player_action(rules(), 1, true, true).unwrap();
+    assert_eq!(world.terrain().value(block), 3);
+    assert!(
+        world
+            .player(1)
+            .unwrap()
+            .network_view(world.tick(), false)
+            .slash
+            .is_none()
+    );
+    let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
+    controller.input.dig = false;
+    controller.input.use_item = true;
+    controller.input.action_direction = Some([0., 0., -1.]);
+    world.run_player_action(rules(), 1, true, true).unwrap();
+    assert!(
+        world
+            .player(1)
+            .unwrap()
+            .network_view(world.tick(), false)
+            .slash
+            .is_some()
+    );
+    let (_, results) = world.run_control(
+        world.active_rules(),
+        world.phase_frame(),
+        controls::Pass::Connections(vec![controls::Change {
+            player: 1,
+            connection: controls::Connection::Left,
+        }]),
+    );
+    assert!(results.0[0].1.is_ok());
+    assert!(
+        world
+            .player(1)
+            .unwrap()
+            .network_view(world.tick(), false)
+            .slash
+            .is_none()
+    );
 }

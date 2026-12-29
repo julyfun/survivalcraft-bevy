@@ -149,7 +149,7 @@ pub fn combat(core: &mut Core) -> Result<(), String> {
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 2.5)] {
         core.disconnect(id);
         core.simulation.configure_player(id, |a| {
-            a.view.position = [x, course_spawn[1], 2.5];
+            a.view.position = [x, course_spawn[1], 1.45];
             a.view.yaw = 0.;
             a.view.pitch = -0.23;
             a.body = None;

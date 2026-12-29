@@ -150,11 +150,16 @@ fn prepare(
         }
         active.selected_body = true;
         actions.miner.cell = None;
+        let slash = actions.slash.as_ref().map(|s| (s.item, s.power));
+        let item = slash.map_or(item, |s| s.0);
         let miner = actions
             .combat
             .get_or_insert_with(|| player_miner(context.rules.seed, request.player));
         miner.dig_blocked = true;
-        if sc_world::material_audio::distance(request.point, body.body.eye_with_yaw(values.yaw)) > 2. {
+        if slash.is_none()
+            && sc_world::material_audio::distance(request.point, body.body.eye_with_yaw(values.yaw))
+                > 2.
+        {
             return Ok(());
         }
         let data = context.combat.data();
@@ -168,21 +173,31 @@ fn prepare(
         let strength = conditions
             .level_factors(values, equipment, metabolism, context.rules.mode)
             .strength;
-        let Some(swing) = miner.hit_with(
-            data,
-            &combat::Hit {
-                time: context.frame.game_time,
-                item,
-                power: profile.power,
-                strength,
-                target_velocity: Vec3::from_array(target_body.body.velocity),
-                player: true,
-                sufficient,
-            },
-        ) else {
-            return Ok(());
+        let swing = if let Some((_, power)) = slash {
+            combat::Swing {
+                power,
+                hit: true,
+                insufficient: false,
+                swoosh: None,
+            }
+        } else {
+            let Some(swing) = miner.hit_with(
+                data,
+                &combat::Hit {
+                    time: context.frame.game_time,
+                    item,
+                    power: profile.power,
+                    strength,
+                    target_velocity: Vec3::from_array(target_body.body.velocity),
+                    player: true,
+                    sufficient,
+                },
+            ) else {
+                return Ok(());
+            };
+            actions.miner.poke(false);
+            swing
         };
-        actions.miner.poke(false);
         let position = Vec3::from_array(body.body.position);
         let (min, max) = body.body.bounds();
         if swing.hit && !swing.insufficient {
@@ -251,7 +266,19 @@ fn finish(
                     .ok_or("Melee statistics are missing")?
                     .kills += 1;
             }
-            if rules.survival && !unbreakable
+            let wear = actions
+                .slash
+                .as_mut()
+                .is_none_or(|s| !std::mem::replace(&mut s.worn, true));
+            if wear
+                && actions.slash.is_some()
+                && let Some(miner) = &mut actions.combat
+            {
+                miner.hits += 1;
+            }
+            if wear
+                && rules.survival
+                && !unbreakable
                 && let Some((value, position, velocity)) = items::damage_selected_with_salvage(
                     &mut equipment.inventory,
                     usize::from(values.selected),
@@ -266,6 +293,12 @@ fn finish(
             {
                 pool.0
                     .add(value, 1, position, Some(velocity), None, frame.age);
+            }
+            if wear && let Some(s) = &mut actions.slash {
+                s.item = equipment
+                    .inventory
+                    .item(usize::from(values.selected))
+                    .unwrap_or(0);
             }
         }
         projection.0.poking = actions.miner.phase;
@@ -346,6 +379,27 @@ fn publish_notice(world: &mut World, player: PlayerId, text: String) {
     ));
 }
 
+pub(super) fn insufficient(world: &mut World, player: PlayerId, item: u32, level: u32) {
+    let name = world
+        .resource::<Catalog>()
+        .blocks
+        .get(&((item & 1023) as u16))
+        .map_or("tool", |block| block.name.as_str());
+    publish_notice(
+        world,
+        player,
+        format!("Must be level {level} to use {name}"),
+    );
+}
+
+pub(super) fn swoosh(world: &mut World, position: Vec3, pitch: f32) -> Result<(), String> {
+    let seed = world.resource::<Rules>().seed;
+    let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+    let cue = world.resource::<combat::Profiles>().data().swoosh.clone();
+    let sound = effects::material_state(world, seed).fixed(cue, 1., pitch, position, 3., clock);
+    effects::publish_material(world, sound, false)
+}
+
 fn publish_hit(
     world: &mut World,
     seed: u32,
@@ -385,28 +439,12 @@ pub(super) fn run_action(
         return Ok(());
     };
     if attempt.swing.insufficient {
-        let name = world
-            .resource::<Catalog>()
-            .blocks
-            .get(&((attempt.item & 1023) as u16))
-            .map_or("tool", |block| block.name.as_str());
-        let text = format!("Must be level {} to use {name}", attempt.required_level);
-        publish_notice(world, request.player, text);
+        insufficient(world, request.player, attempt.item, attempt.required_level);
         return Ok(());
     }
     let seed = world.resource::<Rules>().seed;
     if let Some(pitch) = attempt.swing.swoosh {
-        let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
-        let cue = world.resource::<combat::Profiles>().data().swoosh.clone();
-        let sound = effects::material_state(world, seed).fixed(
-            cue,
-            1.,
-            pitch,
-            attempt.target_position,
-            3.,
-            clock,
-        );
-        effects::publish_material(world, sound, false)?;
+        swoosh(world, attempt.target_position, pitch)?;
     }
     if !attempt.swing.hit {
         return publish_hit(world, seed, &request, &attempt, "Miss".into());

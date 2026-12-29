@@ -139,6 +139,7 @@ impl PlayerPresentation {
             sleep: self.sleep,
             mining: self.mining,
             poking: self.poking,
+            slash: None,
             dig_time: self.dig_time,
             acknowledged,
             lightning_strikes: values.lightning_strikes,
@@ -261,6 +262,7 @@ pub(super) type ToolUser = (
 
 #[derive(Component, Clone)]
 pub struct Actions {
+    pub(super) slash: Option<super::slash::Swing>,
     pub weapon: sc_world::weapon_aim::Session,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub inspecting_stats: bool,
@@ -370,6 +372,7 @@ impl PlayerBundle {
             },
             metabolism: Metabolism(None),
             actions: Actions {
+                slash: None,
                 weapon: Default::default(),
                 ranged: None,
                 inspecting_stats: false,
@@ -454,6 +457,7 @@ impl From<Actor> for PlayerBundle {
             food_statistics: actor.food_statistics,
         };
         let actions = Actions {
+            slash: None,
             weapon: actor.weapon,
             ranged: actor.ranged,
             inspecting_stats: actor.inspecting_stats,

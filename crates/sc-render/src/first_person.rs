@@ -448,6 +448,49 @@ pub fn held_mesh(value: u32, mode: crate::draw_models::Mode, catalog: &Catalog) 
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
     .with_inserted_indices(Indices::U32(indices))
 }
+// The imported forearm is a box along -Z. The handle crosses the hand one
+// half-width back from its end, so the elbow can stay below the view.
+fn machete_pose(
+    resting: Vec3,
+    motion: Transform,
+    slash: sc_world::slash::Pose,
+) -> (Transform, Transform) {
+    const RADIUS: f32 = 0.073;
+    const SCALE: f32 = 0.76;
+    // Grip near the pommel of the shared [-0.40, -0.23] handle so some wood
+    // remains visible between the block hand and the blade.
+    let handle = resting - Vec3::Y * 0.38;
+    let rest = Vec3::new(0.405, -0.355, -0.69);
+    let cut = Vec3::new(
+        0.055 - 0.285 * slash.yaw.sin(),
+        -0.265 + 0.21 * slash.pitch,
+        -0.75 + 0.08 * slash.yaw.abs(),
+    );
+    let grip = motion.transform_point(rest.lerp(cut, slash.weight));
+    let rotation = motion.rotation
+        * Quat::from_rotation_z(0.1).slerp(
+            Quat::from_euler(
+                EulerRot::YXZ,
+                slash.yaw * 0.25,
+                -0.54 + 0.55 * slash.pitch,
+                slash.yaw * 0.82,
+            ),
+            slash.weight,
+        );
+    let blade = Transform::from_translation(grip - rotation * (handle * SCALE))
+        .with_rotation(rotation)
+        .with_scale(Vec3::splat(SCALE));
+
+    let elbow = Vec3::new(0.48, -0.63, -0.12);
+    let arm = grip - elbow;
+    let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, arm.normalize());
+    let width = (RADIUS * 2.) / 7.874;
+    let hand = Transform::from_translation(elbow - rotation * (Vec3::X * RADIUS))
+        .with_rotation(rotation)
+        .with_scale(Vec3::new(width, width, (arm.length() + RADIUS) / 27.559));
+    (blade, hand)
+}
+
 fn baked_held_transform(
     resting: Vec3,
     rest_deg: [f32; 3],
@@ -624,7 +667,22 @@ pub fn update(
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_2 * amount);
         let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
-        let local = if let Some(model) = baked {
+        let local = if let Some(model) = baked.filter(|_| sc_world::slash::machete(v)) {
+            let slash = client
+                .avatar
+                .and_then(|target| target.slash)
+                .map(|view| {
+                    let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
+                    let mut pose = view.pose(yaw);
+                    pose.pitch -= pitch;
+                    pose
+                })
+                .unwrap_or_default();
+            let (blade, arm) = machete_pose(model.first_person_offset.into(), bob, slash);
+            *hand.1 = Visibility::Visible;
+            *hand.0 = lag * arm;
+            blade
+        } else if let Some(model) = baked {
             baked_held_transform(
                 Vec3::from_array(model.first_person_offset),
                 model.first_person_rotation,
@@ -828,6 +886,33 @@ mod overlay_camera_tests {
             .single(app.world())
             .unwrap();
         assert!(!cam.is_active);
+    }
+
+    #[test]
+    fn machete_handle_stays_in_the_hand_throughout_the_cut() {
+        let clip =
+            sc_world::slash::Clip::parse(include_bytes!("../../../assets/actions/machete.json"))
+                .unwrap();
+        for id in [124, 125, 221] {
+            let model = crate::draw_models::model(id).unwrap();
+            let geometry = model.geometry(crate::draw_models::Mode::First);
+            // Recover the grip from the two lowest rings in the actual mesh.
+            let mut heights: Vec<_> = geometry.vertices.iter().map(|v| v.position[1]).collect();
+            heights.sort_by(f32::total_cmp);
+            heights.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            let resting = Vec3::from_array(model.first_person_offset);
+            let handle = resting.with_y((heights[0] + heights[1]) * 0.5);
+            for i in 0..=40 {
+                let pose = clip.pose(clip.duration * i as f32 / 40.);
+                let (blade, arm) = machete_pose(resting, Transform::IDENTITY, pose);
+                let point = arm
+                    .compute_affine()
+                    .inverse()
+                    .transform_point3(blade.transform_point(handle));
+                assert!(point.x > 0. && point.x < 7.874 && point.y.abs() < 3.937);
+                assert!(point.z > -27.559 && point.z < 0.);
+            }
+        }
     }
 
     #[test]

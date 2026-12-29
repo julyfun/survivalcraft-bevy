@@ -106,6 +106,7 @@ pub struct Read<'w> {
     pub sleep_overlay: &'w sc_world::sleep::Overlay,
     pub inactive_inventory: &'w Option<sc_world::inventory_modes::Inactive>,
     pub combat: &'w Option<sc_world::combat::Miner>,
+    slash: Option<sc_world::slash::View>,
     pub life: &'w Option<sc_world::health::State>,
     pub input: &'w sc_world::protocol::Input,
     pub last_input: u64,
@@ -219,6 +220,7 @@ impl Read<'_> {
     }
     pub fn network_view(&self, tick: u64, include_inventory: bool) -> PlayerView {
         let mut view = self.view.assemble(include_inventory);
+        view.slash = self.slash;
         view.aim = self.weapon.view.clone();
         view.scope = self.weapon.scope;
         view.ranged = self.ranged.clone();
@@ -339,6 +341,7 @@ pub(super) fn read_entity(world: &World, entity: Entity) -> Option<Read<'_>> {
         sleep_overlay: &conditions.sleep_overlay,
         inactive_inventory: &equipment.inactive_inventory,
         combat: &actions.combat,
+        slash: actions.slash.as_ref().map(|s| s.view),
         life: &life.state,
         input: &controller.input,
         last_input: controller.last_input,
