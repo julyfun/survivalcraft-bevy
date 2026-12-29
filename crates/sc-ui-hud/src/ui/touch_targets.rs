@@ -37,6 +37,8 @@ pub fn install(app: &mut App) {
     .add_systems(Last, retire_touches);
 }
 
+type PressedButtons = (With<Button>, With<Pressed>);
+
 // A release can hit another widget after a layout change. The picking state still
 // records which pointers own each press, even when the original widget got no event.
 fn release_buttons(
@@ -45,9 +47,10 @@ fn release_buttons(
     mut state: ResMut<PointerState>,
     pointers: Query<&PointerId>,
     parents: Query<&ChildOf>,
-    buttons: Query<(Entity, Has<InteractionDisabled>), (With<Button>, With<Pressed>)>,
+    buttons: Query<(Entity, Has<InteractionDisabled>), PressedButtons>,
 ) {
     if events.read().any(interrupted) {
+        events.clear();
         state.clear(PointerId::Mouse);
     }
     for (button, disabled) in &buttons {
@@ -134,6 +137,7 @@ fn touches(
     let state = &mut *state;
     // A queued fast tap must not activate a button after focus is lost.
     if lifecycle.read().any(interrupted) {
+        lifecycle.clear();
         events.clear();
         for (_, contact) in std::mem::take(&mut state.active) {
             state.finish(contact, PointerAction::Cancel, &mut input);
@@ -466,6 +470,9 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
     app.world_mut().write_message(WindowEvent::AppLifecycle(
         bevy::window::AppLifecycle::WillSuspend,
     ));
+    app.world_mut().write_message(WindowEvent::AppLifecycle(
+        bevy::window::AppLifecycle::Suspended,
+    ));
     app.update();
     let events = app.world().resource::<Messages<PointerInput>>();
     assert!(
@@ -474,6 +481,23 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
             .any(|input| input.pointer_id == third_id
                 && matches!(input.action, PointerAction::Cancel))
     );
+
+    // A double interruption must not swallow the next tap. Losing focus
+    // before that tap's deferred release must cancel it without activation.
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        app.world_mut().write_message(tap(phase, Vec2::splat(32.)));
+    }
+    app.update();
+    app.world_mut()
+        .write_message(WindowEvent::WindowFocused(bevy::window::WindowFocused {
+            window,
+            focused: false,
+        }));
+    app.update();
+    let events = app.world().resource::<Messages<PointerInput>>();
+    let mut actions = events.iter_current_update_messages().map(|e| e.action);
+    assert!(matches!(actions.next(), Some(PointerAction::Cancel)));
+    assert!(actions.next().is_none());
 }
 
 #[test]
