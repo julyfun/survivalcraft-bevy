@@ -68,7 +68,11 @@ pub fn update(
                 Some((pixel - camera.0.logical_viewport_size()? * 0.5) / scale.0)
             })
             .unwrap_or_default();
-        transform.translation = Val2::px(offset.x, offset.y);
+        // A write invalidates layout and stacking for the entire UI.
+        let translation = Val2::px(offset.x, offset.y);
+        if transform.translation != translation {
+            transform.translation = translation;
+        }
         *c = if options.controls == sc_client::options::Controls::Mouse
             && !scoped
             && active.is_none()
@@ -107,4 +111,34 @@ pub fn update(
     sights.0.left = Val::Px(center.x - size / 2.);
     sights.0.top = Val::Px(center.y - size / 2.);
     *sights.1 = Visibility::Visible;
+}
+
+#[test]
+fn crosshair_recenters_once_when_returning_to_first_person() {
+    let mut app = App::new();
+    app.insert_resource(Client::dormant())
+        .insert_resource(Session::from_welcome(&sc_client::client::Welcome::menu()))
+        .init_resource::<sc_client::options::Options>()
+        .init_resource::<UiScale>()
+        .add_systems(Update, update);
+    app.world_mut()
+        .spawn((Player::default(), Camera::default()));
+    app.world_mut().spawn((Sights, Node::default()));
+    let id = app
+        .world_mut()
+        .spawn((
+            sc_client::bridge::Crosshair,
+            Node::default(),
+            UiTransform::from_translation(Val2::px(32., -8.)),
+        ))
+        .id();
+    let last_change = |app: &App| {
+        let transform = app.world().entity(id).get_ref::<UiTransform>().unwrap();
+        assert_eq!(transform.translation, Val2::px(0., 0.));
+        transform.last_changed()
+    };
+    app.update();
+    let centered = last_change(&app);
+    app.update();
+    assert_eq!(last_change(&app), centered);
 }
