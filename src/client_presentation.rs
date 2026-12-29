@@ -145,7 +145,7 @@ fn clothing_view_active(
     client: Res<client::Client>,
     display: Res<clothing_view::Presentation>,
 ) -> bool {
-    game.started || client.connected || game.page == Page::PlayerSetup || display.is_open()
+    game.started || client.connected || game.page == Page::PlayerSetup || display.has_active_views()
 }
 
 pub(super) fn install(
@@ -641,6 +641,7 @@ pub(super) fn install(
                 (clothing_view::update, clothing_view::animate)
                     .chain()
                     .after(walk_bob::apply)
+                    .after(sky::update)
                     .run_if(clothing_view_active),
                 (
                     health_view::update,

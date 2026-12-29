@@ -1,4 +1,6 @@
 //! Original male meshes, texture layering order and default fabric tints.
+mod shadow;
+
 use sc_client::{
     Session,
     client::{AvatarAngles, AvatarPose, Client, PlayerAvatar},
@@ -83,9 +85,6 @@ impl MaterialExtension for ClothingExtension {
         "shaders/clothing.wesl".into()
     }
     fn enable_prepass() -> bool {
-        false
-    }
-    fn enable_shadows() -> bool {
         false
     }
     fn specialize(
@@ -387,6 +386,7 @@ struct WorldVisual {
     root: Entity,
     visual: Visual,
     held: HeldVisual,
+    shadow: Option<shadow::Contact>,
     light: ModelLight,
 }
 struct Visual {
@@ -397,8 +397,8 @@ struct Visual {
     textures: [Handle<Image>; 2],
 }
 impl Presentation {
-    pub fn is_open(&self) -> bool {
-        self.was_open
+    pub fn has_active_views(&self) -> bool {
+        self.was_open || !self.avatars.is_empty()
     }
     pub fn skin_target(&self, slot: usize) -> Option<&Handle<Image>> {
         self.skin_previews.get(slot).map(|preview| &preview.target)
@@ -504,7 +504,12 @@ fn clothing_material(texture: Handle<Image>, terrain_tint: Option<Color>) -> Clo
             base_color: terrain_tint.unwrap_or(Color::WHITE),
             perceptual_roughness: 1.,
             reflectance: 0.,
-            alpha_mode: AlphaMode::Premultiplied,
+            // The shadow pass must cut out transparent pixels on the outer clothing layer.
+            alpha_mode: if terrain_tint.is_some() {
+                AlphaMode::Mask(0.001)
+            } else {
+                AlphaMode::Premultiplied
+            },
             cull_mode: None,
             ..default()
         },
@@ -680,7 +685,8 @@ fn model_scale(female: bool) -> Vec3 {
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct View<'w> {
+pub struct View<'w, 's> {
+    sun: Query<'w, 's, &'static DirectionalLight, With<sc_client::Sun>>,
     game: Res<'w, Session>,
     time: Res<'w, Time>,
     portrait: Option<Res<'w, sc_client::bridge::PortraitPreview>>,
@@ -705,6 +711,7 @@ pub fn update(
     mut cameras: Query<&mut Camera>,
 ) {
     let View {
+        sun,
         game,
         time,
         portrait,
@@ -966,6 +973,7 @@ pub fn update(
                 entry.insert(WorldVisual {
                     root,
                     visual: v,
+                    shadow: None,
                     held: HeldVisual {
                         entity: held,
                         cache: None,
@@ -977,6 +985,20 @@ pub fn update(
             }
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
         };
+        if avatar.0 == client.id {
+            if sun.iter().any(|light| light.shadow_maps_enabled) {
+                if let Some(shadow) = world.shadow.take() {
+                    commands.entity(shadow.entity).despawn();
+                }
+            } else {
+                let shadow = world.shadow.get_or_insert_with(|| {
+                    shadow::Contact::spawn(
+                        root, &mut commands, &assets, &mut meshes, &mut fog_materials,
+                    )
+                });
+                shadow.update(&terrain, &transform, &mut meshes);
+            }
+        }
         let v = &mut world.visual;
         if world.light.update(&terrain, point, now) {
             let tint = Color::from(world.light.tint);

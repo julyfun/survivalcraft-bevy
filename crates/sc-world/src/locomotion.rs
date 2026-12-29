@@ -663,15 +663,16 @@ fn body_box(position: Vec3, inset: Vec3, size: Vec3) -> Box3 {
 pub fn sweep_fraction(world: &Terrain, start: Vec3, delta: Vec3, half: f32) -> f32 {
     let pad = Vec3::splat(half);
     let end = start + delta;
-    terrain_boxes(world, Box3 {
-        min: start.min(end) - pad,
-        max: start.max(end) + pad,
-        velocity: Vec3::ZERO,
-        value: 0,
-    })
-    .into_iter()
-    .filter_map(|b| crate::raycast::ray_box(start, delta, b.min - pad, b.max + pad))
-    .fold(1., f32::min)
+    collision_bounds(world, start.min(end) - pad, start.max(end) + pad)
+        .filter_map(|(lo, hi)| crate::raycast::ray_box(start, delta, lo - pad, hi + pad))
+        .fold(1., f32::min)
+}
+
+/// Candidate solid shapes in the queried cells, including moving blocks.
+pub fn collision_bounds(world: &Terrain, min: Vec3, max: Vec3) -> impl Iterator<Item = (Vec3, Vec3)> {
+    terrain_boxes(world, Box3 { min, max, velocity: Vec3::ZERO, value: 0 })
+        .into_iter()
+        .map(|b| (b.min, b.max))
 }
 
 fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
