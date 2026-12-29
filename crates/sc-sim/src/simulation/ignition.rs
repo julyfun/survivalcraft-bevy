@@ -85,6 +85,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<AudioClock>()
         .init_schedule(IgnitionStep)
         .add_systems(IgnitionStep, (validate, ensure, prepare, process).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (queue_tick, validate, ensure, prepare, process)
@@ -92,6 +93,7 @@ pub fn configure(app: &mut App) {
             .in_set(FixturePhase::Ignition),
     );
 }
+#[cfg(test)]
 fn queue_tick(frame: Res<Frame>, mut clock: ResMut<AudioClock>, mut requests: ResMut<Requests>) {
     *clock = AudioClock {
         time: frame.tick as f64 / sc_world::protocol::HZ,

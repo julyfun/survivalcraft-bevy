@@ -68,6 +68,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(ReactionStep)
         .add_systems(ReactionStep, process);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (collect_food, process)
@@ -101,6 +102,7 @@ pub(super) fn publish_resident(world: &mut World, operation: Operation) -> Resul
     events.error.map_or(Ok(()), Err)
 }
 
+#[cfg(test)]
 fn collect_food(mut pool: ResMut<items::Pool>, mut requests: ResMut<Requests>) {
     if !pool.0.events.is_empty() {
         requests

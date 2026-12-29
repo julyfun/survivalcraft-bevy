@@ -53,6 +53,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(PopulationStep)
         .add_systems(PopulationStep, (advance, retire).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (advance, retire).chain().in_set(FixturePhase::Population),

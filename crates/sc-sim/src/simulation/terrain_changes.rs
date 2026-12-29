@@ -53,6 +53,7 @@ pub fn configure(app: &mut App) {
         .init_schedule(EmissionStep)
         .add_systems(FluidStep, advance)
         .add_systems(EmissionStep, materialize);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (advance, materialize).chain().in_set(FixturePhase::Terrain),

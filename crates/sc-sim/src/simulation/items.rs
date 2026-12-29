@@ -45,6 +45,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(PickupStep)
         .add_systems(PickupStep, update_pickables);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (
@@ -95,6 +96,7 @@ pub(super) fn flush_pending(
     }
 }
 
+#[cfg(test)]
 fn remove_corpses(
     effects: Res<life::Events>,
     mut identities: ResMut<Identities>,

@@ -80,6 +80,7 @@ pub fn configure(app: &mut App) {
                 .in_set(Phase::Models)
                 .in_set(Controllers),
         );
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (

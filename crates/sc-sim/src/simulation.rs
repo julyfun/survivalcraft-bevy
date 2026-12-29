@@ -67,8 +67,10 @@ use sc_world::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// Queued component tests inspect intermediate events. Live worlds run tick::TickStep.
+#[cfg(test)]
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct AuthorityStep;
+struct AuthorityStep;
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -82,6 +84,7 @@ pub enum Phase {
     Models,
 }
 
+#[cfg(test)]
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 enum FixturePhase {
     Input,
@@ -93,13 +96,9 @@ enum FixturePhase {
     Sickness,
     Life,
     Terrain,
-    Moving,
     Gauges,
-    Metabolism,
-    Fatigue,
-    Vitals,
-    Sleep,
-    Clothing,
+    Moving,
+    Conditions,
     Items,
     Reactions,
     Population,
@@ -258,9 +257,8 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<villagers::Population>()
             .init_resource::<SaveRequest>()
             .init_resource::<AdventureRestart>();
-        {
-            configure_fixture_schedule(app);
-        }
+        #[cfg(test)]
+        configure_fixture_schedule(app);
         controls::configure(app);
         life::configure(app);
         physiology::configure(app);
@@ -271,7 +269,6 @@ impl Plugin for AuthorityPlugin {
         actors::configure(app);
         footfalls::configure(app);
         motion::configure(app);
-        contacts::configure(app);
         strikes::configure(app);
         melee::configure(app);
         mining::configure(app);
@@ -299,112 +296,58 @@ impl Plugin for AuthorityPlugin {
     }
 }
 
+#[cfg(test)]
 fn configure_fixture_schedule(app: &mut App) {
+    use FixturePhase as Phase;
+
     app.init_schedule(AuthorityStep)
         .configure_sets(
             AuthorityStep,
             (
-                FixturePhase::Input,
-                FixturePhase::Inventory,
-                FixturePhase::Sickness,
-                FixturePhase::Life,
-                FixturePhase::Metabolism,
-                FixturePhase::Fatigue,
-                FixturePhase::Vitals,
-                FixturePhase::Sleep,
-                FixturePhase::Clothing,
-                FixturePhase::Items,
-                FixturePhase::Prepare,
-                FixturePhase::Drive,
-                FixturePhase::Spatial,
-                FixturePhase::Integrate,
-                FixturePhase::Act,
-                FixturePhase::Project,
-                FixturePhase::Contacts,
-                FixturePhase::Models,
-                FixturePhase::Combat,
-                FixturePhase::Finish,
+                (
+                    Phase::Input,
+                    Phase::Inventory,
+                    Phase::Processing,
+                    Phase::Fire,
+                    Phase::Campfires,
+                    Phase::Ignition,
+                    Phase::Sickness,
+                    Phase::Life,
+                    Phase::Terrain,
+                    Phase::Gauges,
+                    Phase::Moving,
+                    Phase::Conditions,
+                    Phase::Items,
+                    Phase::Reactions,
+                    Phase::Population,
+                )
+                    .chain(),
+                (
+                    Phase::Prepare,
+                    Phase::Brains,
+                    Phase::Drive,
+                    Phase::Spatial,
+                    Phase::Integrate,
+                    Phase::Act,
+                    Phase::Project,
+                    Phase::Contacts,
+                    Phase::Footsteps,
+                    Phase::Models,
+                    Phase::Ranged,
+                    Phase::Combat,
+                    Phase::Finish,
+                )
+                    .chain(),
             )
                 .chain(),
         )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Footsteps
-                .after(FixturePhase::Contacts)
-                .before(FixturePhase::Models),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Ranged
-                .after(FixturePhase::Models)
-                .before(FixturePhase::Combat),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Population
-                .after(FixturePhase::Items)
-                .before(FixturePhase::Prepare),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Reactions
-                .after(FixturePhase::Items)
-                .before(FixturePhase::Population),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Brains
-                .after(FixturePhase::Prepare)
-                .before(FixturePhase::Drive),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Processing
-                .after(FixturePhase::Inventory)
-                .before(FixturePhase::Sickness),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Terrain
-                .after(FixturePhase::Life)
-                .before(FixturePhase::Metabolism),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Gauges
-                .after(FixturePhase::Terrain)
-                .before(FixturePhase::Moving),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Moving
-                .after(FixturePhase::Terrain)
-                .before(FixturePhase::Metabolism),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Campfires
-                .after(FixturePhase::Processing)
-                .before(FixturePhase::Sickness),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Fire
-                .after(FixturePhase::Processing)
-                .before(FixturePhase::Campfires),
-        )
-        .configure_sets(
-            AuthorityStep,
-            FixturePhase::Ignition
-                .after(FixturePhase::Campfires)
-                .before(FixturePhase::Sickness),
-        )
-        .add_systems(AuthorityStep, clear_body_events.in_set(FixturePhase::Input))
+        .add_systems(AuthorityStep, contacts::react.in_set(Phase::Contacts))
+        .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
         .add_systems(
             AuthorityStep,
             (prepare_body_profiles, register_bodies)
                 .chain()
-                .in_set(FixturePhase::Prepare),
+                .in_set(Phase::Prepare),
         )
         .add_systems(
             AuthorityStep,
@@ -416,26 +359,26 @@ fn configure_fixture_schedule(app: &mut App) {
                 motion::capture_footfalls,
             )
                 .chain()
-                .in_set(FixturePhase::Drive),
+                .in_set(Phase::Drive),
         )
-        .add_systems(AuthorityStep, register_bodies.in_set(FixturePhase::Spatial))
+        .add_systems(AuthorityStep, register_bodies.in_set(Phase::Spatial))
         .add_systems(
             AuthorityStep,
-            integrate_bodies.in_set(FixturePhase::Integrate),
+            integrate_bodies.in_set(Phase::Integrate),
         )
         .add_systems(
             AuthorityStep,
             (record_body_contacts, motion::collect_outcomes)
                 .chain()
-                .in_set(FixturePhase::Act),
+                .in_set(Phase::Act),
         )
         .add_systems(
             AuthorityStep,
-            (project_players, project_creatures).in_set(FixturePhase::Project),
+            (project_players, project_creatures).in_set(Phase::Project),
         )
         .add_systems(
             AuthorityStep,
-            (riding::project, consume_edges).in_set(FixturePhase::Finish),
+            (riding::project, consume_edges).in_set(Phase::Finish),
         );
 }
 
@@ -500,6 +443,7 @@ type PlayerDriveData = (
     &'static mut entities::PlayerProjection,
 );
 
+#[cfg(test)]
 type PlayerProjectionData = (
     &'static PhysicalBody,
     &'static mut CharacterValues,
@@ -784,6 +728,7 @@ fn clear_body_events(mut events: ResMut<BodyEvents>) {
     events.footfalls.clear();
 }
 
+#[cfg(test)]
 fn prepare_body_profiles(
     mut commands: Commands,
     mut terrain: ResMut<Terrain>,
@@ -998,6 +943,7 @@ fn integrate_bodies(
     }
 }
 
+#[cfg(test)]
 fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) {
     for (physical, mut values, life, conditions, metabolism, actions, mut projection) in
         &mut players
@@ -1029,6 +975,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
     }
 }
 
+#[cfg(test)]
 fn consume_edges(mut players: Query<&mut Controller, With<Simulated>>) {
     for mut controller in &mut players {
         clear_input_edges(&mut controller.input);

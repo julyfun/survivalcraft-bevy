@@ -50,6 +50,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(CampfireStep)
         .add_systems(CampfireStep, process);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (queue_tick, process)
@@ -57,6 +58,7 @@ pub fn configure(app: &mut App) {
             .in_set(FixturePhase::Campfires),
     );
 }
+#[cfg(test)]
 fn queue_tick(mut requests: ResMut<Requests>) {
     if !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
         requests.0.push(Operation::Update);

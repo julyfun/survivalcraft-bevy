@@ -7,10 +7,6 @@ use sc_world::{
     creatures::CreatureDefs,
 };
 
-pub fn configure(app: &mut App) {
-    app.add_systems(AuthorityStep, react.in_set(FixturePhase::Contacts));
-}
-
 type FrameData = (
     &'static Identity,
     &'static PhysicalBody,

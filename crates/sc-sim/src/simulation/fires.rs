@@ -37,11 +37,13 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(FireStep)
         .add_systems(FireStep, process);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (queue_tick, process).chain().in_set(FixturePhase::Fire),
     );
 }
+#[cfg(test)]
 fn queue_tick(mut requests: ResMut<Requests>) {
     if !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
         requests.0.push(Operation::Update);

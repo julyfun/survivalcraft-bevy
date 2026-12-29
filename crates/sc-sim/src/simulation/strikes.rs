@@ -4,6 +4,7 @@ use sc_world::combat as kernel;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StrikeStep;
+#[cfg(test)]
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Commands;
 
@@ -69,6 +70,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(StrikeStep)
         .add_systems(StrikeStep, process);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         process.in_set(FixturePhase::Combat).in_set(Commands),

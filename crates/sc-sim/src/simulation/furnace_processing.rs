@@ -29,6 +29,7 @@ pub(super) fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(FurnaceStep)
         .add_systems(FurnaceStep, (begin, discover, update).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (begin, discover, update)

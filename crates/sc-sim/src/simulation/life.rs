@@ -98,6 +98,7 @@ pub fn configure(app: &mut App) {
             )
                 .chain(),
         );
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (

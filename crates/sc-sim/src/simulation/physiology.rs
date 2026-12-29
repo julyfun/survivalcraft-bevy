@@ -133,6 +133,7 @@ pub fn configure(app: &mut App) {
             RestRequestStep,
             (clear_events, super::rest::process_requests).chain(),
         );
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (
@@ -151,23 +152,15 @@ pub fn configure(app: &mut App) {
     )
     .add_systems(
         AuthorityStep,
-        update_metabolism.in_set(FixturePhase::Metabolism),
-    )
-    .add_systems(
-        AuthorityStep,
-        super::rest::fatigue.in_set(FixturePhase::Fatigue),
-    )
-    .add_systems(
-        AuthorityStep,
-        super::temperature::update.in_set(FixturePhase::Vitals),
-    )
-    .add_systems(
-        AuthorityStep,
-        super::rest::sleeping.in_set(FixturePhase::Sleep),
-    )
-    .add_systems(
-        AuthorityStep,
-        update_clothing.in_set(FixturePhase::Clothing),
+        (
+            update_metabolism,
+            super::rest::fatigue,
+            super::temperature::update,
+            super::rest::sleeping,
+            update_clothing,
+        )
+            .chain()
+            .in_set(FixturePhase::Conditions),
     );
 }
 fn clear_events(mut events: ResMut<Events>) {

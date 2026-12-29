@@ -94,6 +94,7 @@ pub fn configure(app: &mut App) {
         .add_systems(GaugeStep, (begin, discover, update, support).chain())
         .add_systems(Changes, (begin, discover).chain())
         .add_systems(Modified, (begin, support).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (queue_tick, begin, discover, update, support)
@@ -101,6 +102,7 @@ pub fn configure(app: &mut App) {
             .in_set(FixturePhase::Gauges),
     );
 }
+#[cfg(test)]
 fn queue_tick(mut request: ResMut<Request>) {
     request.0 = Operation::Update;
 }

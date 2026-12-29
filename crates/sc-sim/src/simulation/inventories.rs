@@ -244,6 +244,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<drops::Pending>()
         .init_schedule(InventoryStep)
         .add_systems(InventoryStep, (process, drops::materialize).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (

@@ -49,6 +49,7 @@ pub fn configure(app: &mut App) {
             actors::ActorsStep,
             (riding::advance, advance).chain().in_set(Phase::Brains),
         );
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (riding::advance, advance)

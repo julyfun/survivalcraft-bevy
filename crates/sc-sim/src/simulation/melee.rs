@@ -75,6 +75,7 @@ pub fn configure(app: &mut App) {
         .add_systems(MeleeStep, execute)
         .add_systems(PrepareStep, prepare)
         .add_systems(FinishStep, finish);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         execute

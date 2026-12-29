@@ -119,6 +119,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Index>()
         .init_schedule(MovingStep)
         .add_systems(MovingStep, (begin, discover, advance, finish).chain());
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (begin, discover, advance, finish)

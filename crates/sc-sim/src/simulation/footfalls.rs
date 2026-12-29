@@ -30,6 +30,7 @@ pub fn configure(app: &mut App) {
                 .after(Phase::Footsteps)
                 .after(models::Controllers),
         );
+    #[cfg(test)]
     app.add_systems(AuthorityStep, clear.in_set(FixturePhase::Input))
         .add_systems(
             AuthorityStep,

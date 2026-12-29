@@ -1,17 +1,20 @@
 use super::*;
 
+fn tick_fixture() -> (AuthorityWorld, crate::authority::Actor) {
+    let (mut app, actor) = crate::simulation::tests::fixture();
+    let world = std::mem::take(app.world_mut());
+    (AuthorityWorld { world }, actor)
+}
+
 #[test]
 fn resident_tick_processes_pause_death_and_lighting() {
-    let (mut app, mut player) = crate::simulation::tests::fixture();
+    let (mut world, mut player) = tick_fixture();
     player.view.health = 0.;
     player.view.inventory.add_slot(0, 2, 3);
     let bow = 191 | ((15 | 16) << 14);
     player.view.inventory.add_slot(1, bow, 1);
     player.weapon.binding = Some((1, bow));
     player.weapon.state.start = Some(0.);
-    let mut world = AuthorityWorld {
-        world: std::mem::take(app.world_mut()),
-    };
     let entity = entities::spawn_player(&mut world.world, player, false).unwrap();
     world.set_player_connected(1, true).unwrap();
     let unsupported = IVec3::new(5, 90, 5);
@@ -60,11 +63,8 @@ fn resident_tick_processes_pause_death_and_lighting() {
 
 #[test]
 fn active_tick_consumes_pending_blast_and_keeps_the_save_request_until_acknowledged() {
-    let (mut app, mut player) = crate::simulation::tests::fixture();
+    let (mut authority, mut player) = tick_fixture();
     player.input.active = true;
-    let mut authority = AuthorityWorld {
-        world: std::mem::take(app.world_mut()),
-    };
     let entity = entities::spawn_player(&mut authority.world, player, false).unwrap();
     authority.set_player_connected(1, true).unwrap();
     authority.defer_blast(sc_world::furnace::ExplosionRequest {
@@ -79,10 +79,12 @@ fn active_tick_consumes_pending_blast_and_keeps_the_save_request_until_acknowled
         *player == 1
             && matches!(
                 message,
-                sc_world::protocol::ServerMessage::BlastEffect(sc_world::blast::Effect::Explosion {
-                    center: [1, 65, 0],
-                    ..
-                })
+                sc_world::protocol::ServerMessage::BlastEffect(
+                    sc_world::blast::Effect::Explosion {
+                        center: [1, 65, 0],
+                        ..
+                    }
+                )
             )
     }));
     assert!(authority.deferred_blasts().is_empty());
@@ -96,14 +98,98 @@ fn active_tick_consumes_pending_blast_and_keeps_the_save_request_until_acknowled
 }
 
 fn active_fixture() -> AuthorityWorld {
-    let (mut app, mut player) = crate::simulation::tests::fixture();
+    let (mut authority, mut player) = tick_fixture();
     player.input.active = true;
-    let mut authority = AuthorityWorld {
-        world: std::mem::take(app.world_mut()),
-    };
     entities::spawn_player(&mut authority.world, player, false).unwrap();
     authority.set_player_connected(1, true).unwrap();
     authority
+}
+
+#[test]
+fn player_jumps_onto_one_metre_step_and_settles() {
+    let mut world = active_fixture();
+    for x in -1..=1 {
+        for z in -5..=-2 {
+            world.terrain_mut().edit(IVec3::new(x, 65, z), 2);
+        }
+    }
+    for _ in 0..3 {
+        world.run_authority_tick().unwrap();
+    }
+    let mut peak: f32 = 65.;
+    for tick in 0..35 {
+        let command = controls::Command {
+            player: 1,
+            sequence: tick + 1,
+            tick: world.tick(),
+            intent: sc_world::protocol::Intent::Input(Input {
+                active: true,
+                axes: [0., 0., -1.],
+                jump: tick == 2,
+                ..default()
+            }),
+        };
+        let (results, _) = world.run_control(
+            world.active_rules(),
+            world.phase_frame(),
+            controls::Pass::Commands(vec![command]),
+        );
+        assert!(results.0[0].2.is_ok());
+        world.run_authority_tick().unwrap();
+        peak = peak.max(world.player(1).unwrap().body.as_ref().unwrap().position[1]);
+    }
+    let player = world.player(1).unwrap();
+    let body = player.body.as_ref().unwrap();
+    assert!(peak >= 66., "jump peak {peak}");
+    assert!(player.grounded, "jump did not settle");
+    assert!(
+        body.position[2] < -1.,
+        "did not reach platform: {:?}",
+        body.position
+    );
+    assert!(
+        (body.position[1] - 66.).abs() < 0.05,
+        "did not land on platform: {:?}",
+        body.position
+    );
+}
+
+#[test]
+fn collision_is_independent_of_entity_insertion_order() {
+    fn run(order: [PlayerId; 3]) -> BTreeMap<PlayerId, ([f32; 3], [f32; 3])> {
+        let (mut world, template) = tick_fixture();
+        for id in order {
+            let mut actor = template.clone();
+            actor.view.id = id;
+            actor.view.position = [id as f32 * 0.51, 65. + sc_world::locomotion::EYE, 0.5];
+            actor.body = Some(sc_world::locomotion::Body::from_eye(Vec3::from_array(
+                actor.view.position,
+            )));
+            actor.input = Input {
+                active: true,
+                axes: [if id == 1 { 1. } else { -1. }, 0., 0.],
+                ..default()
+            };
+            entities::spawn_player(&mut world.world, actor, false).unwrap();
+            world.set_player_connected(id, true).unwrap();
+        }
+        let mut contacted = false;
+        for _ in 0..10 {
+            world.run_authority_tick().unwrap();
+            contacted |= !world.body_contacts().is_empty();
+        }
+        assert!(contacted, "no player collision in order {order:?}");
+        world
+            .players()
+            .map(|player| {
+                let body = player.body.as_ref().unwrap();
+                (player.view.id, (body.position, body.velocity))
+            })
+            .collect()
+    }
+    let forward = run([1, 2, 3]);
+    assert_eq!(forward.len(), 3);
+    assert_eq!(forward, run([3, 2, 1]));
 }
 
 #[test]

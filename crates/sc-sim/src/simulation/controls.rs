@@ -8,6 +8,7 @@ use sc_world::protocol::Intent;
 pub struct CommandStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionStep;
+#[cfg(test)]
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Admission;
 
@@ -67,6 +68,7 @@ pub fn configure(app: &mut App) {
         .init_schedule(ConnectionStep)
         .add_systems(CommandStep, admit)
         .add_systems(ConnectionStep, connections);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (connections, admit)

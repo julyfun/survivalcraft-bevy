@@ -108,6 +108,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Randoms>()
         .init_schedule(WeaponStep)
         .add_systems(WeaponStep, process);
+    #[cfg(test)]
     app.add_systems(
         AuthorityStep,
         (flush_pending, process)
@@ -115,6 +116,7 @@ pub fn configure(app: &mut App) {
             .in_set(FixturePhase::Ranged),
     );
 }
+#[cfg(test)]
 fn flush_pending(
     mut launcher: ResMut<Launcher>,
     existing: Query<&ProjectileBody>,
