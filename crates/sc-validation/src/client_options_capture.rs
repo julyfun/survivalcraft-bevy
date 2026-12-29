@@ -1,24 +1,20 @@
 //! Extends the private HUD course through normal menu picking and keyboard input.
-use sc_client::{
-    Page,
-    Session,
-    client::Client,
-};
-use sc_ui_menu::client_options::{Options, Toggle};
-use sc_ui_hud::{
-    survival_hud::Panel,
-    ui::Action,
-};
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     input::{ButtonState, mouse::MouseButtonInput},
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    ui::CalculatedClip,
+    ui_widgets::ScrollIntoView,
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
-/// Synthetic native acceptance inputs are applied after the engine clears the
-/// frame's keyboard state, before the ordinary menu/gameplay adapters read it.
-/// Empty in normal play; never changes Session or bypasses an action handler.
+use sc_client::{Page, Session, client::Client};
+use sc_ui_hud::{
+    survival_hud::Panel,
+    ui::{Action, frontend},
+};
+use sc_ui_menu::client_options::{Options, Toggle};
+
 #[derive(Resource, Default)]
 pub struct ReplayKeys(pub Vec<(KeyCode, bool)>);
 pub fn keyboard(mut requests: ResMut<ReplayKeys>, mut buttons: ResMut<ButtonInput<KeyCode>>) {
@@ -55,52 +51,80 @@ impl Capture {
     }
 }
 #[derive(Clone, Copy)]
+enum Control {
+    Back,
+    Settings,
+    Performance,
+}
+#[derive(Clone, Copy)]
 enum Step {
     Shot(&'static str),
     Key(KeyCode),
-    Back,
-    Menu,
-    Toggle(Toggle),
+    Click(Control),
     Page(Page),
+    Playing,
     Options(bool),
     Done,
 }
-fn steps() -> Vec<Step> {
-    vec![
-        Step::Shot("performance-on"),
-        Step::Back,
-        Step::Page(Page::Pause),
-        Step::Menu,
-        Step::Page(Page::Settings),
-        Step::Shot("settings"),
-        Step::Toggle(Toggle::Performance),
-        Step::Options(false),
-        Step::Key(KeyCode::Escape),
-        Step::Key(KeyCode::Enter),
-        Step::Shot("performance-off"),
-        Step::Key(KeyCode::Escape),
-        Step::Menu,
-        Step::Page(Page::Settings),
-        Step::Toggle(Toggle::Performance),
-        Step::Options(true),
-        Step::Key(KeyCode::Escape),
-        Step::Key(KeyCode::Enter),
-        Step::Shot("performance-restored"),
-        Step::Done,
-    ]
-}
+const STEPS: &[Step] = &[
+    Step::Shot("performance-on"),
+    Step::Click(Control::Back),
+    Step::Page(Page::Pause),
+    Step::Click(Control::Settings),
+    Step::Page(Page::Settings),
+    Step::Shot("settings"),
+    Step::Click(Control::Performance),
+    Step::Options(false),
+    Step::Key(KeyCode::Escape),
+    Step::Page(Page::Pause),
+    Step::Key(KeyCode::Enter),
+    Step::Playing,
+    Step::Shot("performance-off"),
+    Step::Key(KeyCode::Escape),
+    Step::Page(Page::Pause),
+    Step::Click(Control::Settings),
+    Step::Page(Page::Settings),
+    Step::Click(Control::Performance),
+    Step::Options(true),
+    Step::Key(KeyCode::Escape),
+    Step::Page(Page::Pause),
+    Step::Key(KeyCode::Enter),
+    Step::Playing,
+    Step::Shot("performance-restored"),
+    Step::Done,
+];
 #[derive(Component)]
 struct Shot(String);
 type Targets<'w, 's, Kind> = Query<
     'w,
     's,
     (
+        Entity,
         &'static Kind,
         &'static ComputedNode,
         &'static UiGlobalTransform,
         &'static InheritedVisibility,
+        Option<&'static CalculatedClip>,
     ),
 >;
+
+fn target<K: Component>(
+    nodes: &Targets<K>,
+    matches: impl Fn(&K) -> bool,
+    commands: &mut Commands,
+) -> Option<Vec2> {
+    let (entity, _, _, transform, _, clip) =
+        nodes.iter().find(|(_, kind, node, _, visible, _)| {
+            visible.get() && node.size().min_element() > 1. && matches(kind)
+        })?;
+    let position = transform.translation;
+    if clip.is_some_and(|clip| !clip.contains_point(position)) {
+        commands.trigger(ScrollIntoView { entity });
+        return None;
+    }
+    Some(position)
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
     hud: Res<'w, crate::hud_feedback_capture::Capture>,
@@ -154,7 +178,7 @@ pub fn drive(
         game.page,
         game.playing
     );
-    if state.pending {
+    if state.pending || frontend::transitioning(&game) {
         return;
     }
     state.frames += 1;
@@ -162,10 +186,14 @@ pub fn drive(
         return;
     }
     state.frames = 0;
-    let action = steps()[state.step];
-    match action {
+    match STEPS[state.step] {
         Step::Page(page) => {
-            if game.page != page {
+            if game.page != page || game.playing {
+                return;
+            }
+        }
+        Step::Playing => {
+            if !game.playing {
                 return;
             }
         }
@@ -173,12 +201,6 @@ pub fn drive(
             assert_eq!(options.performance, performance);
         }
         Step::Key(code) => {
-            eprintln!(
-                "Options keyboard {code:?} pressed={} page={:?} playing={}",
-                state.sub == 0,
-                game.page,
-                game.playing
-            );
             keys.0.push((code, state.sub == 0));
             if state.sub == 0 {
                 state.sub = 1;
@@ -186,63 +208,34 @@ pub fn drive(
             }
             state.sub = 0;
         }
-        Step::Back => {
-            let Some((_, _, back, _)) = panels.iter().find(|(panel, node, _, visible)| {
-                **panel == Panel::Back && visible.get() && node.size().min_element() > 1.
-            }) else {
+        Step::Click(control) => {
+            let position = match control {
+                Control::Back => {
+                    let Some(back) = target(&panels, |p| *p == Panel::Back, &mut commands) else {
+                        return;
+                    };
+                    let Some(gear) = target(&panels, |p| *p == Panel::SelfView, &mut commands)
+                    else {
+                        return;
+                    };
+                    assert_eq!(back.x, gear.x);
+                    assert!(back.y < gear.y);
+                    keys.0.push((KeyCode::AltLeft, state.sub != 2));
+                    Some(back)
+                }
+                Control::Settings => {
+                    target(&menus, |a| matches!(a, Action::Settings), &mut commands)
+                }
+                Control::Performance => target(
+                    &toggles,
+                    |t| matches!(t, Toggle::Performance),
+                    &mut commands,
+                ),
+            };
+            let Some(position) = position else {
                 return;
             };
-            let Some((_, _, gear, _)) = panels.iter().find(|(panel, node, _, visible)| {
-                **panel == Panel::SelfView && visible.get() && node.size().min_element() > 1.
-            }) else {
-                return;
-            };
-            assert_eq!(back.translation.x, gear.translation.x);
-            assert!(back.translation.y < gear.translation.y);
-            keys.0.push((KeyCode::AltLeft, state.sub != 2));
-            if click(
-                &mut state,
-                &mut events,
-                window.0,
-                window.1,
-                back.translation,
-            ) {
-                return;
-            }
-        }
-        Step::Menu => {
-            let target = menus.iter().find(|(a, n, _, v)| {
-                v.get() && n.size().min_element() > 1. && matches!(*a, Action::Settings)
-            });
-            let Some((_, _, transform, _)) = target else {
-                return;
-            };
-            if click(
-                &mut state,
-                &mut events,
-                window.0,
-                window.1,
-                transform.translation,
-            ) {
-                return;
-            }
-        }
-        Step::Toggle(toggle) => {
-            let target = toggles.iter().find(|(a, n, _, v)| {
-                v.get()
-                    && n.size().min_element() > 1.
-                    && std::mem::discriminant(*a) == std::mem::discriminant(&toggle)
-            });
-            let Some((_, _, transform, _)) = target else {
-                return;
-            };
-            if click(
-                &mut state,
-                &mut events,
-                window.0,
-                window.1,
-                transform.translation,
-            ) {
+            if click(&mut state, &mut events, window.0, window.1, position) {
                 return;
             }
         }
@@ -304,9 +297,7 @@ pub fn drive(
         }
         Step::Done => {
             if let Some(sequence) = state.save {
-                if client.tracked_result(sequence) != Some(true)
-                    || client.snapshot_acknowledged < sequence
-                {
+                if !crate::take_confirmed_save(&mut client, sequence) {
                     return;
                 }
                 let mode = if game.survival {

@@ -1,14 +1,14 @@
 //! Private native regression: ordinary Input/keyboard/Save and read-only views.
-use sc_client::{
-    Page,
-    Session,
-    client::Client,
-};
-use sc_world::protocol::{Input, Intent, Target};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
+use sc_client::{Page, Session, client::Client};
+use sc_ui_hud::{
+    chest_ui,
+    ui::{PauseMenu, panel_motion::Motion},
+};
+use sc_world::protocol::{Input, Intent, Target};
 
 pub fn prepare(core: &mut sc_sim::authority::Core) -> Result<(), String> {
     core.simulation.set_natural_spawning(false);
@@ -51,7 +51,7 @@ impl Capture {
 #[derive(Component)]
 struct Shot(String);
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct View<'w> {
+pub struct View<'w, 's> {
     options: Res<'w, crate::client_options_capture::Capture>,
     game: Res<'w, Session>,
     time: Res<'w, Time<Real>>,
@@ -60,6 +60,8 @@ pub struct View<'w> {
     icons: Res<'w, sc_render::item_models::Icons>,
     images: Res<'w, Assets<Image>>,
     atlas: Res<'w, sc_render::world_texture::WorldAtlas>,
+    pause: Query<'w, 's, &'static Motion, With<PauseMenu>>,
+    chest: Query<'w, 's, &'static Motion, With<chest_ui::Panel>>,
 }
 pub fn drive(
     mut state: ResMut<Capture>,
@@ -80,9 +82,6 @@ pub fn drive(
         "Movement/weather capture timeout phase {}",
         state.phase
     );
-    let key = |keys: &mut crate::client_options_capture::ReplayKeys, code, pressed| {
-        keys.0.push((code, pressed));
-    };
     client.input = Input {
         active: view.game.playing || view.game.page == Page::Craft,
         ..default()
@@ -119,22 +118,23 @@ pub fn drive(
         }
         2 if now < state.until => (),
         2 | 4 | 8 => {
-            if state.phase == 4 {
-                key(&mut keys, KeyCode::Escape, false);
-                if view.game.page != Page::Pause {
-                    return;
-                }
-            }
-            if state.phase == 8 && (!view.game.bench.chest || view.game.page != Page::Craft) {
-                return;
-            }
             if view.rain.vertices[0] < 10 {
                 return;
             }
+            let open = |panel: &Motion| panel.open && panel.progress() >= 1.;
             let stage = match state.phase {
-                2 => "playing",
-                4 => "pause",
-                _ => "chest",
+                2 if view.game.playing => "playing",
+                4 if view.game.page == Page::Pause && view.pause.single().is_ok_and(open) => {
+                    keys.0.push((KeyCode::Escape, false));
+                    "pause"
+                }
+                8 if view.game.page == Page::Craft
+                    && view.game.bench.chest
+                    && view.chest.single().is_ok_and(open) =>
+                {
+                    "chest"
+                }
+                _ => return,
             };
             let mut icon_sizes = Vec::new();
             for value in [9, 29] {
@@ -172,32 +172,19 @@ pub fn drive(
                 .observe(captured);
         }
         3 => {
-            key(&mut keys, KeyCode::Escape, true);
+            keys.0.push((KeyCode::Escape, true));
             state.phase = 4;
         }
         5 => {
-            key(&mut keys, KeyCode::Enter, true);
+            keys.0.push((KeyCode::Enter, true));
             state.phase = 6;
         }
         6 => {
-            key(&mut keys, KeyCode::Enter, false);
+            keys.0.push((KeyCode::Enter, false));
             if !view.game.playing {
                 return;
             }
             state.phase = 7;
-        }
-        7 => {
-            let cell = IVec3::new(2, 65, 2);
-            let delta = cell.as_vec3() + Vec3::splat(0.5) - camera.translation;
-            client.input.yaw = (-delta.x).atan2(-delta.z);
-            client.input.pitch = delta.y.atan2(delta.xz().length());
-            client.input.use_item = true;
-            client.input.target = Some(Target {
-                cell: cell.to_array(),
-                value: view.world.value(cell),
-                revision: client.revision(sc_world::terrain::key(cell)),
-            });
-            state.phase = 8;
         }
         9 => {
             let Some(save) = sc_client::capture_output::require_option(
@@ -218,9 +205,7 @@ pub fn drive(
             ) else {
                 return;
             };
-            if client.tracked_result(sequence) != Some(true)
-                || client.snapshot_acknowledged < sequence
-            {
+            if !crate::take_confirmed_save(&mut client, sequence) {
                 return;
             }
             let sub_tick = state

@@ -24,7 +24,6 @@ pub struct Capture {
     frames: u32,
     pending: bool,
     sequence: u64,
-    accepted: bool,
     portrait_pixels: usize,
     portrait_pending: bool,
     preview_frames: u32,
@@ -207,8 +206,7 @@ pub fn drive(
             state.sequence = sequence;
         }
         10 => {
-            state.accepted |= client.tracked_result(state.sequence) == Some(true);
-            if !state.accepted || client.snapshot_acknowledged < state.sequence {
+            if !crate::take_confirmed_save(&mut client, state.sequence) {
                 return;
             }
             shot(&mut commands, "returned");

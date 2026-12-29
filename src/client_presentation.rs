@@ -763,37 +763,33 @@ pub(super) fn install(
         );
     }
     #[cfg(feature = "validation")]
-    {
-        app.init_resource::<client_options_capture::ReplayKeys>();
-        if audits_enabled {
-            app.add_systems(
-                Update,
+    if audits_enabled {
+        app.add_systems(
+            Update,
+            (
                 (
-                    (
-                        liquid_fog_course::setup,
-                        air_fog_ui::setup,
-                        world_fog_ui::setup,
-                    )
-                        .before(mark_world_ready)
-                        .run_if(needs_world_setup),
-                    client_options_capture::keyboard.before(ui::navigation),
-                    inventory_capture_ui::observe
-                        .after(inventory_ui::drag_feedback)
-                        .run_if(inventory_active),
-                    (
-                        calendar_ui::audit,
-                        weather_ui::audit,
-                        liquid_fog_course::audit,
-                        air_fog_ui::audit,
-                        air_fog_ui::world_audit,
-                        world_fog_ui::audit,
-                    )
-                        .chain()
-                        .before(cursor)
-                        .run_if(world_active),
-                ),
-            );
-        }
+                    liquid_fog_course::setup,
+                    air_fog_ui::setup,
+                    world_fog_ui::setup,
+                )
+                    .before(mark_world_ready)
+                    .run_if(needs_world_setup),
+                inventory_capture_ui::observe
+                    .after(inventory_ui::drag_feedback)
+                    .run_if(inventory_active),
+                (
+                    calendar_ui::audit,
+                    weather_ui::audit,
+                    liquid_fog_course::audit,
+                    air_fog_ui::audit,
+                    air_fog_ui::world_audit,
+                    world_fog_ui::audit,
+                )
+                    .chain()
+                    .before(cursor)
+                    .run_if(world_active),
+            ),
+        );
     }
     app.add_systems(
         PostUpdate,

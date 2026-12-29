@@ -111,6 +111,18 @@ pub mod world_drop_capture;
 pub mod world_fog_ui;
 pub mod world_menu_capture;
 
+fn take_confirmed_save(client: &mut sc_client::client::Client, sequence: u64) -> bool {
+    // tracked_result consumes the receipt, which can arrive before its snapshot.
+    if client.snapshot_acknowledged < sequence {
+        return false;
+    }
+    let Some(accepted) = client.tracked_result(sequence) else {
+        return false;
+    };
+    assert!(accepted, "Save request {sequence} was rejected");
+    true
+}
+
 pub(crate) fn mouse_delta_for_look(
     player: &sc_client::player::Player,
     yaw: f32,

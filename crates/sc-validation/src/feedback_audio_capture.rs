@@ -142,8 +142,7 @@ pub fn drive(
         ) else {
             return;
         };
-        if client.tracked_result(sequence) != Some(true) || client.snapshot_acknowledged < sequence
-        {
+        if !crate::take_confirmed_save(&mut client, sequence) {
             return;
         }
         if !sc_client::capture_output::json(

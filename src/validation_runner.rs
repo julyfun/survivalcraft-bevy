@@ -1352,7 +1352,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
-    if (capture_motion
+    if (capture_feedback
         || capture_repairs
         || capture_loose
         || capture_surface
@@ -1360,7 +1360,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || capture_performance)
         && !fresh_local()
     {
-        return Err("Motion feedback capture requires a fresh private --save-dir".into());
+        return Err("This capture requires a fresh local --save-dir".into());
     }
     if capture_mining_audio.is_some()
         && (!fresh_local()
@@ -2396,6 +2396,14 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     profile.install(&mut app);
     if any_capture {
+        app.init_resource::<client_options_capture::ReplayKeys>();
+        app.add_systems(
+            Update,
+            client_options_capture::keyboard
+                .after(behavior_ui::capture_input)
+                .before(client::receive)
+                .before(client_options_capture::drive),
+        );
         app.add_systems(
             Update,
             terrain_edge_capture::drive
