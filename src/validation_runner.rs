@@ -1,28 +1,10 @@
 //! Full CLI runner including QA validation, courses, and capture harnesses.
 use crate::*;
+use std::path::PathBuf;
 
 pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
-    let mut seed = 9217;
-    let mut explicit_seed = false;
-    let mut flat = false;
-    let mut survival = true;
-    let mut ui_scale = None;
-    let mut present_mode = None;
-    let mut requested_mode = None;
-    let mut requested_name = None;
-    let mut requested_respawn = None;
-    let mut requested_mechanics = None;
-    let mut requested_friendly_fire = None;
-    let mut load_save = None;
+    let mut cli = client_args::ClientArgs::new();
     let mut play = false;
-    let mut source = None;
-    let mut server_address: Option<std::net::SocketAddr> = None;
-    let mut admin = dedicated::AdminSource::default();
-    let mut host_address = None;
-    let mut connect_address = None;
-    let mut server_ticks = None;
-    let mut disable_natural_spawning = false;
-    let mut player_name = String::from("Player");
     let mut movement_course = false;
     let mut shape_course = false;
     let mut stance_course = false;
@@ -33,7 +15,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut pickable_course = false;
     let mut inventory_course = false;
     let mut record_inventory_ui = false;
-    let mut locale = None;
     let mut capture_i18n = false;
     let mut crafting_course = false;
     let mut chest_course = false;
@@ -176,12 +157,11 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut furnace_course = false;
     let mut open_furnace = false;
     let mut open_workbench = false;
-    let mut precache_icons = false;
-    let mut save_directory = None;
     let mut args = std::env::args().skip(1);
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut presentation_pack = None;
     while let Some(arg) = args.next() {
+        if cli.consume(&arg, &mut args)? {
+            continue;
+        }
         match arg.as_str() {
             "--verify-weather-effects" => {
                 let sound = rain_sound::verify()?;
@@ -422,12 +402,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--capture-i18n-ui" => capture_i18n = true,
-            "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
-            "--ui-scale" => ui_scale = Some(args.next().ok_or("Missing UI scale")?.parse::<f32>()?),
-            "--present-mode" => {
-                let raw = args.next().ok_or("Missing value for --present-mode")?;
-                present_mode = Some(parse_present_mode(&raw)?);
-            }
             "--verify-i18n" => {
                 let r = i18n::verify()?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
@@ -761,44 +735,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
-            "--precache-item-icons" => precache_icons = true,
             "--verify-item-models" => {
                 println!("{}", serde_json::to_string_pretty(&draw_models::verify()?)?);
                 return Ok(());
-            }
-            "--world" => {
-                source = Some(regions::SourceWorld::open(std::path::Path::new(
-                    &args.next().ok_or("Missing world directory")?,
-                ))?)
-            }
-            "--admin-password" | "--admin-password-file" => {
-                admin.set(&arg, args.next().ok_or("Missing admin password or file")?)?;
-            }
-            "--server" => {
-                server_address = Some(
-                    args.next()
-                        .ok_or("Missing bind address")?
-                        .parse::<std::net::SocketAddr>()?,
-                )
-            }
-            "--host" => {
-                host_address = Some(
-                    args.next()
-                        .ok_or("Missing bind address")?
-                        .parse::<std::net::SocketAddr>()?,
-                )
-            }
-            "--connect" => {
-                connect_address = Some(
-                    args.next()
-                        .ok_or("Missing server address")?
-                        .parse::<std::net::SocketAddr>()?,
-                )
-            }
-            "--name" => player_name = args.next().ok_or("Missing player name")?,
-            "--no-natural-spawns" => disable_natural_spawning = true,
-            "--server-ticks" => {
-                server_ticks = Some(args.next().ok_or("Missing tick count")?.parse::<u64>()?)
             }
             "--verify-projectiles" => {
                 let report = projectile_parity::verify()?;
@@ -1034,8 +973,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 stats_course = true;
                 capture_stats = arg == "--capture-vital-stats-ui";
                 movement_course = true;
-                flat = true;
-                seed = 42;
                 play = true;
             }
             "--sleep-course" | "--capture-sleep-ui" => {
@@ -1044,9 +981,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     &args.next().ok_or("Missing sleep course kind")?,
                 )?);
                 movement_course = true;
-                flat = true;
-                seed = 42;
-                survival = true;
                 play = true;
             }
             "--capture-terrain-edge" => {
@@ -1058,15 +992,12 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 hotbar_course = true;
                 capture_hotbar = true;
-                flat = true;
-                seed = 42;
-                survival = false;
                 play = true;
             }
             "--capture-world-menu" => capture_world_menu = true,
             "--capture-pause-menu" => {
                 capture_pause_menu = true;
-                flat = true;
+                cli.flat = true;
                 play = true;
             }
             "--verify-terrain-feedback" => {
@@ -1245,54 +1176,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 spread_course = true;
                 movement_course = true;
             }
-            "--creative" => survival = false,
-            "--mode" => {
-                requested_mode = Some(world_rules::Mode::parse(
-                    &args.next().ok_or("Missing game mode")?,
-                )?)
-            }
-            "--world-name" => requested_name = Some(args.next().ok_or("Missing world name")?),
-            "--adventure-respawn" => {
-                requested_respawn = Some(
-                    args.next()
-                        .ok_or("Missing adventure respawn boolean")?
-                        .parse::<bool>()?,
-                )
-            }
-            "--survival-mechanics" => {
-                requested_mechanics = Some(
-                    args.next()
-                        .ok_or("Missing survival mechanics boolean")?
-                        .parse::<bool>()?,
-                )
-            }
-            "--friendly-fire" => {
-                requested_friendly_fire = Some(
-                    args.next()
-                        .ok_or("Missing friendly fire boolean")?
-                        .parse::<bool>()?,
-                )
-            }
-            "--load-save" => {
-                load_save = Some(PathBuf::from(
-                    args.next().ok_or("Missing server save path")?,
-                ))
-            }
-            "--flat" => flat = true,
-            "--play" => play = true,
-            "--seed" => {
-                seed = args.next().ok_or("Missing world seed")?.parse()?;
-                explicit_seed = true;
-            }
-            "--save-dir" => {
-                save_directory = Some(PathBuf::from(args.next().ok_or("Missing save directory")?))
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            "--asset-pack" => {
-                presentation_pack = Some(PathBuf::from(
-                    args.next().ok_or("Missing asset pack directory")?,
-                ));
-            }
             "--verify-terrain" => {
                 let mut path = parity::fixture_path();
                 let mut through = 4u8;
@@ -1375,15 +1258,27 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --thermal-course  Isolated cool/warm wall gauges\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --inventory-course  Reset and open the inventory and durability course\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --bucket-course  Reset and open the isolated bucket pools\n  --spread-course  Reset and open the water/magma waterfall course\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --thermal-course  Isolated cool/warm wall gauges\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --inventory-course  Reset and open the inventory and durability course\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --bucket-course  Reset and open the isolated bucket pools\n  --spread-course  Reset and open the water/magma waterfall course\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg}").into()),
         }
     }
+    play |= cli.play;
+    if capture_modes && cli.rules.mode.is_none() {
+        cli.rules.mode = Some(world_rules::Mode::Cruel);
+    }
+    #[cfg(all(target_os = "android", feature = "android-profile"))]
+    let profile = {
+        let profile = android_profile::Settings::load()?;
+        cli.load_save = Some(profile.save.clone());
+        play = true;
+        profile
+    };
+    cli.validate()?;
     #[cfg(not(target_arch = "wasm32"))]
-    let server_address = admin.for_server(server_address)?;
+    let server_address = std::mem::take(&mut cli.admin).for_server(cli.server_address)?;
     if light_body && !on_fire_course {
         return Err("--light-body requires --on-fire-course".into());
     }
@@ -1402,7 +1297,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     if open_furnace && !furnace_course && !blast_course {
         return Err("--open-furnace requires --furnace-course or --blast-course".into());
     }
-    if capture_i18n && (!crafting_course || locale.as_deref().is_some_and(|s| s != "en-US")) {
+    if capture_i18n && (!crafting_course || cli.locale.as_deref().is_some_and(|s| s != "en-US")) {
         return Err("--capture-i18n-ui requires --crafting-course and initial en-US".into());
     }
     if open_chest && !chest_course {
@@ -1441,12 +1336,16 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
     }
+    let fresh_world = || {
+        cli.save_directory.as_ref().is_some_and(|path| !path.exists())
+            && cli.load_save.is_none()
+            && cli.source.is_none()
+            && cli.connect_address.is_none()
+            && cli.server_address.is_none()
+    };
+    let fresh_local = || fresh_world() && cli.host_address.is_none();
     if capture_bird.is_some()
-        && (save_directory.as_ref().is_none_or(|p| p.exists())
-            || load_save.is_some()
-            || source.is_some()
-            || connect_address.is_some()
-            || server_address.is_some()
+        && (!fresh_world()
             || capture_feedback
             || capture_creature_models
             || capture_fish.is_some())
@@ -1459,22 +1358,12 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || capture_surface
         || capture_edges.is_some()
         || capture_performance)
-        && (save_directory.as_ref().is_none_or(|p| p.exists())
-            || load_save.is_some()
-            || source.is_some()
-            || connect_address.is_some()
-            || server_address.is_some()
-            || host_address.is_some())
+        && !fresh_local()
     {
         return Err("Motion feedback capture requires a fresh private --save-dir".into());
     }
     if capture_mining_audio.is_some()
-        && (save_directory.as_ref().is_none_or(|p| p.exists())
-            || load_save.is_some()
-            || source.is_some()
-            || connect_address.is_some()
-            || server_address.is_some()
-            || host_address.is_some()
+        && (!fresh_local()
             || capture_material_audio
             || capture_feedback
             || capture_fish.is_some()
@@ -1484,11 +1373,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Mining audio capture requires a separate fresh private --save-dir".into());
     }
     if capture_fish.is_some()
-        && (save_directory.as_ref().is_none_or(|p| p.exists())
-            || load_save.is_some()
-            || source.is_some()
-            || connect_address.is_some()
-            || server_address.is_some()
+        && (!fresh_world()
             || capture_feedback
             || capture_creature_models)
     {
@@ -1499,9 +1384,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || death_inventory_course
         || ranged_course
         || electricity_course)
-        && (save_directory.as_ref().is_none_or(|p| p.exists())
-            || source.is_some()
-            || connect_address.is_some())
+        && (cli.save_directory.as_ref().is_none_or(|p| p.exists())
+            || cli.source.is_some()
+            || cli.connect_address.is_some())
     {
         return Err("Acceptance course requires a fresh private --save-dir".into());
     }
@@ -1531,7 +1416,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             || item_processing_course
             || capture_item_processing
             || capture_weapon_editor
-            || load_save.is_some())
+            || cli.load_save.is_some())
     {
         return Err("Ranged course requires a separate fresh private world".into());
     }
@@ -1559,7 +1444,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     }
     if capture_server_setup.is_some() {
         let target = std::env::current_dir()?.join("target");
-        let private = save_directory.as_ref().is_some_and(|path| {
+        let private = cli.save_directory.as_ref().is_some_and(|path| {
             let path = if path.is_absolute() {
                 path.clone()
             } else {
@@ -1570,44 +1455,39 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     .components()
                     .any(|c| c == std::path::Component::ParentDir)
         });
-        if connect_address.is_none()
+        if cli.connect_address.is_none()
             || !private
-            || server_address.is_some()
-            || host_address.is_some()
+            || cli.server_address.is_some()
+            || cli.host_address.is_some()
             || movement_course
-            || source.is_some()
-            || load_save.is_some()
+            || cli.source.is_some()
+            || cli.load_save.is_some()
         {
             return Err(
                 "Setup capture requires --connect and a private --save-dir inside target".into(),
             );
         }
     }
-    if capture_world_menu
-        && capture_server_setup.is_none()
-        && (save_directory.as_ref().is_none_or(|path| path.exists())
-            || play
-            || movement_course
-            || load_save.is_some()
-            || source.is_some()
-            || server_address.is_some()
-            || host_address.is_some()
-            || connect_address.is_some())
+    if capture_world_menu && capture_server_setup.is_none()
+        && (play || movement_course || !fresh_local())
     {
         return Err(
             "World menu capture requires a fresh private --save-dir and the disconnected menu"
                 .into(),
         );
     }
-    if capture_pause_menu && save_directory.as_ref().is_none_or(|path| path.exists()) {
-        return Err("Pause menu capture requires a fresh --save-dir".into());
+    if capture_pause_menu && (movement_course || !fresh_local()) {
+        return Err("Pause menu capture requires a fresh local world and --save-dir".into());
     }
     let creative_feeding = feeding_kind == Some(feeding_course::Kind::Creative);
-    if world_drop_kind == Some(world_drop_capture::Kind::Creative) || creative_feeding {
-        if requested_mode.is_some_and(|m| m != world_rules::Mode::Creative) {
-            return Err("Creative drop course requires Creative mode".into());
+    let creative_course = capture_edges.is_some()
+        || world_drop_kind == Some(world_drop_capture::Kind::Creative)
+        || creative_feeding;
+    if creative_course {
+        if cli.rules.mode.is_some_and(|m| m != world_rules::Mode::Creative) {
+            return Err("This course requires Creative mode".into());
         }
-        survival = false;
+        cli.creative = true;
     }
     if !hotbar_dpi.is_finite()
         || !(1.0..=3.0).contains(&hotbar_dpi)
@@ -1615,70 +1495,18 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Capture DPI requires --capture-hotbar-ui and a value in 1..3".into());
     }
-    if ui_scale.is_some_and(|scale| !(0.5..=1.).contains(&scale)) {
-        return Err("UI scale must be between 0.5 and 1".into());
+    if cli.load_save.is_some() && movement_course {
+        return Err("--load-save cannot be combined with a course".into());
     }
-    if capture_modes && requested_mode.is_none() {
-        requested_mode = Some(world_rules::Mode::Cruel);
-    }
-    if requested_name
-        .as_deref()
-        .is_some_and(|name| !world_rules::valid_name(name))
-    {
-        return Err(sc_world::world_rules::INVALID_NAME.into());
-    }
-    if load_save.is_some() && (movement_course || source.is_some() || connect_address.is_some()) {
-        return Err(
-            "--load-save cannot be combined with a course, original import or remote connection"
-                .into(),
-        );
-    }
-    if connect_address.is_some()
-        && (requested_mode.is_some()
-            || requested_name.is_some()
-            || requested_respawn.is_some()
-            || requested_mechanics.is_some()
-            || requested_friendly_fire.is_some())
-    {
-        return Err("Remote world rules belong to its server".into());
-    }
-    if let Some(mode) = requested_mode {
-        survival = mode != world_rules::Mode::Creative;
-    }
-    if movement_course
+    let survival_course = movement_course
         && !hotbar_course
         && !stats_course
         && !death_inventory_course
         && !ranged_course
         && !electricity_course
-        && world_drop_kind != Some(world_drop_capture::Kind::Creative)
-        && !creative_feeding
-        && requested_mode == Some(world_rules::Mode::Creative)
-    {
+        && !creative_course;
+    if survival_course && cli.rules.mode == Some(world_rules::Mode::Creative) {
         return Err("This survival acceptance course does not support Creative inventory".into());
-    }
-    #[cfg(all(target_os = "android", feature = "android-profile"))]
-    let profile = {
-        let profile = android_profile::Settings::load()?;
-        load_save = Some(profile.save.clone());
-        play = true;
-        profile
-    };
-    let load_config = load_save
-        .as_deref()
-        .map(sc_sim::world_extensions::saved_config)
-        .transpose()?;
-    if let Some(config) = &load_config {
-        seed = config.seed;
-        flat = config.flat;
-        survival = config.survival;
-    }
-    let imported_rules = source
-        .as_ref()
-        .map(|s: &regions::SourceWorld| world_rules::import_rules(&s.path))
-        .transpose()?;
-    if let Some(rules) = &imported_rules {
-        survival = rules.mode != world_rules::Mode::Creative;
     }
     if movement_course {
         if [
@@ -1735,53 +1563,19 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("Choose one test course".into());
         }
-        if source.is_some() || connect_address.is_some() {
+        if cli.source.is_some() || cli.connect_address.is_some() {
             return Err("--movement-course creates a local/server test world".into());
         }
-        flat = true;
-        seed = 42;
-        if !hotbar_course
-            && !stats_course
-            && !death_inventory_course
-            && !ranged_course
-            && !electricity_course
-            && world_drop_kind != Some(world_drop_capture::Kind::Creative)
-            && !creative_feeding
-        {
-            survival = true;
+        cli.flat = true;
+        cli.seed = Some(42);
+        if survival_course {
+            cli.creative = false;
         }
     }
-    let assets = dedicated::find_assets()?;
-    #[cfg(target_os = "android")]
-    let (config_root, default_save) = {
-        let files = bevy::android::ANDROID_APP
-            .get()
-            .and_then(|activity| activity.internal_data_path())
-            .ok_or("Cannot locate app storage")?;
-        (files.join("config"), Some(files))
-    };
-    #[cfg(not(target_os = "android"))]
-    let (config_root, default_save) = (
-        ProjectDirs::from("", "julyfun", "SurvivalcraftBevy")
-            .ok_or("Cannot locate user data directory")?
-            .config_dir()
-            .to_owned(),
-        directories::UserDirs::new().map(|user| {
-            user.document_dir()
-                .map_or_else(|| user.home_dir().join("Documents"), ToOwned::to_owned)
-                .join("SurvivalcraftBevy")
-        }),
-    );
-    let save_root = save_directory
-        .clone()
-        .or(default_save)
-        .ok_or("Cannot locate Documents; specify --save-dir")?;
+    let assets = cli.assets()?;
+    let (config_root, save_root) = cli.directories()?;
     let mut catalog = catalog::Catalog::load(&assets)?;
-    let save_name = if let Some(ref src) = source {
-        seed = src.seed;
-        flat = src.flat;
-        dedicated::import_save_name(src)
-    } else if death_inventory_course {
+    let course_name = || if death_inventory_course {
         String::from("death-inventory-course-42")
     } else if stats_inventory_course {
         String::from("stats-inventory-course-42")
@@ -1893,34 +1687,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         })
     } else if ranged_course {
         String::from("ranged-course-42")
-    } else if movement_course {
-        String::from("movement-course-42")
     } else {
-        format!("{}-{seed}", if flat { "flat" } else { "continent" })
+        String::from("movement-course-42")
     };
-    let save_prefix = requested_mode.map_or_else(
-        || {
-            if survival {
-                "survival".to_owned()
-            } else {
-                "creative".to_owned()
-            }
-        },
-        |m| m.name().to_ascii_lowercase(),
-    );
-    let save_path = save_root.join(format!("{save_prefix}-{save_name}.json"));
-    if [
-        server_address.is_some(),
-        host_address.is_some(),
-        connect_address.is_some(),
-    ]
-    .into_iter()
-    .filter(|v| *v)
-    .count()
-        > 1
-    {
-        return Err("Choose only one of --server, --host or --connect".into());
-    }
     let isolated_render_probe = capture_lightning
         || capture_lightning_world
         || capture_air_fog
@@ -1932,34 +1701,12 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let client_options = if isolated_render_probe {
         client_options::Options::render_probe()
     } else {
-        let options_path = save_directory.as_ref().map_or_else(
-            || config_root.join("client-options.json"),
-            |p| p.join("client-options.json"),
-        );
-        client_options::Options::load(&options_path)?
-            .with_view_distance(config_root.join("view-distance.json"))
+        cli.options(&config_root)?
     };
-    let ui_scale = ui_scale.unwrap_or_else(|| client_options.ui_scale());
-    let rule_overrides = dedicated::RuleOverrides {
-        mode: requested_mode,
-        name: requested_name,
-        respawn: requested_respawn,
-        mechanics: requested_mechanics,
-        friendly_fire: requested_friendly_fire,
-    };
+    let ui_scale = cli.ui_scale.unwrap_or_else(|| client_options.ui_scale());
     let make_core = || {
-        let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
-            natural_spawning: true,
-            seed,
-            flat,
-            survival,
-            save: save_path.with_extension("server.json"),
-            source: source.as_ref().map(|s| s.path.clone()),
-        });
-        let core_catalog = catalog::Catalog::load(&assets).map_err(|e| e.to_string())?;
-        config.natural_spawning = !movement_course && !disable_natural_spawning;
-        let (mut core, lease) = dedicated::open_world(config, core_catalog, load_config.is_some())?;
-        rule_overrides.apply(&mut core, imported_rules.as_ref(), !movement_course)?;
+        let course = movement_course.then(course_name);
+        let (mut core, lease) = cli.open_world(&assets, &save_root, course)?;
         if movement_course {
             if electricity_course {
                 if !core.storage.save.exists() {
@@ -2211,48 +1958,38 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((address, admin)) = server_address {
-        if !movement_course
-            && source.is_none()
-            && load_config.is_none()
-            && rule_overrides.is_empty()
-            && !flat
-            && survival
-            && !explicit_seed
-        {
+        if cli.lobby() {
             let save = save_root.join("dedicated.server.json");
             dedicated::run_lobby(
                 save,
                 address,
                 catalog,
-                !disable_natural_spawning,
-                server_ticks,
+                !cli.disable_natural_spawning,
+                cli.server_ticks,
                 admin,
             )?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
-        dedicated::run_world(core, lease, address, server_ticks, admin)?;
+        dedicated::run_world(core, lease, address, cli.server_ticks, admin)?;
         return Ok(());
-    }
-    if server_ticks.is_some() {
-        return Err("--server-ticks requires --server".into());
     }
     clothing_view::geometry()?;
     hit_particles::font()?;
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
     let task_pools = super::init_task_pools();
-    let (connection, welcome) = if connect_address.is_some() {
+    let (connection, welcome) = if cli.connect_address.is_some() {
         (client::Client::dormant(), client::Welcome::menu())
     } else if play
         || movement_course
-        || source.is_some()
-        || load_config.is_some()
-        || host_address.is_some()
+        || cli.source.is_some()
+        || cli.load_save.is_some()
+        || cli.host_address.is_some()
     {
         let (core, lease) = make_core()?;
         let (host, io, resume, local_mods) =
-            sc_server::server::start_local_with_lock(core, host_address, lease, &Default::default())?;
+            sc_server::server::start_local_with_lock(core, cli.host_address, lease, &Default::default())?;
         client::Client::connect_local(host, io, None, resume, local_mods)?
     } else {
         (client::Client::dormant(), client::Welcome::menu())
@@ -2262,7 +1999,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         if capture_i18n {
             Some("en-US")
         } else {
-            locale.as_deref()
+            cli.locale.as_deref()
         },
         if capture_i18n {
             None
@@ -2281,7 +2018,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut game = Session::from_welcome(&welcome);
     game.allow_intro =
-        connection.connected && !movement_course && connect_address.is_none() && source.is_none();
+        connection.connected && !movement_course && cli.connect_address.is_none() && cli.source.is_none();
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     {
         game.sound = false;
@@ -2302,11 +2039,11 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         game.clothing_open = true;
     }
     let resource_packs =
-        asset_pack::ResourcePacks::discover(&assets, presentation_pack, &save_root, &client_options)?;
-    let mut browser = world_menu::Browser::new(save_root, host_address);
-    if let Some(address) = connect_address {
+        asset_pack::ResourcePacks::discover(&assets, cli.presentation_pack, &save_root, &client_options)?;
+    let mut browser = world_menu::Browser::new(save_root, cli.host_address);
+    if let Some(address) = cli.connect_address {
         game.page = Page::Worlds;
-        browser.connect(address, player_name)?;
+        browser.connect(address, cli.player_name)?;
     }
     if connection.connected && !capture_pause_menu {
         browser.begin_entry(&mut game);
@@ -2380,7 +2117,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || capture_server_entry
         || capture_server_setup.is_some()
         || capture_entry_readiness;
-    let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || precache_icons);
+    let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || cli.precache_icons);
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
     asset_pack::install_with_mods(
@@ -2521,7 +2258,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             body_fire: light_body,
             campfire: add_campfire_fuel,
         })
-        .insert_resource(item_icons::Precache(precache_icons))
+        .insert_resource(item_icons::Precache(cli.precache_icons))
         .insert_resource(world)
         .insert_resource(catalog)
         .insert_resource(blast_sounds)
@@ -2593,9 +2330,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                         title: ui::APP_TITLE.into(),
                         resolution,
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
-                        present_mode: present_mode.unwrap_or(profile.present),
+                        present_mode: cli.present_mode.unwrap_or(profile.present),
                         #[cfg(not(all(target_os = "android", feature = "android-profile")))]
-                        present_mode: present_mode
+                        present_mode: cli.present_mode
                             .unwrap_or_else(|| client_options.present_mode()),
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
                         desired_maximum_frame_latency: Some(profile.latency),

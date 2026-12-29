@@ -85,10 +85,8 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
 };
-#[cfg(all(feature = "client", not(target_os = "android")))]
-use directories::ProjectDirs;
 #[cfg(feature = "client")]
-use std::path::PathBuf;
+mod client_args;
 
 
 
@@ -152,90 +150,13 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(feature = "client", not(feature = "validation")))]
 fn run_game() -> Result<(), Box<dyn std::error::Error>> {
-    let mut explicit_seed = None;
-    let mut flat = false;
-    let mut survival = true;
-    let mut ui_scale = None;
-    let mut requested_mode = None;
-    let mut requested_name = None;
-    let mut requested_respawn = None;
-    let mut requested_mechanics = None;
-    let mut requested_friendly_fire = None;
-    let mut load_save = None;
-    let mut play = false;
-    let mut source = None;
-    let mut server_address: Option<std::net::SocketAddr> = None;
-    let mut admin = dedicated::AdminSource::default();
-    let mut host_address = None;
-    let mut connect_address = None;
-    let mut server_ticks: Option<u64> = None;
-    let mut disable_natural_spawning = false;
-    let mut player_name = String::from("Player");
-    let mut locale = None;
-    let mut save_directory = None;
-    let mut assets_override = None;
-    let mut presentation_pack = None;
-    let mut precache_icons = false;
-    let mut present_mode = None;
+    let mut cli = client_args::ClientArgs::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if cli.consume(&arg, &mut args)? {
+            continue;
+        }
         match arg.as_str() {
-            "--seed" => {
-                explicit_seed = Some(args.next().ok_or("Missing value for --seed")?.parse()?);
-            }
-            "--flat" => flat = true,
-            "--creative" => survival = false,
-            "--survival" => survival = true,
-            "--mode" => {
-                let raw = args.next().ok_or("Missing value for --mode")?;
-                requested_mode = Some(world_rules::Mode::parse(&raw)?);
-            }
-            "--world-name" => {
-                requested_name = Some(args.next().ok_or("Missing value for --world-name")?)
-            }
-            "--adventure-respawn" | "--respawn" => {
-                requested_respawn = Some(args.next().ok_or("Missing value for --adventure-respawn")?.parse()?)
-            }
-            "--survival-mechanics" | "--mechanics" => {
-                requested_mechanics = Some(args.next().ok_or("Missing value for --survival-mechanics")?.parse()?)
-            }
-            "--friendly-fire" => {
-                requested_friendly_fire = Some(args.next().ok_or("Missing value for --friendly-fire")?.parse()?)
-            }
-            "--play" => play = true,
-            "--load-save" => {
-                load_save = Some(PathBuf::from(args.next().ok_or("Missing value for --load-save")?))
-            }
-            "--save-dir" => {
-                save_directory = Some(PathBuf::from(args.next().ok_or("Missing value for --save-dir")?))
-            }
-            "--assets" => {
-                assets_override = Some(PathBuf::from(args.next().ok_or("Missing value for --assets")?))
-            }
-            "--asset-pack" => {
-                presentation_pack = Some(PathBuf::from(args.next().ok_or("Missing value for --asset-pack")?))
-            }
-            "--world" | "--source" => {
-                source = Some(regions::SourceWorld::open(&PathBuf::from(
-                    args.next().ok_or("Missing world directory")?,
-                ))?)
-            }
-            "--admin-password" | "--admin-password-file" => {
-                admin.set(&arg, args.next().ok_or("Missing admin password or file")?)?;
-            }
-            "--server" => server_address = Some(args.next().ok_or("Missing value for --server")?.parse()?),
-            "--host" => host_address = Some(args.next().ok_or("Missing value for --host")?.parse()?),
-            "--connect" => connect_address = Some(args.next().ok_or("Missing value for --connect")?.parse()?),
-            "--server-ticks" => server_ticks = Some(args.next().ok_or("Missing value for --server-ticks")?.parse()?),
-            "--no-natural-spawns" | "--no-natural-spawning" => disable_natural_spawning = true,
-            "--name" => player_name = args.next().ok_or("Missing value for --name")?,
-            "--locale" => locale = Some(args.next().ok_or("Missing value for --locale")?),
-            "--ui-scale" => ui_scale = Some(args.next().ok_or("Missing value for --ui-scale")?.parse()?),
-            "--precache-item-icons" | "--precache-icons" => precache_icons = true,
-            "--present-mode" => {
-                let raw = args.next().ok_or("Missing value for --present-mode")?;
-                present_mode = Some(parse_present_mode(&raw)?);
-            }
             "--help" | "-h" => {
                 println!(
                     "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--mode MODE] [--world DIRECTORY] [--load-save FILE] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE] [--ui-scale SCALE] [--present-mode {PRESENT_MODE_VALUES}]\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME] [--server-ticks N]\n  --no-natural-spawns  --precache-item-icons"
@@ -245,154 +166,57 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("Unknown argument: {other}").into()),
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let server_address = admin.for_server(server_address)?;
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     let profile = {
         let profile = android_profile::Settings::load()?;
-        load_save = Some(profile.save.clone());
-        play = true;
+        cli.load_save = Some(profile.save.clone());
+        cli.play = true;
         profile
     };
-    let assets = if let Some(path) = assets_override {
-        path.canonicalize()?
-    } else {
-        dedicated::find_assets()?
-    };
-    let load_config = load_save
-        .as_deref()
-        .map(sc_sim::world_extensions::saved_config)
-        .transpose()?;
-    let mut seed = explicit_seed.unwrap_or(9217u32);
-    if let Some(config) = &load_config {
-        seed = config.seed;
-        flat = config.flat;
-        survival = config.survival;
-    }
-    let imported_rules = source
-        .as_ref()
-        .map(|s: &regions::SourceWorld| world_rules::import_rules(&s.path))
-        .transpose()?;
-    if let Some(rules) = &imported_rules {
-        survival = rules.mode != world_rules::Mode::Creative;
-    }
-    #[cfg(target_os = "android")]
-    let (config_root, default_save) = {
-        let files = bevy::android::ANDROID_APP
-            .get()
-            .and_then(|activity| activity.internal_data_path())
-            .ok_or("Cannot locate app storage")?;
-        (files.join("config"), Some(files))
-    };
-    #[cfg(not(target_os = "android"))]
-    let (config_root, default_save) = (
-        ProjectDirs::from("", "julyfun", "SurvivalcraftBevy")
-            .ok_or("Cannot locate config directory")?
-            .config_dir()
-            .to_owned(),
-        directories::UserDirs::new().map(|user| {
-            user.document_dir()
-                .map_or_else(|| user.home_dir().join("Documents"), ToOwned::to_owned)
-                .join("SurvivalcraftBevy")
-        }),
-    );
-    let save_root = save_directory
-        .clone()
-        .or(default_save)
-        .ok_or("Cannot locate Documents; specify --save-dir")?;
+    cli.validate()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let server_address = std::mem::take(&mut cli.admin).for_server(cli.server_address)?;
+    let assets = cli.assets()?;
+    let (config_root, save_root) = cli.directories()?;
     let mut catalog = catalog::Catalog::load(&assets)?;
-    let save_name = if let Some(ref src) = source {
-        seed = src.seed;
-        flat = src.flat;
-        dedicated::import_save_name(src)
-    } else {
-        format!("{}-{seed}", if flat { "flat" } else { "continent" })
-    };
-    let save_prefix = requested_mode.map_or_else(
-        || if survival { "survival".to_owned() } else { "creative".to_owned() },
-        |m| m.name().to_ascii_lowercase(),
-    );
-    let save_path = save_root.join(format!("{save_prefix}-{save_name}.json"));
-    if [server_address.is_some(), host_address.is_some(), connect_address.is_some()]
-        .into_iter()
-        .filter(|v| *v)
-        .count()
-        > 1
-    {
-        return Err("Choose only one of --server, --host or --connect".into());
-    }
-    let options_path = save_directory
-        .as_ref()
-        .map_or_else(|| config_root.join("client-options.json"), |p| p.join("client-options.json"));
-    let client_options = client_options::Options::load(&options_path)?
-        .with_view_distance(config_root.join("view-distance.json"));
-    let ui_scale = ui_scale.unwrap_or_else(|| client_options.ui_scale());
-    let rule_overrides = dedicated::RuleOverrides {
-        mode: requested_mode,
-        name: requested_name,
-        respawn: requested_respawn,
-        mechanics: requested_mechanics,
-        friendly_fire: requested_friendly_fire,
-    };
-    let make_core = || {
-        let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
-            natural_spawning: true,
-            seed,
-            flat,
-            survival,
-            save: save_path.with_extension("server.json"),
-            source: source.as_ref().map(|s| s.path.clone()),
-        });
-        let core_catalog = catalog::Catalog::load(&assets).map_err(|e| e.to_string())?;
-        config.natural_spawning = !disable_natural_spawning;
-        let (mut core, lease) = dedicated::open_world(config, core_catalog, load_config.is_some())?;
-        rule_overrides.apply(&mut core, imported_rules.as_ref(), true)?;
-        Ok::<_, String>((core, lease))
-    };
+    let client_options = cli.options(&config_root)?;
+    let ui_scale = cli.ui_scale.unwrap_or_else(|| client_options.ui_scale());
+    let make_core = || cli.open_world(&assets, &save_root, None);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((address, admin)) = server_address {
-        if source.is_none()
-            && load_config.is_none()
-            && rule_overrides.is_empty()
-            && !flat
-            && survival
-            && explicit_seed.is_none()
-        {
+        if cli.lobby() {
             let save = save_root.join("dedicated.server.json");
             dedicated::run_lobby(
                 save,
                 address,
                 catalog,
-                !disable_natural_spawning,
-                server_ticks,
+                !cli.disable_natural_spawning,
+                cli.server_ticks,
                 admin,
             )?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
-        dedicated::run_world(core, lease, address, server_ticks, admin)?;
+        dedicated::run_world(core, lease, address, cli.server_ticks, admin)?;
         return Ok(());
-    }
-    if server_ticks.is_some() {
-        return Err("--server-ticks requires --server".into());
     }
     clothing_view::geometry()?;
     hit_particles::font()?;
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
     let task_pools = init_task_pools();
-    let (connection, welcome) = if connect_address.is_some() {
+    let (connection, welcome) = if cli.connect_address.is_some() {
         (client::Client::dormant(), client::Welcome::menu())
-    } else if play || source.is_some() || load_config.is_some() || host_address.is_some() {
+    } else if cli.play || cli.source.is_some() || cli.load_save.is_some() || cli.host_address.is_some() {
         let (core, lease) = make_core()?;
         let (host, io, resume, local_mods) =
-            sc_server::server::start_local_with_lock(core, host_address, lease, &Default::default())?;
+            sc_server::server::start_local_with_lock(core, cli.host_address, lease, &Default::default())?;
         client::Client::connect_local(host, io, None, resume, local_mods)?
     } else {
         (client::Client::dormant(), client::Welcome::menu())
     };
     let language_preference = config_root.join("client-settings.json");
-    let mut locale = crate::plugins::locale(locale.as_deref(), Some(&language_preference))?;
+    let mut locale = crate::plugins::locale(cli.locale.as_deref(), Some(&language_preference))?;
     let mod_assets = asset_pack::ModAssetRoots::default();
     if connection.connected {
         world_session::apply_welcome_mods(
@@ -403,7 +227,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     let mut game = Session::from_welcome(&welcome);
-    game.allow_intro = connection.connected && connect_address.is_none() && source.is_none();
+    game.allow_intro = connection.connected && cli.connect_address.is_none() && cli.source.is_none();
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     {
         game.sound = false;
@@ -416,15 +240,15 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         ..default()
     };
     let position = Vec3::from_array(welcome.you.position);
-    if play && connection.connected {
+    if cli.play && connection.connected {
         game.resume();
     }
     let resource_packs =
-        asset_pack::ResourcePacks::discover(&assets, presentation_pack, &save_root, &client_options)?;
-    let mut browser = world_menu::Browser::new(save_root, host_address);
-    if let Some(address) = connect_address {
+        asset_pack::ResourcePacks::discover(&assets, cli.presentation_pack, &save_root, &client_options)?;
+    let mut browser = world_menu::Browser::new(save_root, cli.host_address);
+    if let Some(address) = cli.connect_address {
         game.page = Page::Worlds;
-        browser.connect(address, player_name)?;
+        browser.connect(address, cli.player_name)?;
     }
     if connection.connected {
         browser.begin_entry(&mut game);
@@ -446,7 +270,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(browser)
         .insert_resource(connection)
         .insert_resource(game)
-        .insert_resource(item_icons::Precache(precache_icons))
+        .insert_resource(item_icons::Precache(cli.precache_icons))
         .insert_resource(world)
         .insert_resource(catalog)
         .insert_resource(blast_sounds)
@@ -463,9 +287,9 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                         title: ui::APP_TITLE.into(),
                         resolution,
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
-                        present_mode: present_mode.unwrap_or(profile.present),
+                        present_mode: cli.present_mode.unwrap_or(profile.present),
                         #[cfg(not(all(target_os = "android", feature = "android-profile")))]
-                        present_mode: present_mode
+                        present_mode: cli.present_mode
                             .unwrap_or_else(|| client_options.present_mode()),
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
                         desired_maximum_frame_latency: Some(profile.latency),
