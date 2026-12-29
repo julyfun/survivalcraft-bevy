@@ -138,11 +138,24 @@ fn connected_body_and_stale_chunk_revision_block_resident_mining() {
         ..Default::default()
     };
     core.simulation
-        .configure_player(owner, |actor| actor.input = input(revision))
+        .configure_player(owner, |actor| {
+            actor.input = Input {
+                fire_weapon: true,
+                dig: false,
+                ..input(revision)
+            };
+        })
         .unwrap();
     assert!(matches!(
         core.simulation.resolve_interaction(owner, false).unwrap(),
         Resolution::Melee(request) if request.target == BodyId::Player(peer)
+    ));
+    core.simulation
+        .configure_player(owner, |actor| actor.input = input(revision))
+        .unwrap();
+    assert!(matches!(
+        core.simulation.resolve_interaction(owner, false).unwrap(),
+        Resolution::Done
     ));
     core.disconnect(peer);
     // Update the revision before the owner has established a held-dig anchor.

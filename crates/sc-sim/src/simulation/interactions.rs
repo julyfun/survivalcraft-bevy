@@ -2,7 +2,7 @@
 use super::{entities::*, *};
 use sc_world::{
     electric_parameter::{Kind, Parameter},
-    protocol::ServerMessage,
+    protocol::{ActionRay, ServerMessage},
     raycast::{self, Mode},
     terrain::{RayHit, key},
 };
@@ -13,8 +13,8 @@ struct Context {
     pub eye: Vec3,
     pub direction: Vec3,
     pub touch: bool,
+    pub attack: bool,
     pub dig: bool,
-    pub use_item: bool,
     pub dig_blocked: bool,
     pub target: Option<sc_world::protocol::Target>,
     dig_target: Option<DigAnchor>,
@@ -56,7 +56,7 @@ pub(crate) fn eye_forward(yaw: f32, pitch: f32) -> Vec3 {
 }
 
 fn prepare(
-    In(id): In<PlayerId>,
+    In((id, survival)): In<(PlayerId, bool)>,
     identities: Res<Identities>,
     clock: Res<timeflow::WorldTime>,
     mut players: Query<PlayerData>,
@@ -69,10 +69,14 @@ fn prepare(
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
     let held = equipment.inventory.item(usize::from(values.selected));
-    let dig = controller.input.dig
-        && !held.is_some_and(|value| {
-            sc_world::plugin_items::has_attachment(value) || sc_world::slash::machete(value)
-        });
+    let input = &controller.input;
+    let center = matches!(input.action_ray, ActionRay::Center(_));
+    let weapon = held.is_some_and(|value| {
+        sc_world::plugin_items::has_attachment(value) || sc_world::slash::machete(value)
+    });
+    let attack = input.fire_weapon && !weapon;
+    let dig = input.dig && !attack && (center || !weapon);
+    let legacy_attack = dig && !center && (survival || input.action_ray.is_touch());
     if !dig || life.health <= 0. {
         actions.dig_target = None;
     }
@@ -83,26 +87,28 @@ fn prepare(
         projection.0.mining = None;
         return Ok(None);
     }
-    if !dig
+    if !legacy_attack
         && let Some(combat) = actions.combat.as_mut()
     {
         combat.dig_blocked = false;
     }
-    if life.health <= 0. || (!dig && !controller.input.use_item) {
+    if life.health <= 0. || (!dig && !input.use_item && !attack) {
         projection.0.mining = None;
         return Ok(None);
+    }
+    if attack {
+        actions.miner.cell = None;
+        actions.miner.poke(false);
     }
     Ok(Some(Context {
         player: id,
         held,
         eye: Vec3::from_array(projection.0.position),
-        direction: controller.input.action_direction.map_or_else(
-            || eye_forward(values.yaw, values.pitch),
-            Vec3::from_array,
-        ),
-        touch: controller.input.action_direction.is_some(),
+        direction: controller.input.action_ray.direction()
+            .unwrap_or_else(|| eye_forward(values.yaw, values.pitch)),
+        touch: input.action_ray.is_touch(),
+        attack: attack || legacy_attack,
         dig,
-        use_item: controller.input.use_item,
         dig_blocked: actions.combat.as_ref().is_some_and(|c| c.dig_blocked),
         target: controller.input.target.clone(),
         dig_target: actions.dig_target.clone(),
@@ -319,7 +325,7 @@ fn resolve_interaction(
     survival: bool,
 ) -> Result<Resolution, String> {
     let Some(context) = world
-        .run_system_cached_with(prepare, player)
+        .run_system_cached_with(prepare, (player, survival))
         .map_err(|e| format!("Interaction admission system failed: {e}"))??
     else {
         return Ok(Resolution::Done);
@@ -332,17 +338,20 @@ fn resolve_interaction(
         nearest,
     };
     let a = &cursor.context;
-    if a.dig {
+    if a.attack {
         if let Some(request) = cursor.melee(world.resource::<Terrain>()) {
             return Ok(Resolution::Melee(request));
         }
+        if !a.dig {
+            return Ok(Resolution::Done);
+        }
+    }
+    if a.dig {
         if a.dig_blocked {
             run_edit(world, player, Edit::ClearMiner)?;
             return Ok(Resolution::Done);
         }
-    } else if a.use_item
-        && let Some(item) = a.held
-    {
+    } else if let Some(item) = a.held {
         match item & 1023 {
             160 => return Ok(Resolution::Whistle(a.eye)),
             110 | 245 | 251 | 252 => {
@@ -406,7 +415,7 @@ fn resolve_block_interaction(world: &mut World, cursor: Cursor) -> Result<Resolu
     let matches = raycast::is_match(a.held);
     let mode = raycast::block_mode(a.held, a.dig);
     let (hit, body_hit) = cursor.select(world.resource::<Terrain>(), mode);
-    if body_hit && a.use_item && !a.dig && let Some((target, _)) = cursor.nearest {
+    if body_hit && !a.dig && let Some((target, _)) = cursor.nearest {
         if a.held.is_some_and(|v| v & 1023 == 158) {
             return Ok(Resolution::Saddle(target));
         }
@@ -508,7 +517,7 @@ impl AuthorityWorld {
         let ParameterEdit { player, target, parameter } = *request;
         let actor = self.player(player).ok_or("Unknown player")?;
         let eye = Vec3::from_array(actor.view.position);
-        let direction = eye_forward(actor.view.yaw, actor.view.pitch);
+        let direction = actor.input.action_ray.center_or(eye_forward(actor.view.yaw, actor.view.pitch));
         let reach = 15.;
         let nearest =
             nearest_body(&self.world, player, eye, direction, reach).map(|(_, distance)| distance);
@@ -565,7 +574,7 @@ impl AuthorityWorld {
         let p = IVec3::from_array(bench.cell);
 
         let eye = Vec3::from_array(actor.view.position);
-        let forward = eye_forward(actor.view.yaw, actor.view.pitch);
+        let forward = actor.input.action_ray.center_or(eye_forward(actor.view.yaw, actor.view.pitch));
         let center = p.as_vec3() + Vec3::splat(0.5);
         let reach = raycast::reach(survival);
         let sees = |direction: Vec3| {

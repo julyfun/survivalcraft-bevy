@@ -316,10 +316,11 @@ fn resolve(
     game: &Session,
 ) -> Option<Editor> {
     let fallback = || held(game.selected, game.inventory.slot(game.selected));
+    let direction = client.input.action_ray.center_or(*camera.forward());
     let Some(hit) = sc_world::raycast::cast(
         world,
         camera.translation,
-        *camera.forward(),
+        direction,
         sc_world::raycast::Mode::Digging,
         3.,
     )
@@ -337,7 +338,7 @@ fn resolve(
     let nearest = crate::player_input::bodies(client, catalog)
         .filter_map(|b| {
             let (min, max) = b.bounds();
-            sc_world::raycast::body_distance(camera.translation, *camera.forward(), min, max, 3.)
+            sc_world::raycast::body_distance(camera.translation, direction, min, max, 3.)
         })
         .min_by(f32::total_cmp);
     if sc_world::raycast::select(Some(hit), nearest).0.is_none() {

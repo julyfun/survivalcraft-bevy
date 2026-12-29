@@ -7,7 +7,7 @@ pub mod lighting;
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 93;
+pub const VERSION: u32 = 94;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -60,15 +60,47 @@ pub struct Target {
     pub revision: u64,
 }
 
+/// The authority supplies the eye position. Only touch taps can turn use into melee.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub enum ActionRay {
+    #[default]
+    View,
+    Center([f32; 3]),
+    Touch([f32; 3]),
+}
+
+impl ActionRay {
+    fn is_view(&self) -> bool {
+        matches!(self, Self::View)
+    }
+
+    pub fn direction(self) -> Option<bevy::math::Vec3> {
+        match self {
+            Self::View => None,
+            Self::Center(d) | Self::Touch(d) => Some(d.into()),
+        }
+    }
+
+    pub fn center_or(self, forward: bevy::math::Vec3) -> bevy::math::Vec3 {
+        match self {
+            Self::Center(d) => d.into(),
+            _ => forward,
+        }
+    }
+
+    pub fn is_touch(self) -> bool {
+        matches!(self, Self::Touch(_))
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     #[serde(default)]
     pub prediction_frame: u64,
     pub target: Option<Target>,
-    /// World-space direction through the contact point. The authority supplies the eye position.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_direction: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "ActionRay::is_view")]
+    pub action_ray: ActionRay,
     pub axes: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,

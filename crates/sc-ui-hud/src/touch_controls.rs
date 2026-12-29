@@ -10,7 +10,7 @@ use bevy::{
     window::{PrimaryWindow, WindowFocused},
 };
 
-const HOLD_SECONDS: f64 = 0.2;
+pub(crate) const HOLD_SECONDS: f64 = 0.2;
 const DRAG_DISTANCE: f32 = 8.;
 const PAD_SIZE: f32 = 34.;
 const PAD_LABEL_SIZE: f32 = 9.77;
@@ -49,7 +49,7 @@ pub struct State {
     look: Vec2,
     jump: bool,
     place: Option<Vec2>,
-    dig_pressed: bool,
+    dig_pressed: Option<Vec2>,
 }
 
 #[derive(Default)]
@@ -72,17 +72,22 @@ pub fn touch_unit(window: Option<&Window>) -> f32 {
 }
 
 impl State {
+    pub(crate) fn cancel_view(&mut self) {
+        self.contacts.retain(|c| c.zone != Zone::View);
+    }
+
     pub fn frame(&mut self, enabled: bool, move_sensitivity: f32, unit: f32) -> Frame {
         if !enabled {
             *self = Self::default();
             return Frame::default();
         }
         let mut frame = Frame {
+            movement: Vec2::ZERO,
             look: std::mem::take(&mut self.look),
             jump: std::mem::take(&mut self.jump),
             place: self.place.take(),
-            dig_pressed: std::mem::take(&mut self.dig_pressed),
-            ..Default::default()
+            dig_pressed: self.dig_pressed.is_some(),
+            dig: self.dig_pressed.take(),
         };
         let radius = sc_client::sensitivity::touch_move_radius(move_sensitivity);
         for contact in &self.contacts {
@@ -135,6 +140,7 @@ fn press(
 
 pub fn read(
     mut pointers: MessageReader<PointerInput>,
+    touches: Res<crate::ui::touch_targets::Touches>,
     mut focus: MessageReader<WindowFocused>,
     time: Res<Time<Real>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -146,23 +152,25 @@ pub fn read(
     }
     let drag_distance = DRAG_DISTANCE * touch_unit(window.as_deref().copied());
     let now = time.elapsed_secs_f64();
-    for input in pointers.read() {
+    let release = PointerAction::Release(PointerButton::Primary);
+    let events = pointers.read().map(|e| (e.pointer_id, &e.action, e.location.position));
+    let deferred = touches.deferred_releases().map(|(id, pos)| (id, &release, pos));
+    for (id, action, position) in events.chain(deferred) {
         let Some(index) = state
             .contacts
             .iter()
-            .position(|contact| contact.id == input.pointer_id)
+            .position(|contact| contact.id == id)
         else {
             continue;
         };
         let contact = &mut state.contacts[index];
         if !contact.started {
             contact.started =
-                matches!(input.action, PointerAction::Press(button) if button == contact.button);
+                matches!(*action, PointerAction::Press(button) if button == contact.button);
             continue;
         }
-        match input.action {
+        match *action {
             PointerAction::Move { .. } => {
-                let position = input.location.position;
                 let drag = position - contact.origin;
                 if !contact.dragged && drag.length_squared() > drag_distance * drag_distance {
                     contact.dragged = true;
@@ -174,10 +182,14 @@ pub fn read(
                 contact.last = position;
             }
             PointerAction::Release(button) if button == contact.button => {
-                if !contact.dragged && !contact.digging && now - contact.start < HOLD_SECONDS {
+                if !contact.dragged && !contact.digging
+                    && position.distance_squared(contact.origin) <= drag_distance * drag_distance
+                {
+                    let tap = now - contact.start < HOLD_SECONDS;
                     match contact.zone {
-                        Zone::View => state.place = Some(input.location.position),
-                        Zone::Move | Zone::Look => state.jump = true,
+                        Zone::View if tap => state.place = Some(position),
+                        Zone::View => state.dig_pressed = Some(position),
+                        Zone::Move | Zone::Look => state.jump |= tap,
                     }
                 }
                 state.contacts.swap_remove(index);
@@ -195,7 +207,7 @@ pub fn read(
             && now - contact.start >= HOLD_SECONDS
         {
             contact.digging = true;
-            state.dig_pressed = true;
+            state.dig_pressed = Some(contact.last);
         }
     }
 }

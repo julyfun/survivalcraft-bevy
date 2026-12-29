@@ -15,7 +15,6 @@ pub struct State {
     sleep_progress: f32,
     eye: Option<Transform>,
     retraction: f32,
-    pub aim_distance: f32,
 }
 impl State {
     pub fn external_eye(&self) -> Option<Transform> {
@@ -44,21 +43,22 @@ const ARM: Vec3 = Vec3::new(1.26, 0.48, 2.7);
 const FOCUS: f32 = 4.;
 
 impl State {
-    pub fn view(&self, eye: Transform) -> Transform {
+    pub fn view(&mut self, eye: Transform, world: &Terrain) -> Transform {
+        let delta = eye.rotation * ARM;
+        let clear = sc_world::locomotion::sweep_fraction(world, eye.translation, delta, 0.21);
+        self.retraction = self.retraction.max(1. - clear);
         if (1. - self.retraction) * ARM.length() < 0.72 {
             return eye;
         }
         let target = eye.translation + eye.forward() * FOCUS;
-        Transform::from_translation(eye.translation + eye.rotation * ARM * (1. - self.retraction))
+        Transform::from_translation(eye.translation + delta * (1. - self.retraction))
             .looking_at(target, Vec3::Y)
     }
 
     fn follow(&mut self, camera: &mut Transform, world: &Terrain, dt: f32) {
-        let delta = camera.rotation * ARM;
-        let clear = sc_world::locomotion::sweep_fraction(world, camera.translation, delta, 0.21);
-        // Retract immediately, then let the camera move back out gradually.
-        self.retraction = (self.retraction - 3. * dt).max(1. - clear);
-        let view = self.view(*camera);
+        let view = self.view(*camera, world);
+        // Relax once for the next frame, after both picking and presentation.
+        self.retraction = (self.retraction - 3. * dt).max(0.);
         if view.translation != camera.translation {
             self.eye = Some(*camera);
             *camera = view;
@@ -153,6 +153,7 @@ fn shoulder_keeps_focus_and_recovers_from_obstructions() {
     assert!(bob.external_eye().is_none());
     assert_eq!(camera, eye);
     world.edit(wall, 0);
+    bob.follow(&mut camera, &world, 0.1);
     bob.follow(&mut camera, &world, 0.1);
     assert!(bob.external_eye().is_some());
     assert!(camera.translation.z < 2.);

@@ -704,12 +704,7 @@ fn update_scoped(
                     standing,
                     pawn.body.crouch,
                 );
-                let direction = Quat::from_euler(
-                    EulerRot::YXZ,
-                    pawn.values.yaw,
-                    pawn.values.pitch,
-                    0.,
-                ) * Vec3::NEG_Z;
+                let direction = aim_direction(pawn);
                 let c = weapon_context(pawn, item, Phase::Completed, direction, runtime);
                 let bounds = pawn.body.bounds();
                 let mut launch_context = Launch {
@@ -768,6 +763,11 @@ fn update_scoped(
     }
     Ok(zoom_steps > 0 || fire_weapon)
 }
+fn aim_direction(pawn: &Pawn<'_>) -> Vec3 {
+    let forward = interactions::eye_forward(pawn.values.yaw, pawn.values.pitch);
+    pawn.controller.input.action_ray.center_or(forward)
+}
+
 fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String> {
     let aim = pawn.controller.input.aim;
     let held = aim || pawn.controller.input.aim_started;
@@ -836,8 +836,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
         return Ok(true);
     }
     pawn.actions.weapon.binding = Some((selected, item));
-    let direction =
-        Quat::from_euler(EulerRot::YXZ, pawn.values.yaw, pawn.values.pitch, 0.) * Vec3::NEG_Z;
+    let direction = aim_direction(pawn);
     pawn.actions.weapon.direction = direction;
     if call(pawn, Phase::InProgress, direction, runtime)? {
         let (last, random) = pawn

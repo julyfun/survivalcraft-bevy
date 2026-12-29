@@ -45,9 +45,9 @@ pub fn update(
     game: Res<Session>,
     options: Res<sc_client::options::Options>,
     scale: Res<UiScale>,
-    camera: Single<(&Camera, &Transform, &Player)>,
+    camera: Single<(&Camera, &Transform), With<Player>>,
     mut sights: Single<(&mut Node, &mut Visibility), With<Sights>>,
-    mut crosshair: Query<(&mut Visibility, &mut UiTransform), CrosshairFilter>,
+    mut crosshair: Query<&mut Visibility, CrosshairFilter>,
 ) {
     let scoped = client.active_scope(&game).is_some();
     let active = if scoped {
@@ -58,37 +58,30 @@ pub fn update(
             .as_ref()
             .filter(|a| game.playing && game.health > 0. && a.slot as usize == game.selected)
     };
-    let global = GlobalTransform::from(*camera.1);
-    let eye = camera.2.bob.external_eye();
-    for (mut c, mut transform) in &mut crosshair {
-        let offset = eye
-            .and_then(|eye| {
-                let point = eye.translation + eye.forward() * camera.2.bob.aim_distance;
-                let pixel = camera.0.world_to_viewport(&global, point).ok()?;
-                Some((pixel - camera.0.logical_viewport_size()? * 0.5) / scale.0)
-            })
-            .unwrap_or_default();
-        // A write invalidates layout and stacking for the entire UI.
-        let translation = Val2::px(offset.x, offset.y);
-        if transform.translation != translation {
-            transform.translation = translation;
-        }
-        *c = if options.controls == sc_client::options::Controls::Mouse
-            && !scoped
-            && active.is_none()
-            && game.world_hud_visible()
-        {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+    for mut c in &mut crosshair {
+        c.set_if_neq(
+            if (options.controls == sc_client::options::Controls::Mouse || game.external_camera())
+                && !scoped
+                && active.is_none()
+                && game.world_hud_visible()
+            {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
     let Some(aim) = active else {
         *sights.1 = Visibility::Hidden;
         return;
     };
-    let direction = Vec3::from_array(aim.direction);
-    let origin = eye.unwrap_or(*camera.1).translation;
+    let direction = if game.external_camera() {
+        *camera.1.forward()
+    } else {
+        Vec3::from_array(aim.direction)
+    };
+    let global = GlobalTransform::from(*camera.1);
+    let origin = camera.1.translation;
     let Some(center) = camera
         .0
         .world_to_viewport(&global, origin + direction * 50.)
@@ -106,39 +99,14 @@ pub fn update(
     // virtual root units. UiScale already incorporates the window DPI.
     let size = 2. * center.distance(edge) / scale.0;
     let center = center / scale.0;
-    sights.0.width = Val::Px(size);
-    sights.0.height = Val::Px(size);
-    sights.0.left = Val::Px(center.x - size / 2.);
-    sights.0.top = Val::Px(center.y - size / 2.);
+    let left = Val::Px(center.x - size / 2.);
+    let top = Val::Px(center.y - size / 2.);
+    let size = Val::Px(size);
+    if sights.0.width != size || sights.0.left != left || sights.0.top != top {
+        sights.0.width = size;
+        sights.0.height = size;
+        sights.0.left = left;
+        sights.0.top = top;
+    }
     *sights.1 = Visibility::Visible;
-}
-
-#[test]
-fn crosshair_recenters_once_when_returning_to_first_person() {
-    let mut app = App::new();
-    app.insert_resource(Client::dormant())
-        .insert_resource(Session::from_welcome(&sc_client::client::Welcome::menu()))
-        .init_resource::<sc_client::options::Options>()
-        .init_resource::<UiScale>()
-        .add_systems(Update, update);
-    app.world_mut()
-        .spawn((Player::default(), Camera::default()));
-    app.world_mut().spawn((Sights, Node::default()));
-    let id = app
-        .world_mut()
-        .spawn((
-            sc_client::bridge::Crosshair,
-            Node::default(),
-            UiTransform::from_translation(Val2::px(32., -8.)),
-        ))
-        .id();
-    let last_change = |app: &App| {
-        let transform = app.world().entity(id).get_ref::<UiTransform>().unwrap();
-        assert_eq!(transform.translation, Val2::px(0., 0.));
-        transform.last_changed()
-    };
-    app.update();
-    let centered = last_change(&app);
-    app.update();
-    assert_eq!(last_change(&app), centered);
 }

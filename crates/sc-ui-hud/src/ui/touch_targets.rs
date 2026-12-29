@@ -104,7 +104,7 @@ impl Contact {
 }
 
 #[derive(Resource, Default)]
-struct Touches {
+pub struct Touches {
     active: HashMap<u64, Contact>,
     released: Vec<(Contact, Vec2)>,
     retired: Vec<Entity>,
@@ -112,6 +112,11 @@ struct Touches {
 }
 
 impl Touches {
+    // World gestures use the physical release frame even when UI picking needs another frame.
+    pub(crate) fn deferred_releases(&self) -> impl Iterator<Item = (PointerId, Vec2)> + '_ {
+        self.released.iter().map(|(contact, pos)| (contact.id, *pos))
+    }
+
     fn finish(
         &mut self,
         contact: Contact,

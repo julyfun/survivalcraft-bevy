@@ -332,7 +332,17 @@ pub fn action(
     dig: bool,
     survival: bool,
 ) -> Option<RayHit> {
-    let reach = reach(survival);
+    action_with_reach(world, start, dir, item, dig, reach(survival))
+}
+
+pub fn action_with_reach(
+    world: &Terrain,
+    start: Vec3,
+    dir: Vec3,
+    item: Option<u32>,
+    dig: bool,
+    reach: f32,
+) -> Option<RayHit> {
     if !dig
         && item.is_some_and(|v| v & 1023 == 90)
         && let Some(hit) = cast(world, start, dir, Mode::Gathering, reach)

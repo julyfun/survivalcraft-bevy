@@ -1,5 +1,6 @@
 //! Local player desktop & touch input handling.
 use crate::touch_controls;
+use bevy::platform::time::Instant;
 use bevy::{
     input::{
         mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -9,6 +10,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use sc_client::{Page, Player, Session, client::Client, keybindings as action, options};
+use sc_world::{protocol::ActionRay, raycast, terrain::Terrain};
 
 pub(crate) fn bodies<'a>(
     client: &'a Client,
@@ -34,22 +36,78 @@ pub(crate) fn bodies<'a>(
         }))
 }
 
-fn focus_distance(
-    client: &Client,
-    catalog: &sc_world::catalog::Catalog,
-    start: Vec3,
-    dir: Vec3,
-    limit: f32,
-) -> f32 {
-    bodies(client, catalog)
+fn center_ray(
+    eye: &Transform,
+    camera: Transform,
+    world: &Terrain,
+    bodies: impl Iterator<Item = sc_world::locomotion::Body>,
+    held: Option<u32>,
+    dig: bool,
+) -> (Vec3, Option<sc_world::terrain::RayHit>) {
+    let start = camera.translation;
+    let dir = *camera.forward();
+    let hit = raycast::action_with_reach(world, start, dir, held, dig, 15.);
+    let body = bodies
         .filter_map(|body| {
             let (min, max) = body.bounds();
-            sc_world::raycast::ray_box(start, dir, min, max)
+            raycast::ray_box(start, dir, min, max)
         })
-        .fold(limit, f32::min)
+        .min_by(f32::total_cmp);
+    let (hit, _) = raycast::select(hit, body);
+    let distance = hit.as_ref().map(|h| h.distance).or(body);
+    let Some(distance) = distance else {
+        return (dir, None);
+    };
+    let delta = start + dir * distance - eye.translation;
+    if delta.dot(*eye.forward()) <= 0. {
+        return (dir, None);
+    }
+    (delta.normalize(), hit)
 }
 
-type Controls<'w> = (
+#[derive(Default)]
+struct Click {
+    attack: bool,
+    dig: bool,
+    dig_pressed: bool,
+    use_item: bool,
+}
+
+#[derive(Default)]
+pub enum Press {
+    #[default]
+    Idle,
+    Pending(Instant),
+    Digging,
+}
+
+impl Press {
+    fn mouse_click(&mut self, mouse: &ButtonInput<MouseButton>, now: Instant) -> Click {
+        let mut click = Click {
+            use_item: mouse.just_pressed(MouseButton::Right),
+            ..default()
+        };
+        if mouse.just_pressed(MouseButton::Left) {
+            *self = Self::Pending(now);
+        }
+        if let Self::Pending(start) = self {
+            if (now - *start).as_secs_f64() >= touch_controls::HOLD_SECONDS {
+                *self = Self::Digging;
+                click.dig_pressed = true;
+            } else {
+                click.attack = mouse.just_released(MouseButton::Left);
+            }
+        }
+        if !mouse.pressed(MouseButton::Left) {
+            *self = Self::Idle;
+        }
+        click.dig = matches!(self, Self::Digging);
+        click
+    }
+}
+
+type Controls<'w, 's> = (
+    Local<'s, Press>,
     Res<'w, ButtonInput<KeyCode>>,
     Res<'w, AccumulatedMouseMotion>,
     Res<'w, AccumulatedMouseScroll>,
@@ -117,7 +175,18 @@ pub fn move_player(
     chat: Option<Res<crate::messages_ui::ChatComposer>>,
     more_chat_hover: MoreChatHover,
 ) {
-    let (keys, motion, scroll, mouse, throwables, catalog, options, touches, mut touch) = controls;
+    let (
+        mut press,
+        keys,
+        motion,
+        scroll,
+        mouse,
+        throwables,
+        catalog,
+        options,
+        touches,
+        mut contacts,
+    ) = controls;
     let focused = window.as_deref().is_none_or(|w| w.focused);
     let shortcut_keys = [KeyCode::SuperLeft, KeyCode::SuperRight, KeyCode::PrintScreen];
     let system_shortcut =
@@ -169,7 +238,7 @@ pub fn move_player(
                 && !gesture.is_some_and(|g| g.mouse_active())));
     let control =
         move_control && (touch_mode || !crate::survival_hud::pointer_requested(&game, &keys));
-    let touch = touch
+    let mut touch = contacts
         .as_mut()
         .map_or_else(touch_controls::Frame::default, |state| {
             state.frame(control && touch_mode, options.move_sensitivity, touch_unit)
@@ -236,7 +305,19 @@ pub fn move_player(
     };
     client.input.yaw = p.yaw;
     client.input.pitch = p.pitch;
-    if client.input.selected != game.selected as u8 {
+    let external = game.external_camera() && client.active_scope(&game).is_none();
+    let action_control = control && !game.map_open;
+    if client.input.selected != game.selected as u8
+        || external != matches!(client.input.action_ray, ActionRay::Center(_))
+        || !action_control
+    {
+        *press = Press::Idle;
+        if let Some(state) = contacts.as_mut() {
+            state.cancel_view();
+        }
+        touch.place = None;
+        touch.dig = None;
+        touch.dig_pressed = false;
         client.input.fire_weapon = false;
         client.input.use_item = false;
         client.dig_pressed = false;
@@ -258,40 +339,58 @@ pub fn move_player(
     }
     client.input.active =
         client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
-    let mouse_control = control && !touch_mode && !game.map_open;
-    let external = game.external_camera() && client.active_scope(&game).is_none();
-    let touch_direction = touch.dig.or(touch.place).and_then(|point| {
-        let view = (*view)?;
-        let window = window.as_deref()?;
-        let point =
-            touch_target_point(point, window.resolution.size(), view.logical_target_size()?)?;
-        let camera = if external { p.bob.view(**pos) } else { **pos };
-        let ray = view.viewport_to_world(&GlobalTransform::from(camera), point).ok()?;
-        if camera.translation == pos.translation {
-            return Some(*ray.direction);
-        }
-        // Pick from the shoulder, then validate the actual action from the eye below.
-        let start = camera.translation;
-        let hit = sc_world::raycast::action(
-            &world, start, *ray.direction, game.held(), touch.dig.is_some(), false,
-        );
-        let limit = hit.map_or(15., |hit| hit.distance);
-        let target = start + ray.direction * focus_distance(&client, catalog.as_deref()?, start, *ray.direction, limit);
-        let delta = target - pos.translation;
-        (delta.dot(*pos.forward()) > 0.).then(|| delta.normalize())
-    });
-    let touch_dig = touch.dig.is_some() && touch_direction.is_some();
+    let mouse_control = action_control && !touch_mode;
     let held = game.held();
     let scoped = held.is_some_and(sc_world::plugin_items::has_attachment);
-    let left_down = (mouse_control && mouse.pressed(MouseButton::Left)) || touch_dig;
-    let left_pressed =
-        (touch_dig && touch.dig_pressed) || (mouse_control && mouse.just_pressed(MouseButton::Left));
-    let right_pressed = (mouse_control && mouse.just_pressed(MouseButton::Right))
-        || (touch.place.is_some() && touch_direction.is_some());
+    let touch_direction = touch
+        .dig
+        .or(touch.place)
+        .filter(|_| !external)
+        .and_then(|point| {
+            let view = (*view)?;
+            let window = window.as_deref()?;
+            let point =
+                touch_target_point(point, window.resolution.size(), view.logical_target_size()?)?;
+            Some(
+                *view
+                    .viewport_to_world(&GlobalTransform::from(**pos), point)
+                    .ok()?
+                    .direction,
+            )
+        });
     let weapon_click = scoped || held.is_some_and(sc_world::slash::machete);
-    client.input.dig = !weapon_click && left_down;
-    client.dig_pressed = !weapon_click && control && (client.dig_pressed || left_pressed);
-    client.input.fire_weapon |= weapon_click && control && left_pressed;
+    let delayed = external || (!game.survival && !weapon_click);
+    if !mouse_control || !delayed {
+        *press = Press::Idle;
+    }
+    let click = if delayed && mouse_control {
+        press.mouse_click(&mouse, Instant::now())
+    } else if external {
+        let place = held.is_some_and(|item| {
+            catalog
+                .as_ref()
+                .and_then(|c| c.blocks.get(&((item & 1023) as u16)))
+                .is_some_and(|b| b.placeable)
+        });
+        Click {
+            attack: touch.place.is_some() && !place,
+            use_item: touch.place.is_some() && place,
+            dig: touch.dig.is_some(),
+            dig_pressed: touch.dig_pressed,
+        }
+    } else {
+        let down = mouse_control && mouse.pressed(MouseButton::Left)
+            || touch.dig.is_some() && touch_direction.is_some();
+        let pressed = mouse_control && mouse.just_pressed(MouseButton::Left)
+            || touch.dig_pressed && touch_direction.is_some();
+        Click {
+            attack: weapon_click && pressed,
+            dig: !weapon_click && down,
+            dig_pressed: !weapon_click && pressed,
+            use_item: mouse_control && mouse.just_pressed(MouseButton::Right)
+                || touch.place.is_some() && touch_direction.is_some(),
+        }
+    };
     client.input.jump |= (control && tapped(action::JUMP)) || touch.jump;
     client.input.view_directed_flight =
         client.view_directed_flight && keyboard_z == 0. && touch.movement.y != 0.;
@@ -299,38 +398,104 @@ pub fn move_player(
     client.input.toggle_mount |= control && tapped(action::MOUNT);
     client.input.toggle_crouch |= control && tapped(action::CROUCH);
     let weapon = !scoped && held.is_some_and(|v| sc_world::weapon_aim::supported(v, &throwables));
+    let touch_aim = !external && touch_direction.is_some() && touch.dig.is_some();
     client.input.aim =
-        weapon && (touch_dig || (mouse_control && mouse.pressed(MouseButton::Right)));
+        weapon && (touch_aim || (mouse_control && mouse.pressed(MouseButton::Right)));
     client.input.aim_started |= weapon
-        && ((touch_dig && touch.dig_pressed)
+        && ((touch_aim && touch.dig_pressed)
             || (mouse_control && mouse.just_pressed(MouseButton::Right)));
-    if scoped && right_pressed {
+    if scoped && click.use_item {
         client.input.zoom_steps = (client.input.zoom_steps + 1) % 3;
     }
-    client.input.cancel_aim |= !control;
-    client.input.use_item |= right_pressed && !scoped;
-    if !touch_mode || touch_direction.is_some() {
-        client.input.action_direction = touch_direction.map(|ray| ray.to_array());
-        let hit = sc_world::raycast::action(
-            &world,
-            pos.translation,
-            touch_direction.unwrap_or(*pos.forward()),
-            game.held(),
-            client.input.dig || client.dig_pressed,
-            game.survival,
-        );
-        if external && let Some(catalog) = catalog.as_deref() {
-            let limit = hit.as_ref().map_or(50., |h| h.distance);
-            p.bob.aim_distance = focus_distance(&client, catalog, pos.translation, *pos.forward(), limit);
-        }
-        client.input.target = hit.map(|h| sc_world::protocol::Target {
-            cell: h.cell.to_array(),
-            value: world.value(h.cell),
-            revision: client.revision(sc_world::terrain::key(h.cell)),
-        });
-    } else if !control || !(client.dig_pressed || client.input.use_item || client.input.fire_weapon)
+    client.input.cancel_aim |= !action_control;
+    // A queued pointer action owns its ray and target until the next network tick.
+    if (client.dig_pressed || client.input.use_item || client.input.fire_weapon)
+        && let Some(dir) = client.input.action_ray.direction()
     {
-        client.input.action_direction = None;
-        client.input.target = None;
+        if dir.dot(*pos.forward()) > 0. {
+            client.input.dig &= click.dig;
+            return;
+        }
+        client.dig_pressed = false;
+        client.input.use_item = false;
+        client.input.fire_weapon = false;
     }
+    client.input.dig = click.dig;
+    client.dig_pressed |= click.dig_pressed;
+    client.input.fire_weapon |= click.attack;
+    client.input.use_item |= click.use_item && !scoped && !click.attack;
+    if !external && touch_mode && touch_direction.is_none() {
+        client.input.action_ray = ActionRay::View;
+        client.input.target = None;
+        return;
+    }
+    let dig = client.input.dig || client.dig_pressed;
+    let (ray, picked) = if external {
+        let camera = p.bob.view(**pos, &world);
+        let bodies = catalog
+            .as_deref()
+            .into_iter()
+            .flat_map(|c| bodies(&client, c));
+        let (dir, picked) = center_ray(pos, camera, &world, bodies, held, dig);
+        (ActionRay::Center(dir.to_array()), picked)
+    } else {
+        let ray = touch_direction.map_or(ActionRay::View, |d| ActionRay::Touch(d.to_array()));
+        (ray, None)
+    };
+    client.input.action_ray = ray;
+    client.input.target = raycast::action(
+        &world,
+        pos.translation,
+        ray.direction().unwrap_or(*pos.forward()),
+        held,
+        dig,
+        game.survival,
+    )
+    .filter(|hit| {
+        !external || picked.is_some_and(|p| p.cell == hit.cell && (dig || p.face == hit.face))
+    })
+    .map(|hit| sc_world::protocol::Target {
+        cell: hit.cell.to_array(),
+        value: world.value(hit.cell),
+        revision: client.revision(sc_world::terrain::key(hit.cell)),
+    });
+}
+
+#[test]
+fn mouse_click_separates_attack_and_hold_even_on_the_release_frame() {
+    let start = Instant::now();
+    for (ms, released) in [(0, true), (199, true), (200, true), (201, false)] {
+        let mut press = Press::Idle;
+        let mut mouse = ButtonInput::default();
+        mouse.press(MouseButton::Left);
+        let click = press.mouse_click(&mouse, start);
+        assert!(!click.attack && !click.dig && !click.dig_pressed);
+        mouse.clear();
+        if released {
+            mouse.release(MouseButton::Left);
+        }
+        let click = press.mouse_click(&mouse, start + std::time::Duration::from_millis(ms));
+        assert_eq!(click.attack, ms < 200);
+        assert_eq!(click.dig_pressed, ms >= 200);
+        assert_eq!(click.dig, !released);
+        mouse.clear();
+        mouse.release(MouseButton::Left);
+        let click = press.mouse_click(&mouse, start + std::time::Duration::from_secs(1));
+        assert!(!click.attack && !click.dig && !click.dig_pressed);
+    }
+}
+
+#[test]
+fn center_ray_converges_on_the_near_wall_even_when_the_eye_faces_another_block() {
+    let mut world = Terrain::new(0, true);
+    let eye = Transform::from_xyz(0.8, 90.5, 0.5);
+    let camera = sc_client::walk_bob::State::default().view(eye, &world);
+    for x in 0..=1 {
+        world.edit(IVec3::new(x, 90, -1), 3);
+    }
+    let (dir, cell) = center_ray(&eye, camera, &world, std::iter::empty(), None, true);
+    let cell = cell.unwrap().cell;
+    assert_eq!(cell, IVec3::new(1, 90, -1));
+    let hit = raycast::action(&world, eye.translation, dir, None, true, true).unwrap();
+    assert_eq!(hit.cell, cell);
 }

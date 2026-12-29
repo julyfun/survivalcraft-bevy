@@ -145,7 +145,7 @@ pub(super) fn update(
             .get::<Conditions>(entity)
             .is_some_and(Conditions::sleep_blocked);
     let blade = item.is_some_and(sc_world::slash::machete);
-    let pressed = input.fire_weapon || (input.use_item && input.action_direction.is_some());
+    let pressed = input.fire_weapon || (input.use_item && input.action_ray.is_touch());
     if let Some(s) = &actions.slash {
         if !active || s.selected != selected || Some(s.item) != item {
             world
@@ -297,11 +297,7 @@ fn begin(
         return Ok(());
     }
     miner.dig_blocked = true;
-    let direction = controller
-        .input
-        .action_direction
-        .map(Vec3::from_array)
-        .and_then(Vec3::try_normalize);
+    let direction = controller.input.action_ray.direction();
     let yaw = direction.map_or(values.yaw, |d| (-d.x).atan2(-d.z));
     let pitch = direction
         .map_or(values.pitch, |d| d.y.clamp(-1., 1.).asin())

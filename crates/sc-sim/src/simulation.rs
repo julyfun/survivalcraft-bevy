@@ -393,16 +393,7 @@ pub fn validate_input(input: &Input, survival: bool) -> Result<(), String> {
     {
         return Err("Invalid input".into());
     }
-    if input.action_direction.is_some_and(|direction| {
-        let direction = Vec3::from_array(direction);
-        let forward = Quat::from_euler(
-            bevy::math::EulerRot::YXZ,
-            input.yaw,
-            input.pitch.clamp(-1.553, 1.553),
-            0.,
-        ) * Vec3::NEG_Z;
-        !direction.is_normalized() || direction.dot(forward) <= 0.
-    }) {
+    if !valid_ray(input, input.action_ray) {
         return Err("Invalid action direction".into());
     }
     if input.zoom_steps >= 3 {
@@ -414,30 +405,33 @@ pub fn validate_input(input: &Input, survival: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_ray(input: &Input, ray: sc_world::protocol::ActionRay) -> bool {
+    ray.direction().is_none_or(|direction| {
+        let forward = interactions::eye_forward(input.yaw, input.pitch.clamp(-1.553, 1.553));
+        direction.is_normalized() && direction.dot(forward) > 0.
+    })
+}
+
 pub fn merge_edges(next: &mut Input, previous: &Input) {
     next.aim_started |= previous.aim_started;
     next.cancel_aim |= previous.cancel_aim;
     next.zoom_steps = next.zoom_steps.saturating_add(previous.zoom_steps) % 3;
-    if previous.fire_weapon
-        && !next.fire_weapon
-        && previous.selected == next.selected
-        && next.active
-        && !next.cancel_aim
-    {
-        next.fire_weapon = true;
-        next.action_direction = previous.action_direction;
-    }
     next.jump |= previous.jump;
-    if previous.selected == next.selected
-        && previous.use_item
-        && !next.use_item
-        && !next.dig
-        && previous.action_direction.is_some()
+    if (previous.fire_weapon || previous.use_item)
+        && !(next.fire_weapon || next.use_item || next.dig || next.cancel_aim)
+        && next.active
+        && previous.selected == next.selected
+        && matches!(next.action_ray, sc_world::protocol::ActionRay::Center(_))
+            == matches!(previous.action_ray, sc_world::protocol::ActionRay::Center(_))
+        && valid_ray(next, previous.action_ray)
     {
-        next.action_direction = previous.action_direction;
-        next.target = previous.target.clone();
+        next.fire_weapon = previous.fire_weapon;
+        next.use_item = previous.use_item;
+        if previous.action_ray.direction().is_some() {
+            next.action_ray = previous.action_ray;
+            next.target = previous.target.clone();
+        }
     }
-    next.use_item |= previous.use_item && previous.selected == next.selected;
     next.toggle_flight ^= previous.toggle_flight;
     next.toggle_crouch ^= previous.toggle_crouch;
     next.toggle_mount ^= previous.toggle_mount;

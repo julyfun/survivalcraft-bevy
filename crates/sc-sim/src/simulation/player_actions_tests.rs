@@ -1,4 +1,5 @@
 use super::*;
+use sc_world::protocol::ActionRay;
 use crate::authority::Actor;
 use sc_world::inventory::Slot;
 use sc_core::noise::Random;
@@ -334,7 +335,7 @@ fn held_touch_dig_retargets_outside_the_center_ray() {
     let target = |cell: IVec3, revision| Input {
         active: true,
         dig: true,
-        action_direction: Some(
+        action_ray: ActionRay::Touch(
             (cell.as_vec3() + Vec3::splat(0.5) - eye)
                 .normalize()
                 .to_array(),
@@ -420,7 +421,7 @@ fn off_center_touch_opened_workbench_validates_until_occluded() {
         yaw: actor.view.yaw,
         pitch: actor.view.pitch,
         use_item: true,
-        action_direction: Some(
+        action_ray: ActionRay::Touch(
             (bench.as_vec3() + Vec3::splat(0.5) - eye)
                 .normalize()
                 .to_array(),
@@ -481,19 +482,53 @@ fn touch_short_tap_on_body_triggers_melee_without_changing_mouse_right_click() {
     let entity = add_resident(&mut world, attacker);
     add_resident(&mut world, target);
 
-    // Desktop right-click (no action_direction) does not melee.
+    // Neither desktop view turns a right click into melee.
+    assert!(matches!(
+        world.resolve_interaction(1, true).unwrap(),
+        interactions::Resolution::Done
+    ));
+    world.world.get_mut::<Controller>(entity).unwrap().input.action_ray = ActionRay::Center(aim_dir);
     assert!(matches!(
         world.resolve_interaction(1, true).unwrap(),
         interactions::Resolution::Done
     ));
 
-    // Touch short tap (action_direction set) on a body triggers melee.
-    world
-        .world
-        .get_mut::<Controller>(entity)
-        .unwrap()
-        .input
-        .action_direction = Some(aim_dir);
+    for (ray, survival) in [
+        (ActionRay::View, false),
+        (ActionRay::Center(aim_dir), true),
+        (ActionRay::Center(aim_dir), false),
+    ] {
+        {
+            let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
+            controller.input = Input {
+                action_ray: ray,
+                fire_weapon: true,
+                active: true,
+                ..default()
+            };
+        }
+        assert!(matches!(
+            world.resolve_interaction(1, survival).unwrap(),
+            interactions::Resolution::Melee(request) if request.target == BodyId::Player(2)
+        ));
+        {
+            let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
+            controller.input.fire_weapon = false;
+            controller.input.dig = true;
+        }
+        assert!(matches!(
+            world.resolve_interaction(1, survival).unwrap(),
+            interactions::Resolution::Done
+        ));
+    }
+
+    // Touch short tap on a body triggers melee.
+    world.world.get_mut::<Controller>(entity).unwrap().input = Input {
+        action_ray: ActionRay::Touch(aim_dir),
+        active: true,
+        use_item: true,
+        ..default()
+    };
     assert!(matches!(
         world.resolve_interaction(1, true).unwrap(),
         interactions::Resolution::Melee(request) if request.target == BodyId::Player(2)
@@ -518,7 +553,7 @@ fn saddle_scene(template: &str, survival: bool) -> (AuthorityWorld, u64) {
         actor.view.inventory.enable_creative();
     }
     actor.input.use_item = true;
-    actor.input.action_direction = Some(Vec3::NEG_Z.to_array());
+    actor.input.action_ray = ActionRay::Touch(Vec3::NEG_Z.to_array());
     add_resident(&mut world, actor);
     let id = world
         .spawn_creature_from_template(42, template, Vec3::new(0.5, 65., -3.), 1.2, 2.)
@@ -617,7 +652,7 @@ fn boat_placement_uses_the_surface_hit_and_respects_inventory_and_limit() {
         .unwrap();
         assert_eq!(hit.cell, cell);
         actor.input.use_item = true;
-        actor.input.action_direction = Some(Vec3::NEG_Y.to_array());
+        actor.input.action_ray = ActionRay::Touch(Vec3::NEG_Y.to_array());
         actor.input.target = Some(sc_world::protocol::Target {
             cell: cell.to_array(),
             value,
@@ -735,7 +770,7 @@ fn machete_uses_touch_attack_and_ignores_legacy_dig() {
     let mut controller = world.world.get_mut::<Controller>(entity).unwrap();
     controller.input.dig = false;
     controller.input.use_item = true;
-    controller.input.action_direction = Some([0., 0., -1.]);
+    controller.input.action_ray = ActionRay::Touch([0., 0., -1.]);
     world.run_player_action(rules(), 1, true, true).unwrap();
     assert!(
         world
@@ -762,4 +797,31 @@ fn machete_uses_touch_attack_and_ignores_legacy_dig() {
             .slash
             .is_none()
     );
+}
+
+#[test]
+fn center_attack_never_breaks_a_block_and_holding_can_mine_even_with_a_blade() {
+    for item in [0, 9, 124] {
+        let (mut world, mut actor) = fixture(item);
+        if item == 0 {
+            actor.view.inventory.slots.fill(Slot::default());
+        }
+        let block = aim_at_block(&mut world, &mut actor);
+        actor.input.action_ray = ActionRay::Center(Vec3::NEG_Z.to_array());
+        actor.input.fire_weapon = item != 124;
+        let entity = add_resident(&mut world, actor);
+        let rules = || Rules { survival: false, ..default() };
+        world.set_tick(90);
+        world.time_mut().calendar.game_time = 3.;
+        world.run_player_action(rules(), 1, true, true).unwrap();
+        assert_eq!(world.terrain().value(block), 3);
+        if item != 124 {
+            assert!(world.player(1).unwrap().view.poking > 0.);
+        }
+        world.world.get_mut::<Controller>(entity).unwrap().input.dig = true;
+        world.set_tick(105);
+        world.time_mut().calendar.game_time = 3.5;
+        world.run_player_action(rules(), 1, true, true).unwrap();
+        assert_eq!(world.terrain().value(block), 0);
+    }
 }
