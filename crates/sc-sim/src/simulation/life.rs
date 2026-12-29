@@ -410,14 +410,14 @@ impl AuthorityWorld {
 }
 
 pub(super) fn invulnerable(target: BodyId, survival: bool) -> bool {
-    !survival && matches!(target, BodyId::Player(id) if id < villagers::FIRST_ID)
+    !survival && matches!(target, BodyId::Player(id) if players::HUMAN_IDS.contains(&id))
 }
 
 impl Rules {
     // Creative level factors give infinite resilience, even before the injury gate.
     pub(super) fn damage_mode(&self, id: PlayerId) -> u8 {
         use sc_world::world_rules::Mode;
-        if self.mode == Mode::Creative as u8 && id >= villagers::FIRST_ID {
+        if self.mode == Mode::Creative as u8 && !players::HUMAN_IDS.contains(&id) {
             Mode::Survival as u8
         } else {
             self.mode

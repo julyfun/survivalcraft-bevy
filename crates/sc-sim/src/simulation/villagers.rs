@@ -478,7 +478,7 @@ fn settlement_once_across_chunk_loads_and_reload() {
     }
     settle(&mut sim.world, center, homes.clone()).unwrap();
     settle(&mut sim.world, center, homes).unwrap();
-    let female = sim.players().filter(|p| p.view.female).count();
+    let female = sim.all_characters().filter(|p| p.view.female).count();
     assert!((1..8).contains(&female));
     assert_eq!(sim.saved_villagers().len(), 8);
     assert_eq!(players::active(&sim.world).count(), 0);
@@ -505,7 +505,7 @@ fn growth_requires_housing_a_nearby_pair_and_peace() {
     assert!(occupied(&sim.world, &sim.saved_villagers()[&FIRST_ID]));
     grow(&mut sim.world, 0, &homes, 1000.).unwrap();
     assert_eq!(sim.saved_villagers().len(), count);
-    let ids: Vec<_> = sim.players().map(|p| p.entity).collect();
+    let ids: Vec<_> = sim.all_characters().map(|p| p.entity).collect();
     for (i, &e) in ids.iter().enumerate() {
         sim.world.entity_mut(e).insert(Simulated);
         sim.world.get_mut::<CharacterValues>(e).unwrap().female = i == 0;

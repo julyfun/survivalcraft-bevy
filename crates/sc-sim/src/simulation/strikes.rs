@@ -185,8 +185,8 @@ fn process(
                 (Some(BodyId::Player(a)), BodyId::Player(b)) => {
                     // PvP settings govern human duels. Factions govern allied NPCs.
                     population.allies(a, b)
-                        || (a < villagers::FIRST_ID
-                            && b < villagers::FIRST_ID
+                        || (players::HUMAN_IDS.contains(&a)
+                            && players::HUMAN_IDS.contains(&b)
                             && (!shared.friendly_fire || !policy.friendly_fire))
                 }
                 _ => false,

@@ -1,6 +1,6 @@
 //! Offline authority administration. The draft is an optimistic, private file
 //! revision; both writes and interrupted-operation recovery require its lease.
-use super::Stored;
+use super::{HUMAN_IDS, Stored};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Config, Core};
 use sc_world::{
@@ -246,6 +246,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
     let characters = header
         .players
         .into_iter()
+        .filter(|(id, _)| HUMAN_IDS.contains(id))
         .map(|(id, actor)| {
             character_tokens.insert(id, actor.token);
             let view = actor.view;
@@ -266,7 +267,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         rules,
         seed,
         mods: header.mods,
-        local_owner: header.local_owner,
+        local_owner: header.local_owner.filter(|id| character_tokens.contains_key(id)),
         characters,
         character_tokens,
     })
@@ -288,21 +289,8 @@ pub fn apply(
     Ok(())
 }
 fn identity(saved: &mut Stored) -> Result<&mut Identity, String> {
-    let next = saved
-        .players
-        .keys()
-        .next_back()
-        .copied()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or("Player identity exhausted")?;
-    Ok(match &mut saved.online {
-        Some(online) => {
-            online.next_player = online.next_player.max(next);
-            online
-        }
-        slot @ None => slot.insert(Identity::with_id(saved.world_id, next)?),
-    })
+    let last = saved.players.range(HUMAN_IDS).next_back().map(|(&id, _)| id);
+    super::ensure_identity(&mut saved.online, saved.world_id, last)
 }
 
 fn edit_player(saved: &mut Stored, edit: PlayerEdit) -> Result<(), String> {
@@ -312,14 +300,14 @@ fn edit_player(saved: &mut Stored, edit: PlayerEdit) -> Result<(), String> {
             name,
             female,
             skin,
-        } => {
+        } if HUMAN_IDS.contains(&id) => {
             let name = name.trim();
             super::check_character_name(
                 name,
                 Some(id),
                 saved
                     .players
-                    .iter()
+                    .range(HUMAN_IDS)
                     .map(|(&id, actor)| (id, actor.view.name.as_str())),
             )?;
             let actor = saved.players.get_mut(&id).ok_or("Unknown player")?;
@@ -327,11 +315,12 @@ fn edit_player(saved: &mut Stored, edit: PlayerEdit) -> Result<(), String> {
             actor.view.female = female;
             actor.view.skin = sc_world::player_profile::normalize_skin(&skin, female).into();
         }
-        PlayerEdit::Delete(id) => {
+        PlayerEdit::Delete(id) if HUMAN_IDS.contains(&id) => {
             identity(saved)?;
             saved.players.remove(&id).ok_or("Unknown player")?;
             saved.local_owner = saved.local_owner.filter(|&owner| owner != id);
         }
+        _ => return Err("Unknown player".into()),
     }
     Ok(())
 }
@@ -437,7 +426,7 @@ fn edit_rules(
     }
     let creative = rules.mode == Mode::Creative;
     if saved.survival == creative {
-        for actor in saved.players.values_mut() {
+        for (_, actor) in saved.players.range_mut(HUMAN_IDS) {
             sc_world::inventory_modes::select(
                 &mut actor.view.inventory,
                 &mut actor.view.selected,
@@ -461,4 +450,90 @@ fn edit_rules(
     }
     saved.world_rules = Some(rules);
     Ok(Some(snapshot))
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn offline_edits_preserve_villagers_and_player_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.json");
+    let lease = WorldLock::acquire(&path).unwrap();
+    let catalog = Catalog::load(Path::new("assets")).unwrap();
+    let open = || {
+        let config = crate::world_extensions::saved_config(&path).unwrap();
+        Core::open(config, catalog.clone()).unwrap()
+    };
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: false,
+            survival: false,
+            natural_spawning: false,
+            save: path.clone(),
+            source: None,
+        },
+        catalog.clone(),
+    )
+    .unwrap();
+    let (first, _) = core.join("First".into(), None).unwrap();
+    let bot = core
+        .simulation
+        .spawn_villager(bevy::math::Vec3::new(0., 100., 0.))
+        .unwrap();
+    let gear = core.player(bot).unwrap().view.inventory.clone();
+    let (second, _) = core.join("Second".into(), None).unwrap();
+    core.disconnect(first);
+    core.disconnect(second);
+    core.save().unwrap();
+    drop(core);
+
+    let draft = read(&path, &lease, &catalog).unwrap();
+    assert_eq!(draft.characters.len(), 2);
+    assert!(draft.token(bot).is_none());
+    for op in [
+        PlayerEdit::Update {
+            id: bot,
+            name: "Other".into(),
+            female: true,
+            skin: String::new(),
+        },
+        PlayerEdit::Delete(bot),
+    ] {
+        assert_eq!(
+            apply(&draft, Edit::Player(op), None, &lease, &catalog).unwrap_err(),
+            "Unknown player"
+        );
+    }
+    apply(
+        &draft,
+        Edit::Player(PlayerEdit::Delete(second)),
+        None,
+        &lease,
+        &catalog,
+    )
+    .unwrap();
+    for mode in [Mode::Survival, Mode::Creative] {
+        let draft = read(&path, &lease, &catalog).unwrap();
+        let mut rules = draft.rules.clone();
+        rules.name = "World".into();
+        rules.mode = mode;
+        apply(&draft, Edit::World(rules), None, &lease, &catalog).unwrap();
+        let core = open();
+        assert_eq!(core.player(bot).unwrap().view.inventory, &gear);
+        assert_eq!(
+            core.player(first).unwrap().view.inventory.creative,
+            mode == Mode::Creative
+        );
+    }
+    let mut core = open();
+    let (third, _) = core.join("Third".into(), None).unwrap();
+    assert_eq!(third, second + 1);
+    core.ensure_identity().unwrap().next_player = bot + 1;
+    assert!(core.join("Fourth".into(), None).is_err());
+    assert!(core.player(bot + 1).is_none());
+    core.save().unwrap();
+    drop(core);
+    let reopened = open();
+    assert_eq!(reopened.simulation.player_count(), 2);
+    assert_eq!(reopened.simulation.players().count(), 2);
 }

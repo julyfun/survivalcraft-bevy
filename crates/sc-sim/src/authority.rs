@@ -1,4 +1,5 @@
 //! Authoritative fixed-step game state. Used unchanged by local and TCP servers.
+use crate::simulation::players::HUMAN_IDS;
 use sc_world::{
     body_space::BodySpace,
     catalog::Catalog,
@@ -10,7 +11,7 @@ use sc_world::{
     protocol::*,
     region_store::{self, Index},
     regions::SourceWorld,
-    server_management::{JoinPolicy, MAX_ONLINE_PLAYERS_LIMIT, SaveSummary, WorldInfo},
+    server_management::{Identity, JoinPolicy, MAX_ONLINE_PLAYERS_LIMIT, SaveSummary, WorldInfo},
     spread::Spread,
     terrain::{Terrain, key},
     weather::Effect as WeatherEffect,
@@ -258,7 +259,7 @@ struct Stored {
     population: crate::simulation::villagers::Population,
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    online: Option<sc_world::server_management::Identity>,
+    online: Option<Identity>,
     world_id: [u8; 16],
     creatures: Vec<StoredCreature>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -294,7 +295,7 @@ pub struct Core {
     pub storage: WorldStorage,
     pub local_owner: Option<PlayerId>,
     pub world_id: [u8; 16],
-    pub online: Option<sc_world::server_management::Identity>,
+    pub online: Option<Identity>,
     pub active_mods: Vec<sc_world::mods::LoadedMod>,
     chat_limiters: BTreeMap<PlayerId, sc_world::chat::RateLimiter>,
     #[cfg(target_arch = "wasm32")]
@@ -305,6 +306,27 @@ fn token() -> Result<String, String> {
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
+
+fn player_counter(last: Option<PlayerId>, online: Option<&Identity>) -> PlayerId {
+    let next = last.unwrap_or(0) + 1;
+    online.map_or(next, |identity| identity.next_player.max(next))
+}
+
+fn ensure_identity(
+    online: &mut Option<Identity>,
+    world_id: [u8; 16],
+    last: Option<PlayerId>,
+) -> Result<&mut Identity, String> {
+    let next = player_counter(last, online.as_ref());
+    Ok(match online {
+        Some(identity) => {
+            identity.next_player = next;
+            identity
+        }
+        slot @ None => slot.insert(Identity::with_id(world_id, next)?),
+    })
+}
+
 fn check_character_name<'a>(
     name: &str,
     except: Option<PlayerId>,
@@ -346,7 +368,7 @@ impl Core {
     pub fn players(
         &self,
     ) -> impl DoubleEndedIterator<Item = crate::simulation::players::Read<'_>> {
-        self.simulation.player_ids().filter_map(|id| self.player(id))
+        self.simulation.players()
     }
     pub fn player_entries(
         &self,
@@ -690,7 +712,9 @@ impl Core {
             }
             core.simulation.set_revision(saved.revision);
             let mut players = saved.players;
-            core.local_owner = saved.local_owner.filter(|id| players.contains_key(id) && !saved.villagers.contains_key(id));
+            core.local_owner = saved
+                .local_owner
+                .filter(|id| HUMAN_IDS.contains(id) && players.contains_key(id));
             if let Some(next) = saved.next_creature
                 && (next == 0
                     || next > u64::MAX / 2
@@ -851,11 +875,11 @@ impl Core {
                 if core.simulation.survival() && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
                 }
-                let ai = saved.villagers.contains_key(&id);
-                if ai != (id >= crate::simulation::villagers::FIRST_ID) {
+                let human = HUMAN_IDS.contains(&id);
+                if human == saved.villagers.contains_key(&id) {
                     return Err("Invalid character identity".into());
                 }
-                if !ai {
+                if human {
                     actor.token = sc_world::server_management::normalize_token(&actor.token)
                         .ok_or("Invalid saved player")?;
                 }
@@ -869,7 +893,7 @@ impl Core {
                 {
                     return Err("Invalid saved player".into());
                 }
-                if !ai && !core.simulation.survival() {
+                if human && !core.simulation.survival() {
                     actor.view.inventory.enable_creative();
                 }
                 if actor.body.as_ref().is_some_and(|b| !b.valid()) {
@@ -1123,25 +1147,17 @@ impl Core {
             if self.online.is_some() {
                 self.check_character_name(name, None)?;
             }
-            let next = self
-                .simulation
-                .player_ids()
-                .next_back()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or("Player identity exhausted")?;
-            let id = self
-                .online
-                .as_ref()
-                .map_or(next, |online| online.next_player.max(next));
-            let next_id = id.checked_add(1).ok_or("Player identity exhausted")?;
+            let id = player_counter(self.simulation.player_ids().next_back(), self.online.as_ref());
+            if !HUMAN_IDS.contains(&id) {
+                return Err("Player identity exhausted".into());
+            }
             let mut spawn =
                 self.new_player_spawn(id, name.to_owned(), female, skin, token()?);
             spawn.position = self.simulation.free_spawn()?;
             self.simulation
                 .spawn_new_player(spawn, self.simulation.seed())?;
             if let Some(online) = &mut self.online {
-                online.next_player = next_id;
+                online.next_player = id + 1;
             }
             id
         };
@@ -1376,22 +1392,12 @@ impl Core {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn ensure_identity(&mut self) -> Result<&mut sc_world::server_management::Identity, String> {
-        if self.online.is_some() {
-            return self.online.as_mut().ok_or_else(|| "Identity missing".into());
-        }
-        let next = self
-            .simulation
-            .player_ids()
-            .next_back()
-            .unwrap_or(0)
-            .saturating_add(1);
-        Ok(self
-            .online
-            .insert(sc_world::server_management::Identity::with_id(
-                self.world_id,
-                next,
-            )?))
+    pub fn ensure_identity(&mut self) -> Result<&mut Identity, String> {
+        ensure_identity(
+            &mut self.online,
+            self.world_id,
+            self.simulation.player_ids().next_back(),
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1465,7 +1471,7 @@ impl Core {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn delete_character_by_id(&mut self, id: PlayerId) -> Result<(), String> {
-        if id >= crate::simulation::villagers::FIRST_ID {
+        if !HUMAN_IDS.contains(&id) {
             return Err("Unknown player".into());
         }
         if self.simulation.connected().contains(&id) {

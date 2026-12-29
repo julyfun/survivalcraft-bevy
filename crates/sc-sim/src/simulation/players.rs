@@ -3,6 +3,9 @@ use super::{entities::*, *};
 use crate::authority::Actor;
 use sc_world::protocol::{PlayerView, ServerMessage};
 
+/// Only human characters can own accounts. Villagers share the same body map.
+pub(crate) const HUMAN_IDS: std::ops::RangeTo<PlayerId> = ..villagers::FIRST_ID;
+
 pub enum Input {
     Residents,
     Scene(Vec<(Actor, bool)>),
@@ -429,6 +432,9 @@ impl AuthorityWorld {
         read(&self.world, id)
     }
     pub fn players(&self) -> impl DoubleEndedIterator<Item = Read<'_>> {
+        self.player_ids().filter_map(|id| self.player(id))
+    }
+    pub(super) fn all_characters(&self) -> impl DoubleEndedIterator<Item = Read<'_>> {
         self.world
             .resource::<Identities>()
             .players
@@ -436,7 +442,7 @@ impl AuthorityWorld {
             .filter_map(|&id| read(&self.world, id))
     }
     pub fn player_ids(&self) -> impl DoubleEndedIterator<Item = PlayerId> + '_ {
-        self.world.resource::<Identities>().players.range(..villagers::FIRST_ID).map(|(&id, _)| id)
+        self.world.resource::<Identities>().players.range(HUMAN_IDS).map(|(&id, _)| id)
     }
     pub fn player_frame(&self, id: PlayerId) -> Option<sc_world::creatures::chase::Body> {
         brains::body_frame(&self.world, BodyId::Player(id))
@@ -445,7 +451,7 @@ impl AuthorityWorld {
         self.player_ids().count()
     }
     pub fn saved_players(&self) -> BTreeMap<PlayerId, Actor> {
-        self.players().map(|p| (p.view.id, p.saved())).collect()
+        self.all_characters().map(|p| (p.view.id, p.saved())).collect()
     }
     pub fn return_player(&mut self, actor: Actor, connected: bool) -> Result<(), String> {
         restore(&mut self.world, actor, connected)
@@ -645,7 +651,7 @@ impl AuthorityWorld {
             .players
             .get(&id)
             .copied();
-        if id >= villagers::FIRST_ID || (connected && entity.is_none()) {
+        if !HUMAN_IDS.contains(&id) || (connected && entity.is_none()) {
             return Err("Unknown player".into());
         }
         let changed = {
@@ -672,7 +678,7 @@ impl AuthorityWorld {
     ) -> Result<(), String> {
         if connected
             .iter()
-            .any(|id| !self.world.resource::<Identities>().players.contains_key(id))
+            .any(|id| !HUMAN_IDS.contains(id) || !self.world.resource::<Identities>().players.contains_key(id))
         {
             return Err("Unknown connected player".into());
         }
