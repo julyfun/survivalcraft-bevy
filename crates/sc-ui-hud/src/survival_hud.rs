@@ -481,11 +481,7 @@ pub fn update(
                     },
                     Panel::Back => false,
                 };
-                let rect = icon_rect(*panel, pressed, mode);
-                image
-                    .reborrow()
-                    .map_unchanged(|image| &mut image.color)
-                    .set_if_neq(control_tint(checked));
+                let rect = icon_rect(*panel, pressed || checked, mode);
                 image
                     .reborrow()
                     .map_unchanged(|image| &mut image.rect)
@@ -507,15 +503,6 @@ pub fn update(
             }));
     }
 }
-// A toggled mode stays highlighted without keeping the button depressed.
-pub(crate) fn control_tint(selected: bool) -> Color {
-    if selected {
-        Color::srgb(0.6, 0.85, 1.)
-    } else {
-        Color::WHITE
-    }
-}
-
 fn icon_rect(panel: Panel, pressed: bool, mode: Action) -> Rect {
     match (panel, pressed) {
         (Panel::Back, false) => Rect::new(199., 491., 263., 555.),

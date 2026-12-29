@@ -348,22 +348,25 @@ pub fn update(
             MoreAction::Fog => game.weather.fog_started,
             _ => false,
         };
-        let rect = action.rect(pressed);
+        let active = pressed || selected;
+        let rect = action.rect(active);
         for child in children.iter() {
             if let Ok((mut image, chat)) = icons.get_mut(child) {
                 if let Some(chat) = chat {
                     image
                         .reborrow()
                         .map_unchanged(|i| &mut i.image)
-                        .clone_from_if_neq(&chat.0[usize::from(pressed)]);
+                        .clone_from_if_neq(&chat.0[usize::from(active)]);
+                } else if rect.is_none() {
+                    image
+                        .reborrow()
+                        .map_unchanged(|i| &mut i.color)
+                        .set_if_neq(if active {
+                            Color::srgb(0.7, 0.7, 0.7)
+                        } else {
+                            Color::WHITE
+                        });
                 }
-                let tint = survival_hud::control_tint(
-                    selected || (pressed && rect.is_none() && chat.is_none()),
-                );
-                image
-                    .reborrow()
-                    .map_unchanged(|i| &mut i.color)
-                    .set_if_neq(tint);
                 image
                     .reborrow()
                     .map_unchanged(|image| &mut image.rect)
@@ -535,7 +538,7 @@ mod tests {
                 .get::<ImageNode>()
                 .unwrap()
                 .rect,
-            MoreAction::Fog.rect(false)
+            MoreAction::Fog.rect(true)
         );
         assert_eq!(
             app.world()
@@ -543,7 +546,7 @@ mod tests {
                 .get::<ImageNode>()
                 .unwrap()
                 .color,
-            survival_hud::control_tint(true)
+            Color::WHITE
         );
         assert_eq!(
             app.world()
