@@ -14,8 +14,7 @@ use sc_world::{
 };
 use serde::{Deserialize, Serialize};
 
-// Keep generated identities out of the account allocator, including after a rollback.
-pub(crate) const FIRST_ID: PlayerId = 1 << 48;
+pub(crate) const FIRST_ID: PlayerId = players::HUMAN_IDS.end;
 
 #[derive(Component, Default)]
 pub(super) struct InfiniteAmmo;

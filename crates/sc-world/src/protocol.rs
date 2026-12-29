@@ -15,6 +15,8 @@ pub const VIEW_RADIUS: i32 = 5;
 pub const MAX_VIEW_RADIUS: i32 = 29;
 pub const DEDICATED_VIEW_RADIUS: i32 = 17;
 pub type PlayerId = u64;
+/// Villagers share player bodies but use IDs outside the account allocator.
+pub const HUMAN_IDS: std::ops::RangeTo<PlayerId> = ..(1 << 48);
 
 /// One observed surface column. An absent entry represents an empty column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,7 +3,9 @@ use super::{motion::Rotation, path::DirectPath};
 use crate::{
     locomotion::BodyId,
     navigation::{self, Pilot, Target},
+    protocol::HUMAN_IDS,
     terrain::Terrain,
+    world_rules::Mode,
 };
 use sc_core::noise::Random;
 use bevy::math::Vec3;
@@ -32,6 +34,13 @@ pub struct Profile {
     pub texture: String,
 }
 impl Profile {
+    fn can_hunt(&self, target: &Body, mode: u8) -> bool {
+        match target.id {
+            BodyId::Player(id) => mode > Mode::Harmless as u8 || !HUMAN_IDS.contains(&id),
+            BodyId::Creature(_) => target.category & self.mask != 0,
+        }
+    }
+
     pub fn validate(&self, name: &str) -> Result<(), String> {
         for (field, value) in [
             ("day_range", self.day_range),
@@ -310,7 +319,7 @@ impl State {
         if self.target.is_none()
             && self.suppression <= 0.
             && self.random.unit() < p.touch
-            && ((target.player && c.mode > 1) || (!target.player && target.category & p.mask != 0))
+            && p.can_hunt(target, c.mode)
         {
             self.attack(target, 7., 7., false);
         }
@@ -322,13 +331,12 @@ impl State {
     }
     pub fn score(&self, p: &Profile, c: &Context, target: &Body) -> f32 {
         let current = self.target == Some(target.id) && !self.removed;
-        let mask = target.category & p.mask != 0;
         let input = 0.004999999888241291 * c.time
             + f64::from((c.me.hash % 1000) as f32 / 1000.)
             + f64::from((target.hash % 1000) as f32 / 1000.);
-        let gate = current || (mask && input - input.floor() < f64::from(p.non_player));
+        let gate = target.player || input - input.floor() < f64::from(p.non_player);
         if target.id != c.me.id
-            && ((!target.player && gate) || (target.player && (current || c.mode > 1)))
+            && (current || (p.can_hunt(target, c.mode) && gate))
             && target.added
             && target.health > 0.
             && ((c.me.category != 4 && c.me.category != 8) || in_water(target, c.bodies))

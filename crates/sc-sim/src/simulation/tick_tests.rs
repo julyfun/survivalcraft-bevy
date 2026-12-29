@@ -479,6 +479,51 @@ fn strike(from: PlayerId, to: PlayerId, power: f32) -> strikes::Request {
 }
 
 #[test]
+fn wolves_hunt_villagers_even_when_humans_are_protected() {
+    use sc_world::world_rules::Mode;
+    for mode in [Mode::Creative, Mode::Harmless, Mode::Survival] {
+        let mut sim = active_fixture();
+        let eye = Vec3::from_array(sim.player(1).unwrap().view.position);
+        // The human is closer and is also the first to make contact.
+        let villager = sim.spawn_villager(eye + Vec3::new(1., 0., -2.)).unwrap();
+        let at = eye + Vec3::new(1., -sc_world::locomotion::EYE, 0.);
+        let hunter = sim
+            .spawn_creature_from_template(42, "Wolf_Gray", at, 0., 2.)
+            .unwrap();
+        let bumper = sim
+            .spawn_creature_from_template(42, "Wolf_Gray", at - Vec3::Z, 0., 2.)
+            .unwrap();
+        sim.world.resource_mut::<Rules>().mode = mode as u8;
+        sim.world.resource_mut::<Rules>().survival = mode != Mode::Creative;
+        sim.world.insert_resource(brains::Policy {
+            enabled: true,
+            sky: 1.,
+        });
+        sim.world.run_schedule(brains::BrainStep);
+        sim.world.resource_mut::<motion::Events>().contacts = vec![
+            (BodyId::Creature(bumper), BodyId::Player(1)),
+            (BodyId::Creature(bumper), BodyId::Player(villager)),
+        ];
+        sim.world.run_system_cached(contacts::react).unwrap();
+        let expected = BodyId::Player(if mode == Mode::Survival { 1 } else { villager });
+        let target = |sim: &AuthorityWorld, id| {
+            let wolf = sim.creature(id).unwrap();
+            let navigation = wolf.navigation.as_ref().unwrap();
+            navigation.chase.as_ref().unwrap().target
+        };
+        assert_eq!(target(&sim, bumper), Some(expected), "contact, {mode:?}");
+        assert_eq!(target(&sim, hunter), None);
+        // Run only the brains so movement and retaliation cannot cause acquisition.
+        for _ in 0..12 {
+            sim.world.resource_mut::<Frame>().game_time += 0.5;
+            sim.world.run_schedule(brains::BrainStep);
+            assert!(sim.world.resource::<brains::Events>().error.is_none());
+        }
+        assert_eq!(target(&sim, hunter), Some(expected), "proximity, {mode:?}");
+    }
+}
+
+#[test]
 fn attacked_villagers_warn_allies_and_fire_through_player_actions() {
     let mut sim = active_fixture();
     let eye = Vec3::from_array(sim.player(1).unwrap().view.position);

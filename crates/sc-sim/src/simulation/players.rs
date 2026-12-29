@@ -1,10 +1,8 @@
 //! Canonical player components, borrowed readers, and trusted cold scene edits.
 use super::{entities::*, *};
 use crate::authority::Actor;
+pub(crate) use sc_world::protocol::HUMAN_IDS;
 use sc_world::protocol::{PlayerView, ServerMessage};
-
-/// Only human characters can own accounts. Villagers share the same body map.
-pub(crate) const HUMAN_IDS: std::ops::RangeTo<PlayerId> = ..villagers::FIRST_ID;
 
 pub enum Input {
     Residents,
