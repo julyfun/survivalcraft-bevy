@@ -180,7 +180,7 @@ fn apply_effects(
                 life.state.get_or_insert_with(Default::default).injure(
                     &mut life.health,
                     amount,
-                    !context.rules.survival,
+                    life::invulnerable(BodyId::Player(context.player), context.rules.survival),
                     false,
                     "Sickness",
                 )

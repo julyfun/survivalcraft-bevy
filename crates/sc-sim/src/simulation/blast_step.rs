@@ -303,7 +303,7 @@ impl Environment<'_> {
                         impulse: body.total_impulse,
                         shaking: body.shaking,
                         health: Some(life.health),
-                        invulnerable: matches!(id, BodyId::Player(_)) && !survival,
+                        invulnerable: life::invulnerable(id, survival),
                         hitpoints: None,
                         fire: ignition::supports(self.world, id)
                             .then(|| ignition::body_fire_duration(self.world, id)),
@@ -705,7 +705,7 @@ impl projectiles::World for Environment<'_> {
                     return;
                 };
                 power /= actor
-                    .level_factors(self.world.resource::<Rules>().mode)
+                    .level_factors(self.world.resource::<Rules>().damage_mode(player))
                     .resilience;
             }
             self.world

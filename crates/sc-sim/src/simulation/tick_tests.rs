@@ -376,6 +376,22 @@ fn tick_counter_error_skips_later_tick_phases_and_is_cleared_on_retry() {
     assert!(authority.lighting().last_sky.is_some());
 }
 
+fn strike(from: PlayerId, to: PlayerId, power: f32) -> strikes::Request {
+    strikes::Request {
+        source: Some(strikes::Source {
+            id: BodyId::Player(from),
+            mass: 70.,
+            name: "Player".into(),
+            verbs: vec!["hit".into()],
+        }),
+        target: BodyId::Player(to),
+        power,
+        direction: Vec3::Z,
+        melee: false,
+        experience: false,
+    }
+}
+
 #[test]
 fn attacked_villagers_warn_allies_and_fire_through_player_actions() {
     let mut sim = active_fixture();
@@ -389,27 +405,14 @@ fn attacked_villagers_warn_allies_and_fire_through_player_actions() {
         })
         .unwrap();
     }
-    let strike = |from| strikes::Request {
-        source: Some(strikes::Source {
-            id: BodyId::Player(from),
-            mass: 70.,
-            name: "Player".into(),
-            verbs: vec!["hit".into()],
-        }),
-        target: BodyId::Player(victim),
-        power: 2.,
-        direction: Vec3::Z,
-        melee: false,
-        experience: false,
-    };
     assert!(
-        strikes::apply(&mut sim.world, strike(ally))
+        strikes::apply(&mut sim.world, strike(ally, victim, 2.))
             .unwrap()
             .unwrap()
             .blocked
     );
     assert!(
-        !strikes::apply(&mut sim.world, strike(1))
+        !strikes::apply(&mut sim.world, strike(1, victim, 2.))
             .unwrap()
             .unwrap()
             .blocked
@@ -477,4 +480,40 @@ fn villager_musket_waits_for_hammer_or_scope_settle() {
         }
         assert_eq!(sim.player(id).unwrap().view.inventory.slot(0).value, weapon);
     }
+}
+
+#[test]
+fn creative_protection_only_applies_to_human_players() {
+    let mut sim = active_fixture();
+    sim.set_survival(false);
+    let eye = Vec3::from_array(sim.player(1).unwrap().view.position);
+    let bot = sim.spawn_villager(eye + Vec3::X * 3.).unwrap();
+    sim.run_authority_tick().unwrap();
+    assert_eq!(sim.play_mode(), sc_world::world_rules::Mode::Creative);
+
+    for id in [1, bot] {
+        sim.injure_resident(
+            life::Injury {
+                target: BodyId::Player(id),
+                amount: 0.25,
+                ignore: false,
+                cause: "Impact".into(),
+            },
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(sim.player(1).unwrap().view.health, 1.);
+    assert_eq!(sim.player(bot).unwrap().view.health, 0.75);
+
+    for (from, to) in [(bot, 1), (1, bot)] {
+        let mut hit = strike(from, to, 10_000.);
+        hit.melee = true;
+        let report = strikes::apply(&mut sim.world, hit).unwrap().unwrap();
+        assert!(!report.blocked);
+    }
+    assert_eq!(sim.player(1).unwrap().view.health, 1.);
+    assert_eq!(sim.player(bot).unwrap().view.health, 0.);
+    sim.run_authority_tick().unwrap();
+    assert!(sim.player(bot).is_none());
 }

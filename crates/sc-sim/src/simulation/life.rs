@@ -349,7 +349,7 @@ impl DamageTargets<'_, '_> {
         injure(
             &mut life,
             request.amount,
-            matches!(request.target, BodyId::Player(_)) && !survival,
+            invulnerable(request.target, survival),
             request.ignore,
             &request.cause,
         );
@@ -406,6 +406,22 @@ impl AuthorityWorld {
 
     pub fn injure_resident(&mut self, injury: Injury, survival: bool) -> Result<(), String> {
         injure_resident(&mut self.world, injury, survival)
+    }
+}
+
+pub(super) fn invulnerable(target: BodyId, survival: bool) -> bool {
+    !survival && matches!(target, BodyId::Player(id) if id < villagers::FIRST_ID)
+}
+
+impl Rules {
+    // Creative level factors give infinite resilience, even before the injury gate.
+    pub(super) fn damage_mode(&self, id: PlayerId) -> u8 {
+        use sc_world::world_rules::Mode;
+        if self.mode == Mode::Creative as u8 && id >= villagers::FIRST_ID {
+            Mode::Survival as u8
+        } else {
+            self.mode
+        }
     }
 }
 
@@ -643,13 +659,14 @@ fn update_players(
             fires.get(entity).is_ok_and(ignition::BodyFire::burning),
         );
         c.player = true;
-        c.mode = i32::from(rules.mode);
+        let mode = rules.damage_mode(id);
+        c.mode = i32::from(mode);
         c.food = values.food;
         c.sleep = conditions.sleep.as_ref().map_or(0., |s| s.factor);
         c.resilience = conditions
-            .calculate_level_factors(&values, &equipment, metabolism, rules.mode)
+            .calculate_level_factors(&values, &equipment, metabolism, mode)
             .resilience;
-        c.invulnerable = !rules.survival;
+        c.invulnerable = invulnerable(identity.id, rules.survival);
         let life = &mut *life;
         let effects = life.state.get_or_insert_with(Default::default).update(
             &mut life.health,

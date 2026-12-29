@@ -153,7 +153,7 @@ pub(super) fn update(
                     life.state.get_or_insert_with(Default::default).injure(
                         &mut life.health,
                         amount,
-                        !rules.survival,
+                        life::invulnerable(identity.id, rules.survival),
                         false,
                         cause,
                     );

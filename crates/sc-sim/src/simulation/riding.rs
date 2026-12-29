@@ -319,8 +319,8 @@ pub(super) fn orders(
         return (stop, false);
     };
     let mut player = world.entity_mut(player);
-    let Ok((mut rider, mut life, controller, conditions, equipment)) = player
-        .get_components_mut::<(&mut Rider, &mut Life, &Controller, &Conditions, &Equipment)>()
+    let Ok((mut rider, mut life, controller, conditions, equipment, identity)) = player
+        .get_components_mut::<(&mut Rider, &mut Life, &Controller, &Conditions, &Equipment, &Identity)>()
     else {
         return (stop, false);
     };
@@ -346,7 +346,13 @@ pub(super) fn orders(
         Behavior::Dump if matches!(rider.state, State::Riding { .. }) => {
             let (orders, throw) = steed.buck(frame.dt);
             if orders.jump > 0. {
-                life::injure(&mut life, 0.01, !survival, false, "Thrown by mount");
+                life::injure(
+                    &mut life,
+                    0.01,
+                    life::invulnerable(identity.id, survival),
+                    false,
+                    "Thrown by mount",
+                );
             }
             if throw {
                 rider.state = State::Thrown;

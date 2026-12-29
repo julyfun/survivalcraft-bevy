@@ -280,7 +280,7 @@ fn apply_terrain_injury(
     >,
 ) {
     for (identity, result, mut health, mut spike) in &mut bodies {
-        let invulnerable = matches!(identity.id, BodyId::Player(_)) && !rules.survival;
+        let invulnerable = life::invulnerable(identity.id, rules.survival);
         if result.outcome.cactus_impact > 0. {
             life::injure(
                 &mut health,

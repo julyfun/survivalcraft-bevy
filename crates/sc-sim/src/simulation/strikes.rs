@@ -248,11 +248,11 @@ fn process(
                                 .ok_or("Strike character values are missing")?,
                             equipment,
                             metabolism.ok_or("Strike metabolism is missing")?,
-                            rules.mode,
+                            rules.damage_mode(id),
                         )
                         .resilience;
             }
-            let invulnerable = player && !rules.survival;
+            let invulnerable = life::invulnerable(request.target, rules.survival);
             let mut target = kernel::Target {
                 health: health.health,
                 invulnerable,

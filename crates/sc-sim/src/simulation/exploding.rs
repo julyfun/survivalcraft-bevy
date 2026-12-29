@@ -699,7 +699,7 @@ impl BlastBodies<'_, '_> {
                 life::injure(
                     &mut life,
                     0.,
-                    matches!(id, BodyId::Player(_)) && !survival,
+                    life::invulnerable(id, survival),
                     false,
                     "Blasted by explosion",
                 );

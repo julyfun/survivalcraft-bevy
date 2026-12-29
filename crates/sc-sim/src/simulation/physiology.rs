@@ -244,8 +244,12 @@ fn update_metabolism(
             }
             continue;
         }
-        let mut factors =
-            conditions.calculate_level_factors(&values, equipment, &metabolism, rules.mode);
+        let mut factors = conditions.calculate_level_factors(
+            &values,
+            equipment,
+            &metabolism,
+            rules.damage_mode(id),
+        );
         if villagers.contains(entity) {
             factors.hunger = 0.;
         }
@@ -318,7 +322,7 @@ fn update_metabolism(
                     life.state.get_or_insert_with(Default::default).injure(
                         &mut life.health,
                         amount,
-                        !rules.survival,
+                        life::invulnerable(identity.id, rules.survival),
                         false,
                         cause,
                     );
