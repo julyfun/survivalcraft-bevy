@@ -5,11 +5,14 @@ use bevy::{
     picking::{
         PickingSystems,
         backend::prelude::*,
+        events::PointerState,
         input::PointerInputSettings,
         pointer::{Location, PointerAction, PointerButton, PointerInput},
     },
     prelude::*,
-    ui::{CalculatedClip, ComputedStackIndex, ComputedUiTargetCamera, InteractionDisabled},
+    ui::{
+        CalculatedClip, ComputedStackIndex, ComputedUiTargetCamera, InteractionDisabled, Pressed,
+    },
     ui_widgets::{Button, Slider},
     window::{PrimaryWindow, WindowEvent, WindowRef},
 };
@@ -30,7 +33,47 @@ pub fn install(app: &mut App) {
             .in_set(PickingSystems::Backend)
             .after(bevy::ui::picking_backend::ui_picking),
     )
+    .add_systems(PreUpdate, release_buttons.after(PickingSystems::Last))
     .add_systems(Last, retire_touches);
+}
+
+// A release can hit another widget after a layout change. The picking state still
+// records which pointers own each press, even when the original widget got no event.
+fn release_buttons(
+    mut commands: Commands,
+    mut events: MessageReader<WindowEvent>,
+    mut state: ResMut<PointerState>,
+    pointers: Query<&PointerId>,
+    parents: Query<&ChildOf>,
+    buttons: Query<(Entity, Has<InteractionDisabled>), (With<Button>, With<Pressed>)>,
+) {
+    if events.read().any(interrupted) {
+        state.clear(PointerId::Mouse);
+    }
+    for (button, disabled) in &buttons {
+        let held = pointers.iter().any(|&pointer| {
+            PointerButton::iter().any(|key| {
+                state.get(pointer, key).is_some_and(|state| {
+                    state.pressing.keys().any(|&target| {
+                        target == button || parents.iter_ancestors(target).any(|e| e == button)
+                    })
+                })
+            })
+        });
+        if disabled || !held {
+            commands.entity(button).remove::<Pressed>();
+        }
+    }
+}
+
+fn interrupted(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::WindowFocused(bevy::window::WindowFocused { focused: false, .. })
+            | WindowEvent::AppLifecycle(
+                bevy::window::AppLifecycle::WillSuspend | bevy::window::AppLifecycle::Suspended
+            )
+    )
 }
 
 struct Contact {
@@ -82,12 +125,24 @@ impl Touches {
 // Buttons stuck Pressed/Hovered without triggering Activate.
 fn touches(
     mut events: MessageReader<WindowEvent>,
+    mut lifecycle: MessageReader<WindowEvent>,
     primary: Query<Entity, With<PrimaryWindow>>,
     mut commands: Commands,
     mut input: MessageWriter<PointerInput>,
     mut state: ResMut<Touches>,
 ) {
     let state = &mut *state;
+    // A queued fast tap must not activate a button after focus is lost.
+    if lifecycle.read().any(interrupted) {
+        events.clear();
+        for (_, contact) in std::mem::take(&mut state.active) {
+            state.finish(contact, PointerAction::Cancel, &mut input);
+        }
+        for (contact, _) in std::mem::take(&mut state.released) {
+            state.finish(contact, PointerAction::Cancel, &mut input);
+        }
+        return;
+    }
     let release = PointerAction::Release(PointerButton::Primary);
     for (mut contact, position) in std::mem::take(&mut state.released) {
         contact.moved = false;
@@ -111,19 +166,10 @@ fn touches(
     let mut scale = None;
     for event in events.read() {
         let WindowEvent::TouchInput(touch) = event else {
-            if matches!(event, WindowEvent::WindowFocused(focus) if !focus.focused) {
-                for (_, contact) in std::mem::take(&mut state.active) {
-                    state.finish(contact, PointerAction::Cancel, &mut input);
-                }
-                for (contact, _) in std::mem::take(&mut state.released) {
-                    state.finish(contact, PointerAction::Cancel, &mut input);
-                }
-            }
             continue;
         };
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        let position =
-            touch.position * *scale.get_or_insert_with(crate::web_touch::position_scale);
+        let position = touch.position * *scale.get_or_insert_with(crate::web_touch::position_scale);
         #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
         let position = touch.position;
         match touch.phase {
@@ -343,7 +389,10 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
             touches.after(bevy::ecs::message::MessageUpdateSystems),
         )
         .add_systems(Last, retire_touches);
-    let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
     let tap = |phase, position| {
         WindowEvent::TouchInput(TouchInput {
             phase,
@@ -372,7 +421,13 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
         PointerAction::Press(PointerButton::Primary)
     ));
     let first_id = first_events[0].pointer_id;
-    assert_eq!(app.world_mut().query::<&PointerId>().iter(app.world()).count(), 1);
+    assert_eq!(
+        app.world_mut()
+            .query::<&PointerId>()
+            .iter(app.world())
+            .count(),
+        1
+    );
 
     // Frame 2 emits Release and retires the pointer in Last.
     app.update();
@@ -388,7 +443,13 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
         second_events[0].action,
         PointerAction::Release(PointerButton::Primary)
     ));
-    assert_eq!(app.world_mut().query::<&PointerId>().iter(app.world()).count(), 0);
+    assert_eq!(
+        app.world_mut()
+            .query::<&PointerId>()
+            .iter(app.world())
+            .count(),
+        0
+    );
 
     // Next tap reusing Android touch.id = 0 gets a fresh monotonic PointerId.
     app.world_mut()
@@ -402,4 +463,70 @@ fn fast_touch_tap_defers_release_and_uses_unique_pointer_ids() {
         .unwrap()
         .pointer_id;
     assert_ne!(third_id, first_id);
+    app.world_mut().write_message(WindowEvent::AppLifecycle(
+        bevy::window::AppLifecycle::WillSuspend,
+    ));
+    app.update();
+    let events = app.world().resource::<Messages<PointerInput>>();
+    assert!(
+        events
+            .iter_current_update_messages()
+            .any(|input| input.pointer_id == third_id
+                && matches!(input.action, PointerAction::Cancel))
+    );
+}
+
+#[test]
+fn stale_releases_preserve_other_pointers_and_do_not_rearm_cancelled_buttons() {
+    use bevy::window::WindowFocused;
+    let mut app = App::new();
+    app.add_message::<WindowEvent>()
+        .init_resource::<PointerState>()
+        .init_resource::<bevy::picking::pointer::PointerMap>()
+        .add_systems(PreUpdate, release_buttons);
+    let world = app.world_mut();
+    let window = world.spawn_empty().id();
+    let target = RenderTarget::Window(WindowRef::Entity(window))
+        .normalize(None)
+        .unwrap();
+    let [mouse, touch, stale, disabled] =
+        std::array::from_fn(|_| world.spawn((Button, Pressed)).id());
+    world.entity_mut(disabled).insert(InteractionDisabled);
+    let child = world.spawn(ChildOf(touch)).id();
+    for (pointer, entity) in [
+        (PointerId::Mouse, mouse),
+        (PointerId::Touch(1), child),
+        (PointerId::Touch(2), disabled),
+    ] {
+        world.spawn(pointer);
+        world
+            .resource_mut::<PointerState>()
+            .get_mut(pointer, PointerButton::Primary)
+            .pressing
+            .insert(
+                entity,
+                (
+                    Location {
+                        target: target.clone(),
+                        position: Vec2::ZERO,
+                    },
+                    bevy::platform::time::Instant::now(),
+                    HitData::new(window, 0., None, None),
+                ),
+            );
+    }
+    app.update();
+    let pressed = |app: &App, entity| app.world().get::<Pressed>(entity).is_some();
+    assert!(pressed(&app, mouse) && pressed(&app, touch));
+    assert!(!pressed(&app, stale) && !pressed(&app, disabled));
+    app.world_mut()
+        .write_message(WindowEvent::WindowFocused(WindowFocused {
+            window,
+            focused: false,
+        }));
+    app.update();
+    assert!(!pressed(&app, mouse) && pressed(&app, touch));
+    app.world_mut().entity_mut(touch).remove::<Pressed>();
+    app.update();
+    assert!(!pressed(&app, touch));
 }

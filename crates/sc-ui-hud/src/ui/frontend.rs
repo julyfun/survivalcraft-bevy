@@ -21,12 +21,7 @@ pub fn install(app: &mut App) {
         .add_systems(Update, switch_page)
         .add_systems(Update, gameplay_click.after(super::refresh))
         .add_observer(invalidate_button_style)
-        .add_systems(
-            PostUpdate,
-            style_buttons
-                .run_if(|game: Res<Session>| !fading_out(&game))
-                .before(UiSystems::Layout),
-        )
+        .add_systems(PostUpdate, style_buttons.before(UiSystems::Layout))
         .add_systems(Update, animate.after(super::refresh))
         .add_systems(Update, panorama_visibility.after(switch_page))
         .add_systems(Update, (scroll_motion, update_scrollbars).chain())
@@ -744,7 +739,7 @@ type Buttons<'w, 's> = Query<
     )>,
 >;
 
-// Keep removals visible to change detection even while styling is paused during a fade.
+// Component removal must invalidate the cached appearance too.
 fn invalidate_button_style(
     event: On<Remove<(Pressed, InteractionDisabled)>>,
     mut styles: Query<&mut ButtonStyle>,
@@ -1265,4 +1260,28 @@ fn pause_settings_clicks_once_at_default_volume_and_escape_is_silent() {
         .trigger(bevy::ui_widgets::Activate { entity: settings });
     app.update();
     assert_eq!(clicks(app.world_mut()).len(), 1);
+}
+
+#[test]
+fn release_restores_button_border_without_a_hover_change() {
+    let mut app = App::new();
+    app.add_observer(invalidate_button_style)
+        .add_systems(PostUpdate, style_buttons);
+    let id = app
+        .world_mut()
+        .spawn((
+            ButtonStyle::Neutral,
+            Hovered::default(),
+            Pressed,
+            BackgroundColor::default(),
+            BorderColor::default(),
+        ))
+        .id();
+    app.update();
+    let down = *app.world().get::<BorderColor>(id).unwrap();
+    app.world_mut().entity_mut(id).remove::<Pressed>();
+    app.update();
+    let up = app.world().get::<BorderColor>(id).unwrap();
+    assert_ne!(up, &down);
+    assert_eq!(up, &ButtonStyle::Neutral.finish(false, false, false).1);
 }

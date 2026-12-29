@@ -342,31 +342,28 @@ pub fn update(
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(display);
-        let active = match action {
+        let selected = match action {
             MoreAction::Chat => composer.expanded(&game),
-            MoreAction::Precipitation => pressed || game.weather.precipitation_started,
-            MoreAction::Fog => pressed || game.weather.fog_started,
-            _ => pressed,
+            MoreAction::Precipitation => game.weather.precipitation_started,
+            MoreAction::Fog => game.weather.fog_started,
+            _ => false,
         };
-        let rect = action.rect(active);
+        let rect = action.rect(pressed);
         for child in children.iter() {
             if let Ok((mut image, chat)) = icons.get_mut(child) {
                 if let Some(chat) = chat {
                     image
                         .reborrow()
                         .map_unchanged(|i| &mut i.image)
-                        .clone_from_if_neq(&chat.0[usize::from(active)]);
-                } else if rect.is_none() {
-                    let tint = if active {
-                        Color::srgb(0.6, 0.85, 1.)
-                    } else {
-                        Color::WHITE
-                    };
-                    image
-                        .reborrow()
-                        .map_unchanged(|i| &mut i.color)
-                        .set_if_neq(tint);
+                        .clone_from_if_neq(&chat.0[usize::from(pressed)]);
                 }
+                let tint = survival_hud::control_tint(
+                    selected || (pressed && rect.is_none() && chat.is_none()),
+                );
+                image
+                    .reborrow()
+                    .map_unchanged(|i| &mut i.color)
+                    .set_if_neq(tint);
                 image
                     .reborrow()
                     .map_unchanged(|image| &mut image.rect)
@@ -533,8 +530,20 @@ mod tests {
             Display::None
         );
         assert_eq!(
-            app.world().entity(fog_icon).get::<ImageNode>().unwrap().rect,
-            MoreAction::Fog.rect(true)
+            app.world()
+                .entity(fog_icon)
+                .get::<ImageNode>()
+                .unwrap()
+                .rect,
+            MoreAction::Fog.rect(false)
+        );
+        assert_eq!(
+            app.world()
+                .entity(fog_icon)
+                .get::<ImageNode>()
+                .unwrap()
+                .color,
+            survival_hud::control_tint(true)
         );
         assert_eq!(
             app.world()
