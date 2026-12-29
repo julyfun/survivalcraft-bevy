@@ -58,18 +58,15 @@ fn chunk_light(chunk: &Chunk, x: i32, height: u16, z: i32) -> Option<u8> {
     chunk.light.as_ref().map(|l| l.get(x as usize, y, z as usize))
 }
 
-fn occupied_mask(chunk: &Chunk) -> u16 {
+fn occupied_sections(chunk: &Chunk) -> Vec<i32> {
     let sections = sc_core::WORLD_HEIGHT / 16;
     let known_top = (0..sections).rev().find(|&sy| !chunk.known(sy * 16)).map_or(0, |sy| sy + 1);
-    chunk.matching_sections(occupies).filter(|&sy| sy >= known_top).fold(0u16, |m, sy| m | (1 << sy))
+    chunk.matching_sections(occupies).filter(|&sy| sy >= known_top).collect()
 }
 
-fn top_sample(chunk: &Chunk, mask: u16, i: usize) -> Option<Sample> {
+fn top_sample(chunk: &Chunk, sections: &[i32], i: usize) -> Option<Sample> {
     let (x, z) = ((i % 16) as i32, (i / 16) as i32);
-    let mut bits = mask;
-    while bits != 0 {
-        let sy = (15 - bits.leading_zeros()) as i32;
-        bits &= !(1 << sy);
+    for &sy in sections.iter().rev() {
         for (dy, id) in chunk.section_column(sy, x, z).into_iter().enumerate().rev() {
             if !occupies(id) { continue; }
             let y = sy * 16 + dy as i32;
@@ -92,13 +89,15 @@ fn top_sample_requires_known_space_above_and_matches_horizon() {
     chunk.set(1, 255, 0, 8);
     chunk.set(2, 60, 0, 8);
     chunk.set(2, 61, 0, 61);
-    let mask = occupied_mask(&chunk);
+    chunk.set(3, 300, 0, 3);
+    let sections = occupied_sections(&chunk);
     let horizon = sc_world::horizon::Samples::from_chunk(&chunk);
-    for i in 0..256 { assert_eq!(top_sample(&chunk, mask, i), horizon.top(i)); }
+    for i in 0..256 { assert_eq!(top_sample(&chunk, &sections, i), horizon.top(i)); }
+    assert_eq!(top_sample(&chunk, &sections, 3).map(|s| s.height), Some(300));
     chunk.hidden.push(2);
-    assert_eq!(top_sample(&chunk, occupied_mask(&chunk), 0).map(|s| s.height), Some(80));
+    assert_eq!(top_sample(&chunk, &occupied_sections(&chunk), 0).map(|s| s.height), Some(80));
     chunk.hidden.push(10);
-    assert!(top_sample(&chunk, occupied_mask(&chunk), 0).is_none());
+    assert!(top_sample(&chunk, &occupied_sections(&chunk), 0).is_none());
 }
 
 impl SurfaceCache {
@@ -169,11 +168,11 @@ fn observe(mut client: ResMut<Client>, game: Res<Session>, terrain: Res<Terrain>
                 }
             }
         } else {
-            let mask = occupied_mask(chunk);
+            let sections = occupied_sections(chunk);
             let previous = cache.chunks.get(&key);
             let complete = chunk.complete();
             let columns = std::array::from_fn(|i| {
-                top_sample(chunk, mask, i).map(|sample| Surface {
+                top_sample(chunk, &sections, i).map(|sample| Surface {
                     sample,
                     light: chunk_light(chunk, (i % 16) as i32, sample.height, (i / 16) as i32),
                 }).or_else(|| (!complete).then(|| previous.and_then(|c| c[i])).flatten())
