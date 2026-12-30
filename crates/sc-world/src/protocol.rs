@@ -413,6 +413,10 @@ pub struct PlayerView {
     pub lightning_strikes: u64,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
 fn is_zero(value: &f32) -> bool {
     value.to_bits() == 0
 }
