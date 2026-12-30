@@ -95,7 +95,7 @@ adb install -r target/debug/apk/survivalcraft-bevy.apk
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --locked --version 0.2.130
-python -m pip install "aiohttp>=3.11,<4" fonttools==4.68.0
+python -m pip install -r tools/requirements-web.txt
 python tools/play_web.py
 ```
 
@@ -109,6 +109,8 @@ python tools/play_web.py
 cargo build --release --locked --no-default-features --features server --bin survivalcraft-server
 ./target/release/survivalcraft-server --server 0.0.0.0:40101 --save-dir /path/to/server-world
 ```
+
+游戏连接使用 QUIC，开服时请放行对应的 UDP 端口。可以用环境变量 `SURVIVALCRAFT_EGRESS_KBPS` 设置全服出口带宽预算，单位为 KiB/s。
 
 运行时需要 `assets/imported/BlocksData.txt` 和 `assets/imported/Database.xml`。可以从已导入素材的机器复制这两个文件，也可以用 `--assets /path/to/assets` 指定包含 `imported` 的目录。
 
