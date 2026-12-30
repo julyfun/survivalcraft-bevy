@@ -1,64 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>角色动作对照</title>
 <style>
 /* Standalone defaults */
 :root {color-scheme:light dark; --foreground:CanvasText; --background:Canvas; --border:color-mix(in srgb,CanvasText 18%,Canvas)}
-body {max-width:1150px;margin:4vh auto;padding:0 12px;font:16px/1.6 system-ui,sans-serif}
+body {max-width:1060px;margin:3vh auto;padding:0 12px;font:15px/1.6 system-ui,sans-serif}
 .viz-row {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 button,select {font:inherit;color:inherit;background:Canvas;border:1px solid var(--border);padding:6px 14px;border-radius:9px}
 button[aria-pressed=true] {background:CanvasText;color:Canvas}
+button:disabled {opacity:.55}
+button:enabled,select {cursor:pointer}
+@media (pointer:coarse) {button,select {min-height:44px}}
 .text-small {font-size:14px}
 </style>
 <div id="avatar-motion">
 <style>
 #avatar-motion {container-type:inline-size;user-select:none}
 #avatar-motion .stage {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:14px 0}
-#avatar-motion figure {margin:0;min-width:0;overflow:hidden;border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--foreground) 3%,var(--background)),color-mix(in srgb,var(--foreground) 8%,var(--background)))}
-#avatar-motion canvas {width:100%;display:block;aspect-ratio:0.82;cursor:grab;touch-action:none;color:var(--background)}
+#avatar-motion figure {position:relative;margin:0;min-width:0;overflow:hidden;border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--foreground) 3%,var(--background)),color-mix(in srgb,var(--foreground) 8%,var(--background)))}
+#avatar-motion canvas {width:100%;display:block;aspect-ratio:0.92;cursor:grab;touch-action:none;color:var(--background)}
 #avatar-motion canvas:active {cursor:grabbing}
-#avatar-motion figcaption {display:flex;gap:6px;align-items:baseline;justify-content:space-between;flex-wrap:wrap;padding:12px 13px 0}
-#avatar-motion .letter {font:600 13px monospace;color:var(--foreground);opacity:.65;margin-right:8px}
+#avatar-motion figcaption {display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 10px 0}
+#avatar-motion .time {position:absolute;bottom:6px;right:10px;pointer-events:none;font-variant-numeric:tabular-nums}
+#avatar-motion .pages {margin-top:10px}
+#avatar-motion .bounds {color:light-dark(#007d89,#65e2e2)}
+#avatar-motion .picks {user-select:text;margin-left:auto}
+#avatar-motion [hidden] {display:none}
 #avatar-motion .scrub {display:flex;align-items:center;gap:12px;margin:12px 0}
 #avatar-motion .scrub input {flex:1;min-width:0}
 #avatar-motion .choices {padding-right:90px}
 #avatar-motion .scrub output {min-width:7em;text-align:right}
-@container (max-width:580px) {
+@container (max-width:730px) {
+  #avatar-motion figcaption {justify-content:center}
+}
+@container (max-width:550px) {
   #avatar-motion .stage {grid-template-columns:1fr}
-  #avatar-motion figure {display:grid;grid-template-columns:30% 70%;align-items:center}
-  #avatar-motion figcaption {display:grid;padding:10px}
-  #avatar-motion canvas {aspect-ratio:1.26}
+  #avatar-motion figure {display:grid;grid-template-columns:minmax(145px,42%) 1fr;align-items:center}
+  #avatar-motion figcaption {display:grid;justify-content:stretch;padding:6px}
+  #avatar-motion canvas {aspect-ratio:1.15;grid-column:2;grid-row:1 / 3}
+  #avatar-motion .time {position:static;grid-column:1;padding:0 6px 6px}
 }
 </style>
-<div class="viz-row choices" aria-label="动作"></div>
+<div class="viz-row choices" aria-label="动作">
+  <button class="btn" data-kind="1">跑步</button>
+  <button class="btn" data-kind="0">走路</button>
+  <button class="btn" data-kind="13">飞行</button>
+  <button class="btn" data-review>已选对照</button>
+  <span><select class="form-select" aria-label="其他动作" data-more><option value="" disabled selected>其他动作</option></select></span>
+</div>
+<div class="viz-row pages">
+  <button class="btn"></button><button class="btn"></button><button class="btn"></button><button class="btn"></button>
+  <span class="picks tabular-nums" aria-live="polite"></span>
+</div>
 <div class="stage"></div>
 <div class="viz-row">
   <button class="btn btn-primary" data-play>暂停</button>
   <button class="btn" data-step="-1">上一帧</button>
   <button class="btn" data-step="1">下一帧</button>
-  <span><select class="form-select" aria-label="播放速度">
+  <span><select class="form-select" aria-label="播放速度" data-rate>
     <option value=".25">0.25×</option><option value=".5">0.5×</option>
     <option value="1" selected>1×</option><option value="1.5">1.5×</option>
   </select></span>
+  <button class="btn" data-box aria-pressed="true">碰撞箱</button>
   <button class="btn" data-bones aria-pressed="false">骨架</button>
   <button class="btn" data-view="0">正面</button>
   <button class="btn" data-view="55">斜侧</button>
   <button class="btn" data-view="90">侧面</button>
   <button class="btn" data-view="180">背面</button>
-  <span class="text-small text-muted">拖动旋转 · 滚轮缩放</span>
 </div>
-<label class="scrub text-small">相位同步<input class="form-range" type="range" min="0" max="1000" value="0"><output aria-live="off" class="tabular-nums"></output></label>
+<label class="scrub text-small">循环进度<input class="form-range" type="range" min="0" max="1000" value="0"><output aria-live="off" class="tabular-nums"></output></label>
+<div class="viz-row text-small"><span class="bounds"></span><span class="text-muted">拖动旋转 · 滚轮缩放</span></div>
 <script>
 (() => {
   const root = document.getElementById('avatar-motion'),
     find = (s) => root.querySelector(s)
-  const { mesh, size, pixels } = /*AVATAR*/{}
+  const { mesh, size, pixels, width, height } = /*AVATAR*/{}
   const tex = Uint8Array.from(atob(pixels), (c) => c.charCodeAt(0))
-  const GAITS = 10, COMBO = 11, ARMED = 12, SERIES = 13, fps = 60
+  const GAITS = 10, COMBO = 11, ARMED = 12, FLIGHT = 13, SERIES = FLIGHT + 1, fps = 60
   const walk = 68 / fps, run = 44 / fps, sprint = 34 / fps, combo = 210 / fps
   const groups = [
-    ['行走', '自然漫步', '负重缓行', '潜行探步', walk, 1.38, 1.55],
-    ['奔跑', '轻跑', '全速冲刺', '侧向疾跑', run, sprint, 0.68],
+    ['走路'],
+    ['跑步'],
     ['跳跃', '原地纵跳', '跨步远跳', '屈膝高跳', 1.26, 1.32, 1.45],
     ['挖掘', '直落破岩', '斜劈矿脉', '低位刨土', 1.23, 1.06, 1.4],
     ['刀攻击', '横斩', '踏步直刺', '过顶重劈', 0.92, 0.87, 1.28],
@@ -70,6 +94,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ['步态对照', '行走', '奔跑', '冲刺', walk, run, sprint],
     ['五段普攻', '主视角', '−90°', '+90°', combo, combo, combo],
     ['持剑移动', '提剑慢行', '拖剑奔跑', '举盾横移', walk, run, 0.83],
+    ['飞行'],
   ]
   const { sin, cos, sqrt, hypot, min, max, PI } = Math,
     rad = PI / 180
@@ -92,6 +117,84 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   const roll = (a, [x, y, z]) => [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a), z]
   const orient = (h, p, r, v) => yaw(h * rad, roll(r * rad, pitch(p * rad, v)))
   const aim = (h, e) => orient(h, -e, 0, Z)
+
+  // One stride from heel strike to the next strike of the same foot.
+  // Name, seconds, contact distance, contact fraction, pelvis height, bob, lift, lean, twist, sway.
+  const walks = [
+    ['自然漫步', walk, .54, .60, .646, .035, .097, 3, 7, .036],
+    ['负重缓行', 1.38, .36, .65, .653, .029, .081, 18, 7, .036],
+    ['潜行探步', 1.55, .32, .69, .506, .020, .074, 31, 7, .036],
+    ['仪仗正步', 1.02, .56, .54, .643, .052, .178, -3, 10, .016],
+    ['背手闲庭', 1.63, .39, .66, .673, .022, .051, -5, 5, .045],
+    ['快步赶路', .83, .57, .53, .630, .054, .116, 12, 16, .023],
+    ['贴地侦察', 1.24, .44, .62, .538, .012, .044, 24, 14, .022],
+    ['高抬涉水', 1.46, .40, .57, .603, .068, .301, 9, 13, .059],
+    ['扶腰蹒跚', 1.84, .31, .71, .608, .037, .052, 21, 5, .069],
+    ['大步摇摆', 1.17, .59, .57, .610, .073, .148, -6, 25, .080],
+    ['踮脚溜边', 1.32, .33, .61, .668, .051, .127, 16, 18, .044],
+    ['机械巡逻', 1.20, .43, .55, .654, .024, .133, 0, 0, .004],
+  ]
+  const runs = [
+    ['轻松慢跑', run, .51, .34, .594, .074, .218, 21, 15, .019],
+    ['全速冲刺', sprint, .588, .28, .594, .067, .262, 36, 15, .019],
+    ['侧向疾跑', .68, .355, .39, .594, .059, .190, 12, 15, .019],
+    ['贴地疾掠', .51, .48, .30, .502, .036, .194, 50, 8, .010],
+    ['高膝弹跑', .66, .36, .27, .589, .140, .369, 5, 18, .024],
+    ['长步腾跃', .86, .54, .24, .565, .188, .258, 19, 21, .021],
+    ['护头突进', .61, .43, .35, .503, .063, .170, 39, 8, .027],
+    ['负伤撤离', .91, .39, .41, .552, .076, .139, 26, 12, .051],
+    ['重装踏地', .84, .45, .44, .514, .086, .197, 20, 23, .055],
+    ['展臂飞奔', .72, .49, .32, .604, .092, .238, 24, 9, .052],
+    ['急促碎步', .46, .29, .42, .616, .028, .127, 14, 8, .012],
+    ['回望逃跑', .64, .51, .31, .573, .105, .241, 18, 19, .036],
+  ]
+  // Seconds, forward pitch, bob amplitude and distance per cycle.
+  const flights = [
+    ['直立悬停', 2.8, 4, .066, 0], ['仰身漂浮', 3.4, -24, .091, .6], ['抱膝浮游', 2.5, 12, .087, 0],
+    ['平展滑翔', 2.7, 73, .046, 6], ['双臂前伸', 1.8, 83, .033, 8], ['单臂领飞', 2.1, 68, .058, 7],
+    ['振臂扑翼', 1.16, 57, .118, 3], ['交替划空', 1.66, 76, .053, 4], ['蛙式蹬空', 1.89, 70, .081, 3.5],
+    ['后掠俯冲', 1.53, 103, .039, 9], ['侧倾巡航', 3.25, 61, .087, 5], ['踏风疾行', .96, 34, .089, 3],
+  ]
+  const catalog = new Map([[0, walks], [1, runs], [FLIGHT, flights]])
+  const kinds = [...catalog.keys()]
+  const code = (g, v) => 'WRF'[kinds.indexOf(g)] + String(v + 1).padStart(2, '0')
+  const duration = (g, v) => catalog.has(g) ? catalog.get(g)[v][1] : groups[g][4 + v]
+
+  // Targets are in the torso frame, so the same strokes work through a bank or dive.
+  function flight(v, s, c) {
+    const [, , angle, bob] = flights[v]
+    const beat = (1 - c) / 2
+    const lean = angle + (v === 6 ? 8 : 3) * s
+    const tilt = [4*s, -7*c, 6*s, 12*s, 3*c, -15+4*s, 3*s, 26*c, 0, 5*s, 39*s, 9*s][v]
+    const hip = [0, .89 - .16*cos(lean*rad) + bob*s, -.16*sin(lean*rad)]
+    const hands = [], feet = [], toes = []
+    for (const k of [-1, 1]) {
+      const wave = k*s, kick = k*c
+      const arm = (spread, up, forward) => hands.push([k*spread, up, forward])
+      const leg = (out, down, forward, toe) => {
+        feet.push([k*out, -down, forward])
+        toes.push(toe - lean)
+      }
+      switch (v) {
+        case 0: arm(.45+.07*c, -.45, .08); leg(.13, .54, .09*wave, -28); break
+        case 1: arm(.64, -.22+.09*s, -.16); leg(.16, .48+.06*wave, .29+.13*wave, -16); break
+        case 2: arm(.22, -.23, .445); leg(.19, .08+.03*c, .25, -38); break
+        case 3: arm(.749, -.07, -.045+.05*c); leg(.22, .60, -.07+.05*wave, -22); break
+        case 4: arm(.115, .51, .08); leg(.104, .63, .034*wave, -15); break
+        case 5:
+          if (k > 0) { arm(.25, .524, .02); leg(.16, .38, .13+.08*c, -32) }
+          else { arm(.41, -.43, -.21); leg(.105, .626, -.05, -16) }
+          break
+        case 6: arm(.42+.32*(1-s*s), -.18*beat, .46*s); leg(.19, .51, -.18+.08*c, -34); break
+        case 7: arm(.44+.22*wave, .45*kick, -.25*wave); leg(.12, .56+.05*kick, .23*wave, -21); break
+        case 8: arm(.15+.56*s*s, .5*c, .13*beat); leg(.12+.22*beat, .62-.36*beat, .15*beat, -13-25*beat); break
+        case 9: arm(.32, -.46, -.23); leg(.11, .625, -.07, -22); break
+        case 10: arm(.69, -.18+.14*wave, .11*kick); leg(.19, .53+.07*wave, -.16, -25); break
+        case 11: arm(.25, -.28+.18*kick, .09+.37*kick); leg(.13, .41-.09*wave, -.08-.41*kick, -24); break
+      }
+    }
+    return { hip, lean, tilt, hands, feet, toes, nod: lean * .39, look: v === 10 ? 28*s : 0 }
+  }
 
   // Bend two fixed-length links toward a pole, respecting the reach limit.
   function chain(a, target, pole, l1, l2) {
@@ -239,6 +342,9 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         0.093 * front + 0.057 * back + 0.135 * drive - 0.0014 * turn]
       hands = [[-0.33, -0.34 - tilt * 0.004, 0.05 + 0.008 * turn], [x, y, z]]
       item = { kind: 'sword', len: 0.77, dir: aim(heading, altitude) }
+    } else if (g === FLIGHT) {
+      ;({ hip, lean, tilt, hands, feet, toes, nod, look } = flight(v, s, c))
+      travel[2] = flights[v][4] * t
     } else if (g >= SERIES) {
       const { keys, len, shield } = sequences[g - SERIES][v]
       const f = t * keys.at(-1)[0]
@@ -268,35 +374,41 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       const run = g === 1,
         side = run && v === 2,
         crouch = !run && v === 2
-      const span = run ? choose(0.51, 0.588, 0.355) : choose(0.54, 0.36, 0.32)
-      const stance = run ? choose(0.34, 0.28, 0.39) : choose(0.60, 0.65, 0.69)
-      const bob = run ? choose(0.074, 0.067, 0.059) : choose(0.035, 0.029, 0.02)
+      const [, , span, stance, base, bob, lift, incline, twist, sway] = catalog.get(g)[v]
+      const hurt = v === (run ? 7 : 8)
+      const stiff = !run && v === 11
       const phase = (t - 0.5 * stance) * 4 * PI
       hip = [
-        -(run ? 0.019 : 0.036) * sin(2 * PI * t + 0.4),
-        (run ? 0.594 : choose(0.646, 0.653, 0.506)) + bob * (1 + (run ? -1 : 1) * cos(phase)) * 0.5,
+        -sway * sin(2 * PI * t + 0.4),
+        base + bob * (1 + (run ? -1 : 1) * cos(phase)) * 0.5 - (hurt ? .055*max(0, s) : 0),
         0,
       ]
-      lean = (run ? choose(21, 36, 12) : choose(3, 18, 31)) + (run ? 2 : 1) * sin(phase)
-      turn = -(run ? 15 : 7) * c + (side ? 25 : 0)
-      tilt = (run ? 4 : 3) * s - (side ? 13 : 0)
-      nod = lean * 0.32
+      lean = incline + (stiff ? 0 : run ? 2 : 1) * sin(phase)
+      turn = -twist * c + (side ? 25 : 0)
+      tilt = 132 * sway * s - (side ? 13 : hurt ? 12 : 0)
+      nod = lean * 0.32 + (hurt ? 9 + 5*s : 0)
       look = side ? 57 : 0
+      if (run && v === 11) {
+        turn -= 37
+        look = -92 + 22*s
+      } else if (!run && v === 6) look = 36*s
       travel[side ? 0 : 2] = (span * t) / stance
       for (let i = 0; i < 2; i++) {
         const k = 2 * i - 1,
           p = (t + i * 0.5) % 1,
           u = clamp((p - stance) / (1 - stance))
-        const rise = sin(PI * u), lift = run ? choose(0.218, 0.262, 0.19) : choose(0.097, 0.081, 0.074)
+        const rise = sin(PI * u)
         // The foot moves backwards at ground speed on both sides of contact.
         const step = span * (0.5 + (smooth(u) - p) / stance) +
-          (run && !side ? choose(0.06, 0.14, 0) * rise * sin(2 * PI * u) - 0.034 : 0)
+          (run && !side ? (v === 1 ? .14 : .06) * rise * sin(2 * PI * u) - .034 : 0)
         const heel = (run ? 4 : 14) * (1 - ramp(p, 0, 0.09) + ramp(u, 0.69, 1))
         const push = (run ? 30 : 23) * ramp(p, stance * 0.72, stance) * (1 - smooth(u))
-        toes[i] = side ? 0 : heel - push - (run ? 51 : 24) * rise * (1 + 0.37 * cos(PI * u))
+        toes[i] = side || stiff ? 0 : heel - push - (run ? 51 : 24) * rise * (1 + 0.37 * cos(PI * u))
+        if (!run && v === 10) toes[i] -= 26
+        if (!run && v === 3) toes[i] += 49 * rise
         const toe = toes[i] * rad
         const sole = 0.081 * cos(toe) + 0.071 * Math.abs(sin(toe))
-        let height = sole + lift * rise ** 2 * (1 + 0.62 * cos(PI * u))
+        let height = sole + lift * (hurt && i ? .4 : 1) * rise ** 2 * (1 + 0.62 * cos(PI * u))
         // Keep the swing knee slightly bent without pulling the pelvis down in flight.
         if (run && !side) {
           const gap = hip[1] - sqrt(0.632 ** 2 - step ** 2) - height
@@ -308,19 +420,35 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
           side ? k * 0.113 : step,
         ]
         const swing = k * cos((t + (run ? 0.042 : -0.037)) * 2 * PI)
-        if (run)
-          hands[i] = [
-            k * (0.25 - 0.087 * swing),
-            -0.306 + choose(0.144, 0.224, 0.16) * swing + 0.104 * swing * swing,
-            0.049 + choose(0.317, 0.418, 0.28) * swing,
-          ]
-        else if (v === 1) hands[i] = [k * 0.142, -0.128 + 0.012 * swing, 0.161]
-        else
-          hands[i] = [
-            k * (0.26 + 0.035 * s),
-            -0.506 + (0.021 + 0.048 * swing) * swing + (crouch ? 0.15 : 0),
-            choose(0.046, 0.01, 0.02) + choose(0.185, 0.121, 0.18) * swing,
-          ]
+        const hand = (out, y, z) => { hands[i] = [k*out, y, z] }
+        const a = swing, b = a*a
+        if (run) switch (v) {
+          case 0: hand(.25-.087*a, -.306+.144*a+.104*b, .049+.317*a); break
+          case 1: hand(.25-.087*a, -.306+.224*a+.104*b, .049+.418*a); break
+          case 2: hand(.25-.087*a, -.306+.16*a+.104*b, .049+.28*a); break
+          case 3: hand(.385+.04*a, -.235+.045*a, -.46-.023*a); break
+          case 4: hand(.21, -.12+.24*a, .17+.25*a); break
+          case 5: hand(.32-.1*a, -.45+.27*b+.13*a, .49*a); break
+          case 6: hand(.18, .12+.04*a, .25+.07*a); break
+          case 7: i ? hand(.02, -.29, .23) : hand(.32, -.32+.12*a, .31*a); break
+          case 8: hand(.38, -.27+.1*a, .16+.2*a); break
+          case 9: hand(.705, -.06+.14*k*s, -.17+.06*a); break
+          case 10: hand(.18, -.17+.09*a, .23+.14*a); break
+          case 11: hand(.35, -.24+.15*a, .08+.29*a+.13*k); break
+        }
+        else switch (v) {
+          case 1: hand(.142, -.128+.012*a, .161); break
+          case 3: hand(.24, -.52+.345*b, .47*a); break
+          case 4: hand(.054, -.39, -.25); break
+          case 5: hand(.26-.08*a, -.34+.16*a, .14+.26*a); break
+          case 6: hand(.24, -.13+.06*a, .28+.095*a); break
+          case 7: hand(.61, -.21+.16*a, .06+.16*a); break
+          case 8: i ? hand(.20, -.35, -.16) : hand(.37, -.45, .18*a); break
+          case 9: hand(.37, -.49+.18*b, .42*a); break
+          case 10: hand(.32, -.08+.16*a, .28); break
+          case 11: hand(.27, -.51+.09*b, .31*a); break
+          default: hand(.26+.035*s, -.506+(.021+.048*a)*a+(crouch ? .15 : 0), .046+.185*a)
+        }
       }
       if (armed) {
         const shield = side
@@ -489,11 +617,13 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       )
     }
     // Keep planted feet stationary by lowering the pelvis to the reachable arc.
-    for (const [i, [x, y, z]] of feet.entries()) {
-      const dx = x - hip[0] - (2 * i - 1) * 0.09
-      hip[1] = min(hip[1], y + sqrt(max(0, 0.633 ** 2 - dx * dx - (z - hip[2]) ** 2)))
+    if (g !== FLIGHT) {
+      for (const [i, [x, y, z]] of feet.entries()) {
+        const dx = x - hip[0] - (2 * i - 1) * 0.09
+        hip[1] = min(hip[1], y + sqrt(max(0, 0.633 ** 2 - dx * dx - (z - hip[2]) ** 2)))
+      }
     }
-    const chest = (v) => g < 2 || g >= COMBO
+    const chest = (v) => g === FLIGHT ? roll(tilt * rad, pitch(lean * rad, v)) : g < 2 || g >= COMBO
       ? pitch(lean * rad, roll(tilt * rad, yaw(turn * rad, v)))
       : orient(turn, lean, tilt, v)
     const shoulder = add(hip, chest([0, 0.528, -0.005]))
@@ -508,12 +638,16 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
         hands = hands.map((p) => sub(p, mul(unit(delta), excess)))
       }
     }
+    const local = g === FLIGHT ? chest : p => p
     for (let i = 0; i < 2; i++) {
       const k = 2 * i - 1
-      const pole = [3, 4, 6].includes(g) || g >= COMBO ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
+      const pole = g === FLIGHT ? [k*.7, -.6, -.8]
+        : [3, 4, 6].includes(g) || g >= COMBO ? [k * 1.1, -0.65, -0.33] : [k * (g === 1 ? 0.27 : 0.62), -1, -0.76]
       if ((g === 5 && v !== 2) || (g === 8 && v === 1)) pole[0] *= 1 + braced * 2
-      arms.push(chain(shoulders[i], add(shoulder, hands[i]), pole, 0.276, 0.251))
-      legs.push(chain(add(hip, [k * 0.09, 0, 0]), feet[i], [k * (g < 2 ? 0.095 : 0.227), 0, 1], 0.354, 0.28))
+      const foot = g === FLIGHT ? add(hip, chest(feet[i])) : feet[i]
+      const knee = [k * (g < 2 ? .095 : g === FLIGHT ? .12 : .227), 0, 1]
+      arms.push(chain(shoulders[i], add(shoulder, local(hands[i])), local(pole), 0.276, 0.251))
+      legs.push(chain(add(hip, local([k * 0.09, 0, 0])), foot, local(knee), 0.354, 0.28))
     }
     const grip = arms[1][2]
     if (item) tip = add(grip, mul(item.dir, item.len))
@@ -529,13 +663,14 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   }
 
   // The same skin sections bend around a shared elbow, knee and ankle.
-  function limb(chain, side, leg, toe) {
+  function limb(chain, side, leg, toe, flying) {
     const [a, b, c] = chain,
       up = unit(sub(a, b)),
       low = unit(sub(b, c))
     const axis = unit(cross(low, up)),
       across = mul(axis, leg ? -1 : 1)
-    const lateral = unit(add(X, mul(across, 0.21)))
+    // Outstretched arms can align with X. Follow the elbow plane through banked turns.
+    const lateral = flying && !leg ? across : unit(add(X, mul(across, 0.21)))
     function frame(y) {
       const z = unit(cross(lateral, y)),
         x = cross(y, z)
@@ -560,17 +695,18 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     const { hip, chest, arms, legs, toes, travel, item, grip, rock, tip, nod, look } = pose(g, v, t)
     const sequence = g === COMBO || g >= SERIES
     const tool = sequence || g === 3 || g === 4
+    const wide = g === FLIGHT || group === REVIEW
     const scale =
       min(
-        W / (sequence ? 3.04 : [1.72, 1.83, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69, 1.72, 3.04, 2.45][g]),
-        H / (g === 2 ? 2.62 : tool ? 2.68 : 2.15),
+        W / (sequence ? 3.04 : wide ? 2.46 : [1.90, 1.90, 1.88, 2.54, 2.86, 2.42, 1.96, 2.1, 2.01, 1.69, 1.72, 3.04, 2.45][g]),
+        H / (g === 2 ? 2.62 : tool ? 2.68 : wide ? 2.52 : 2.21),
       ) * zoom
     const forward = aim(angle, elevation),
       right = yaw(angle * rad, [-1, 0, 0]),
       vertical = cross(right, forward)
     const focus = [
       sequence ? 0.08 : 0,
-      g === 2 ? 1.09 : tool ? 1.07 : 0.836,
+      g === 2 ? 1.09 : tool ? 1.07 : height / 2,
       sequence ? 0.58 : g === 3 ? 0.426 : g === 4 ? 0.33 : g === 5 ? 0.205 : 0,
     ]
     const project = (p) => {
@@ -656,8 +792,9 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       ctx.lineTo(...project(b).slice(0, 2))
       ctx.stroke()
     }
+    const ground = g === FLIGHT ? -.37 : 0
     function shadow(p, r, strength) {
-      const [x, y] = project([p[0], 0, p[2]])
+      const [x, y] = project([p[0], ground, p[2]])
       ctx.save()
       ctx.translate(x, y)
       ctx.scale(1, max(0.105, sin(elevation * rad)))
@@ -672,15 +809,36 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     for (let i = -6; i <= 6; i++) {
       const x = i * 0.3 - ((travel[0] + panel.floor[0]) % 0.3),
         z = i * 0.3 - ((travel[2] + panel.floor[2]) % 0.3)
-      line([x, 0, -2], [x, 0, 2], 0.089, 1.35)
-      line([-2, 0, z], [2, 0, z], 0.089, 1.35)
+      line([x, ground, -2], [x, ground, 2], 0.089, 1.35)
+      line([-2, ground, z], [2, ground, z], 0.089, 1.35)
     }
-    shadow(hip, 0.78, 0.195)
+    // Player bounds stay world-aligned around the root, independent of the visual pose.
+    function bounds(back) {
+      if (!catalog.has(g) || box.getAttribute('aria-pressed') !== 'true') return
+      const color = getComputedStyle(legend).color
+      ctx.save()
+      if (back) ctx.setLineDash([7, 6])
+      const half = [width/2, height/2, width/2]
+      for (let axis = 0; axis < 3; axis++) {
+        const j = (axis + 1) % 3, k = (axis + 2) % 3
+        for (const a of [-1, 1]) for (const b of [-1, 1]) {
+          if (back !== (a*forward[j] <= 0 && b*forward[k] <= 0)) continue
+          const p = [0, height/2, 0]
+          p[j] += a*half[j]
+          p[k] += b*half[k]
+          const d = mul([X,Y,Z][axis], half[axis])
+          line(sub(p, d), add(p, d), back ? .55 : .83, back ? 1.8 : 2.5, color)
+        }
+      }
+      ctx.restore()
+    }
+    shadow(hip, 0.78, g === FLIGHT ? .1 : .195)
+    bounds(true)
     for (let i = 0; i < 2; i++) {
       const ankle = legs[i][2]
-      shadow(ankle, 0.235, 0.53 * max(0, 1 - (ankle[1] - 0.08) * 3.1))
-      part('leg' + i, limb(legs[i], i * 2 - 1, true, toes[i]))
-      part('arm' + i, limb(arms[i], i * 2 - 1, false, 0))
+      shadow(ankle, 0.235, 0.53 * max(0, 1 - (ankle[1] - ground - 0.08) * 3.1))
+      part('leg' + i, limb(legs[i], i * 2 - 1, true, toes[i], g === FLIGHT))
+      part('arm' + i, limb(arms[i], i * 2 - 1, false, 0, g === FLIGHT))
     }
     const body = (p) => add(hip, chest(sub(p, [0, 0.714, 0.008])))
     const neck = [0, 1.381, -0.0235]
@@ -757,6 +915,7 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     ctx.globalAlpha = 1
     panel.layer.putImageData(buffer, 0, 0)
     ctx.drawImage(panel.layer.canvas, 0, 0)
+    bounds(false)
     if (bones.getAttribute('aria-pressed') === 'true') {
       const joints = [body(neck), hip, ...arms.flat(), ...legs.flat()]
       const links = [[joints[0], hip], [arms[0][0], arms[1][0]], [legs[0][0], legs[1][0]]]
@@ -780,19 +939,35 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
 
   const play = find('[data-play]'),
     bones = find('[data-bones]'),
-    rate = find('select'),
+    box = find('[data-box]'),
+    legend = find('.bounds'),
+    review = find('[data-review]'),
+    more = find('[data-more]'),
+    pages = [...root.querySelectorAll('.pages button')],
+    categories = [...root.querySelectorAll('[data-kind]')],
+    rate = find('[data-rate]'),
     scrub = find('input')
-  let group = GAITS,
-    angle = 90,
+  const REVIEW = -1
+  const pageNames = [
+    ['日常', '仪态', '探险', '夸张'],
+    ['基础', '爆发', '逆境', '个性'],
+    ['悬浮', '滑翔', '划动', '变向'],
+  ]
+  const picks = new Map()
+  const slots = new Map(kinds.map(g => [g, [0, 1, 2]]))
+  let group = 1,
+    angle = 55,
     elevation = 11,
     zoom = 1,
     playing = !matchMedia('(prefers-reduced-motion: reduce)').matches
-  const phases = [0.12, 0.12, 0.12]
+  const phases = [0.03, 0.03, 0.03]
   const panels = Array.from({ length: 3 }, () => {
     const fig = document.createElement('figure'),
       canvas = document.createElement('canvas')
     const caption = document.createElement('figcaption')
-    fig.append(caption, canvas)
+    const time = document.createElement('span')
+    time.className = 'time text-small'
+    fig.append(caption, canvas, time)
     find('.stage').append(fig)
     let drag
     canvas.onpointerdown = (e) => {
@@ -816,23 +991,59 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     return {
       canvas,
       caption,
+      time,
       floor: [0, 0, 0],
       ctx: canvas.getContext('2d'),
       layer: document.createElement('canvas').getContext('2d'),
     }
   })
-  const buttons = groups.map(([name], i) => {
-    const button = document.createElement('button')
-    button.className = 'btn'
-    button.textContent = name
-    button.onclick = () => {
-      group = i
-      phases.fill(playing ? 0 : 0.49)
-      select()
-    }
-    return button
+  function show(g) {
+    group = g
+    phases.fill(playing ? 0 : phases[0])
+    select()
+  }
+  categories.forEach(b => b.onclick = () => show(+b.dataset.kind))
+  review.onclick = () => show(REVIEW)
+  pages.forEach((b, i) => b.onclick = () => {
+    slots.set(group, [0, 1, 2].map(j => 3*i + j))
+    show(group)
   })
-  find('.choices').append(...buttons.slice(GAITS), ...buttons.slice(0, GAITS))
+  groups.forEach(([name], g) => {
+    if (!catalog.has(g)) more.add(new Option(name, g))
+  })
+  more.onchange = () => show(+more.value)
+  legend.textContent = '碰撞箱（宽 × 高 × 深） ' + [width, height, width].join(' × ') + ' m'
+  function restore(state) {
+    if (!Array.isArray(state?.privateContent?.choices)) return
+    picks.clear()
+    kinds.forEach((g, i) => {
+      const v = state.privateContent.choices[i]
+      if (Number.isInteger(v) && catalog.get(g)[v]) picks.set(g, v)
+    })
+    if (group === REVIEW && picks.size !== kinds.length) group = 1
+    select()
+  }
+  function save() {
+    window.openai?.setWidgetState?.({
+      modelContent: { selected: summary() },
+      privateContent: { choices: kinds.map(g => picks.get(g) ?? null) },
+    }).catch(() => {})
+  }
+  function summary() {
+    return kinds.filter(g => picks.has(g)).map(g => code(g, picks.get(g))).join(' / ')
+  }
+  function mark() {
+    find('.picks').textContent = picks.size ? '已选  ' + summary() : ''
+    review.disabled = picks.size !== kinds.length
+    review.textContent = '已选对照 ' + picks.size + '/' + kinds.length
+    for (const { caption, g, v } of panels) {
+      const pick = caption.querySelector('button')
+      if (!pick) continue
+      const active = picks.get(g) === v
+      pick.setAttribute('aria-pressed', active)
+      pick.textContent = active ? '已选' : '选它'
+    }
+  }
   const views = [...root.querySelectorAll('[data-view]')]
   for (const b of views)
     b.onclick = () => {
@@ -842,18 +1053,61 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
       render()
     }
   function select() {
-    buttons.forEach((b, i) => b.setAttribute('aria-pressed', i === group))
-    panels.forEach(({ caption, canvas, floor }, i) => {
-      floor.fill(0)
-      const name = groups[group][i + 1]
-      caption.innerHTML =
-        '<span><span class="letter">' +
-        'ABC'[i] +
-        '</span>' +
-        name +
-        '</span><span class="text-muted text-small tabular-nums"></span>'
-      canvas.setAttribute('aria-label', name)
+    const browsing = catalog.has(group)
+    const studying = browsing || group === REVIEW
+    review.setAttribute('aria-pressed', group === REVIEW)
+    more.value = studying ? '' : group
+    categories.forEach(b => b.setAttribute('aria-pressed', +b.dataset.kind === group))
+    box.hidden = !studying
+    legend.hidden = !studying || box.getAttribute('aria-pressed') !== 'true'
+    pages.forEach((b, i) => {
+      b.hidden = !browsing
+      if (!browsing) return
+      b.textContent = (3*i+1) + '–' + (3*i+3) + ' ' + pageNames[kinds.indexOf(group)][i]
+      b.setAttribute('aria-pressed', slots.get(group).every((v, j) => v === 3*i+j))
     })
+    panels.forEach((panel, i) => {
+      const { caption, canvas, floor } = panel
+      floor.fill(0)
+      const g = group === REVIEW ? kinds[i] : group
+      const v = group === REVIEW ? picks.get(g) : browsing ? slots.get(g)[i] : i
+      panel.g = g
+      panel.v = v
+      panel.duration = duration(g, v)
+      if (!studying) {
+        canvas.setAttribute('aria-label', groups[g][v + 1])
+        caption.textContent = 'ABC'[i] + ' · ' + groups[g][v + 1]
+        return
+      }
+      const list = document.createElement('select')
+      list.className = 'form-select'
+      list.setAttribute('aria-label', groups[g][0] + ' ' + 'ABC'[i])
+      catalog.get(g).forEach(([name], j) => list.add(new Option(code(g, j) + ' ' + name, j)))
+      list.value = v
+      canvas.setAttribute('aria-label', list.selectedOptions[0].text)
+      list.onchange = () => {
+        if (browsing) slots.get(g)[i] = +list.value
+        else picks.set(g, +list.value)
+        select()
+        if (!browsing) save()
+      }
+      const wrap = document.createElement('span')
+      wrap.append(list)
+      caption.replaceChildren(wrap)
+      if (browsing) {
+        const pick = document.createElement('button')
+        pick.className = 'btn'
+        pick.setAttribute('aria-label', '选择 ' + code(g, v))
+        pick.onclick = () => {
+          if (picks.get(g) === v) picks.delete(g)
+          else picks.set(g, v)
+          mark()
+          save()
+        }
+        caption.append(pick)
+      }
+    })
+    mark()
     render()
   }
   function resize() {
@@ -871,35 +1125,37 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
   function render() {
     play.textContent = playing ? '暂停' : '播放'
     scrub.value = Math.round(phases[0] * 1000)
-    const f = Math.round(phases[0] * groups[group][4] * fps)
+    const f = Math.round(phases[0] * panels[0].duration * fps)
     const label = ['斜斩', '反挑', '横扫', '突刺', '重劈', '收势'][[26, 50, 77, 108, 165, Infinity].findIndex(end => f < end)]
-    find('output').textContent = group === COMBO ? label + ' · ' + f + ' 帧' : fps + ' 帧/秒'
+    find('output').textContent = group === COMBO ? label + ' · ' + f + ' 帧' : Math.round(phases[0]*100) + '%'
     for (const b of views) b.setAttribute('aria-pressed', angle === +b.dataset.view)
     const ink = getComputedStyle(root).color
     panels.forEach((p, i) => {
-      const duration = groups[group][4 + i]
+      const { duration } = p
       const time = playing || group === COMBO ? duration.toFixed(2) + ' s'
         : Math.round(phases[i] * duration * fps) + ' / ' + Math.round(duration * fps) + ' 帧'
-      if (p.caption.lastChild.textContent !== time) p.caption.lastChild.textContent = time
+      if (p.time.textContent !== time) p.time.textContent = time
       const view = angle + (group === COMBO ? [0, -90, 90][i] : 0)
-      if (p.buffer) draw(p, group, i, phases[i], view, elevation, zoom, ink)
+      if (p.buffer) draw(p, p.g, p.v, phases[i], view, elevation, zoom, ink)
     })
   }
   play.onclick = () => {
     playing = !playing
     render()
   }
-  bones.onclick = () => {
-    bones.setAttribute('aria-pressed', bones.getAttribute('aria-pressed') !== 'true')
+  for (const b of [bones, box]) b.onclick = () => {
+    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true')
+    if (b === box) legend.hidden = b.getAttribute('aria-pressed') !== 'true'
     render()
   }
   function advance(seconds) {
     phases.forEach((phase, i) => {
-      const next = phase + seconds / groups[group][4 + i]
+      const panel = panels[i]
+      const next = phase + seconds / panel.duration
       const loops = Math.floor(next + 1e-10)
       phases[i] = max(0, next - loops)
-      if (loops && (group <= 2 || group === GAITS || group === ARMED))
-        panels[i].floor = add(panels[i].floor, mul(pose(group, i, 1).travel, loops))
+      if (loops)
+        panel.floor = add(panel.floor, mul(pose(panel.g, panel.v, 1).travel, loops))
     })
     render()
   }
@@ -923,6 +1179,8 @@ button[aria-pressed=true] {background:CanvasText;color:Canvas}
     requestAnimationFrame(frame)
   }
   select()
+  restore(window.openai?.widgetState)
+  window.addEventListener('openai:set_globals', e => restore(e.detail.globals.widgetState))
   new ResizeObserver(resize).observe(root)
   resize()
   requestAnimationFrame(frame)

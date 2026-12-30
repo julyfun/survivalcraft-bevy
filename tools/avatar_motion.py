@@ -3,6 +3,7 @@
 import base64
 import gzip
 import json
+import re
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -52,7 +53,10 @@ def avatar():
                     faces.extend((ids[0], ids[i - 1], ids[i]))
         mesh[part] = [list(vertices), faces]
     assert next(indices, None) is None
-    return dict(mesh=mesh, size=skin.width, pixels=base64.b64encode(skin.tobytes()).decode())
+    source = (ROOT / "crates/sc-world/src/locomotion.rs").read_text(encoding="utf8")
+    sizes = dict(re.findall(r"pub const (WIDTH|HEIGHT): f32 = ([\d.]+);", source))
+    return dict(mesh=mesh, size=skin.width, pixels=base64.b64encode(skin.tobytes()).decode(),
+                width=float(sizes["WIDTH"]), height=float(sizes["HEIGHT"]))
 
 
 if __name__ == "__main__":
