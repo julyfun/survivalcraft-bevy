@@ -168,7 +168,7 @@ const shell = new T.BoxGeometry(2 * radius, 2 * radius, 2 * radius)
 export const stops = [14, 6, 2, -2]
 const outline = `
   uniform vec3 boundaryColor;
-  uniform float ledAlpha;
+  uniform float ledAlpha,glowGain;
   float wrap(float x,float s){return mod(x+s*.5,s)-s*.5;}
   float nearDetail(vec3 pos){return 1.-smoothstep(2.3,7.5,distance(cameraPosition,pos));}
   const float R = ${radius.toFixed(1)};
@@ -190,7 +190,7 @@ function contactLines(shader, palette) {
     float core=stroke(dist,.004,px*1.25);
     float falloff=exp(-abs(dist)*12.);
     vec3 hue=linearToOutputTexel(vec4(boundaryColor,1.)).rgb;
-    vec3 light=hue*ledAlpha*(.27*falloff+.32*exp(-abs(dist)*48.));
+    vec3 light=hue*ledAlpha*glowGain*(.27*falloff+.32*exp(-abs(dist)*48.));
     gl_FragColor.rgb=mix(gl_FragColor.rgb+light,mix(vec3(1.),hue,.46*ledAlpha),core);
   `,
     )
@@ -226,9 +226,11 @@ export function boundaryColors(colors) {
   return [scale(1, colors.length), linear, scale(255, peak), scale(limit, peak)].map((hex) => '#' + hex.toUpperCase())
 }
 function screen(state, active, color) {
+  const extra = active.length * state.copies - 1
   const palette = {
     boundaryColor: { value: new T.Color(color) },
     ledAlpha: { value: state.opacity / 100 },
+    glowGain: { value: 1 + (0.6 * extra) / (extra + 16) },
   }
   const mat = new T.ShaderMaterial({
     transparent: true,
@@ -306,12 +308,12 @@ function screen(state, active, color) {
         float feather=exp(-gap*8.)*smoothstep(.012,.04,gap);
         float bracket=stroke(corner-.36,.006,aa)*smoothstep(.015,.05,edge);
         float fine=(hatch*.54*feather+stroke(gap-.072,.001,aa)*.15)*detail;
-        float energy=.32*veil+.44*glow+fine;
+        float energy=(.32*veil+.44*glow)*glowGain+fine;
         float tip=exp(-corner*3.)*.52+bracket*.54;
         float hot=max(spine,tip);
         color=mix(color,boundaryColor,smoothstep(0.,.12,energy*ledAlpha));
         color=mix(color,vec3(1.),.75*hot+.2*glow);
-        alpha=max(alpha,max(.95*hot,energy*ledAlpha*(night?.76:1.)));
+        alpha=max(alpha,max(.95*hot,min(1.,energy*ledAlpha*(night?.76:1.))));
         float ink=motif(p)*detail*smoothstep(.14,.31,gap);
         color=mix(color,vec3(.95,.97,.96),ink);
         gl_FragColor=vec4(color,max(alpha,ink*(night?.49:.67)));

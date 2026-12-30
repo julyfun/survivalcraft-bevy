@@ -11,6 +11,7 @@ const state = {
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
   mix: 3,
+  copies: 1,
   opacity: 60,
   viewpoint: 0,
   icon: 0,
@@ -92,6 +93,7 @@ function lab(active, colors) {
     })
     .join('')
   const status = active.map((p) => `<span title="${p.name}">${svg(p.path)}</span>`).join('')
+  const counts = [1, 8, 30].map((n) => btn('copies', n, n * active.length + ' 条')).join('')
   const mixes = colors
     .map((color, j) =>
       btn(
@@ -103,7 +105,9 @@ function lab(active, colors) {
     .join('')
   return (
     title('边界混色', '点击协议开关，点击色块换色。', seg('pattern', patterns)) +
-    `<div class="rules"><div class="switches">${chips}</div><button id="restore">恢复配色</button></div>` +
+    `<div class="rules"><div class="switches">${chips}</div>` +
+    (active.length ? `<div class="choice"><small>模拟数量</small><div class="segments">${counts}</div></div>` : '') +
+    '<button id="restore">恢复配色</button></div>' +
     frame(
       'scene',
       c,
@@ -197,7 +201,7 @@ function renderPage() {
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
   $('help').textContent = [
     'GLB 导出装配后的静态模型。',
-    '每个开启的协议占一份。色值表示彩光底色，图标和亮线保持白色。',
+    '模拟数量按当前配色比例增加协议，只增强边缘辉光。每种图标在一组中显示一次。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
   ][state.tab]
