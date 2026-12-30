@@ -10,14 +10,13 @@ const state = {
   core: 1,
   types: [0, 1, 2, 3],
   striped: 0,
-  layout: 1,
   opacity: 60,
   viewpoint: 0,
   icon: 0,
   move: 0,
   weapon: 0,
   distance: 3.35,
-  pattern: 0,
+  pattern: 1,
   night: false,
   explode: false,
   paused: false,
@@ -100,7 +99,6 @@ function lab() {
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
-    seg('layout', ['原版', '等高线', '轨道'], '纹样') +
     `<label class="choice"><small>彩光不透明度</small><input id="opacity" type="range" value="${state.opacity}" min="0" max="100" step="5"><output class="time">${state.opacity}%</output></label>` +
     seg('viewpoint', ['地面', '顶角'], '机位') +
     seg('core', pairs(titles), '核心') +

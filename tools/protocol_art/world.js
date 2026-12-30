@@ -197,69 +197,16 @@ function contactLines(shader, palette) {
   `,
     )
 }
-// Compose each repeat as one monochrome graphic, in units of 400 pixels per metre.
-function decal(active, style) {
+// One equal-size slot per protocol. A 48-unit glyph occupies 18 cm of its 25 cm slot.
+function decal(active) {
   const c = document.createElement('canvas')
-  c.width = 640
-  c.height = 256
+  c.width = 200 * active.length
+  c.height = 200
   const ctx = c.getContext('2d')
-  ctx.translate(320, 128)
-  const icon = (i, x, y, size) => {
-    ctx.save()
-    ctx.translate(x - size / 2, y - size / 2)
-    ctx.scale(size / 48, size / 48)
-    ctx.fill(new Path2D(active[i].path), 'evenodd')
-    ctx.restore()
-  }
-  const count = active.length - 1
-  ctx.translate(-49 * count, 0)
-  icon(0, 0, 0, 128)
-  if (style === 0) {
-    ctx.fillRect(-62, -86, 42, 8)
-    ctx.fillRect(-20, -86, 78 + 98 * count, 2)
-    for (let i = 1; i <= count; i++) icon(i, 100 * i + 17, 21, 70)
-    for (let i = 0; i < 6; i++)
-      for (let j = 0; j < 9; j++) {
-        ctx.globalAlpha = (6 - i) * 0.13
-        ctx.fillRect(-80 - 14 * i, -54 + j * 14, 5, 5)
-      }
-  } else if (style === 1) {
-    // Contours occupy the margin and taper away from the main glyph.
-    ctx.save()
-    ctx.lineWidth = 3
-    for (let i = 0; i < 7; i++) {
-      ctx.globalAlpha = 1 - i * 0.12
-      ctx.stroke(new Path2D(`M${-36 - 5 * i} -86 C-38 -55 -96 -65 -79 -17 S-68 15 -91 43 Q-103 56 -91 80`))
-      ctx.translate(-10, 0)
-    }
-    ctx.restore()
-    const end = 58 + count * 99
-    ctx.fillRect(-8, -87, 50, 9)
-    ctx.fillRect(42, -87, end - 42, 2)
-    for (let i = 1; i <= count; i++) {
-      const u = 100 * i + 17
-      icon(i, u, 6, 76)
-      ctx.fillRect(u - 32, 57, 64, 3)
-    }
-    for (let i = 0; i < 3; i++) ctx.fillRect(end - 31 + i * 13, -78, 6, 9)
-  } else {
-    ctx.lineWidth = 3
-    ctx.beginPath()
-    ctx.arc(0, 0, 83, Math.PI * 0.19, Math.PI * 1.81)
-    ctx.stroke()
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.arc(0, 0, 103, Math.PI * 0.8, Math.PI * 1.44)
-    ctx.stroke()
-    ctx.fillRect(-89, -5, 11, 11)
-    ctx.fillRect(-6, -89, 12, 12)
-    if (count) ctx.fillRect(66, -52, 103 * count - 21, 2)
-    for (let i = 1; i <= count; i++) {
-      const u = 103 * i + 27
-      ctx.fill(new Path2D(`M${u} -62 l11 11 -11 11 -11 -11Z`))
-      icon(i, u, 17, 78)
-    }
-  }
+  active.forEach(({ path }, i) => {
+    ctx.setTransform(3, 0, 0, 3, i * 200 + 28, 28)
+    ctx.fill(new Path2D(path), 'evenodd')
+  })
   return new T.CanvasTexture(c)
 }
 function screen(state) {
@@ -279,7 +226,7 @@ function screen(state) {
       time: { value: 0 },
       squares: { value: false },
       night: { value: false },
-      glyphs: { value: decal(active, state.layout) },
+      glyphs: { value: decal(active) },
     },
     vertexShader: `
       varying vec2 plane;
@@ -299,12 +246,10 @@ function screen(state) {
       uniform vec3 centers[SOLIDS],extents[SOLIDS];
 
       float motif(vec2 p){
-        vec2 pitch=vec2(2.4,2.);
-        vec2 q=p+vec2(.75,-.87);
-        q.x+=floor(q.y/pitch.y+.5)*pitch.x*.5;
-        q=mod(q+pitch*.5,pitch)-pitch*.5;
+        vec2 q=mod(p,vec2(2.,1.5))-vec2(1.,.75);
         if(!gl_FrontFacing) q.x=-q.x;
-        return texture2D(glyphs,clamp(q/vec2(1.6,.64)+.5,0.,1.)).a;
+        vec2 size=vec2(textureSize(glyphs,0))/800.;
+        return texture2D(glyphs,clamp(q/size+.5,0.,1.)).a;
       }
       float clearance(){
         float d=world.y;
@@ -326,13 +271,16 @@ function screen(state) {
         float detail=nearDetail(world);
         vec3 line=boundary(world);
         vec3 color=vec3(.73,.8,.86);
-        float alpha=night?.031:.053;
+        float alpha;
         if(squares){
-          vec2 d=abs(mod(p+.0625,.125)-.0625);
-          vec2 g=(1.-smoothstep(vec2(.0003),px*1.1+vec2(.0003),d))*(1.-smoothstep(.015,.056,px));
-          float grid=max(g.x,g.y);
-          alpha+=detail*.073*grid;
+          // One heavy line and one fine line per 25 cm, with pixel-sized antialiasing.
+          vec2 d=abs(mod(p+.125,.25)-.125);
+          vec2 width=vec2(.0003)+px*.55*step(d,vec2(.0625));
+          d=min(d,.125-d);
+          vec2 g=(1.-smoothstep(width,width+px*1.1,d))*(1.-smoothstep(.015,.056,px));
+          alpha=(night?.046:.077)+detail*.102*max(g.x,g.y);
         }else{
+          alpha=night?.031:.053;
           float dy=wrap(p.y-.36*time,3.);
           float sweep=exp(-abs(dy)*7.)*smoothstep(-.012,.0,dy);
           alpha+=.073*sweep+.16*stroke(dy,.001,clamp(px.y,.001,.036));
@@ -354,7 +302,7 @@ function screen(state) {
         alpha=max(alpha,max(.95*hot,energy*ledAlpha*(night?.76:1.)));
         float ink=motif(p)*detail*smoothstep(.14,.31,gap);
         color=mix(color,vec3(.95,.97,.96),ink);
-        gl_FragColor=vec4(color,max(alpha,ink*(night?.61:.83)));
+        gl_FragColor=vec4(color,max(alpha,ink*(night?.49:.67)));
         #include <colorspace_fragment>
       }`,
   })
