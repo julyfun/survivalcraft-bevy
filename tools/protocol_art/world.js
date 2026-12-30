@@ -218,9 +218,12 @@ export function boundaryColors(colors) {
   }
   const byte = (v) => Math.round(v).toString(16).padStart(2, '0')
   const scale = (factor, divisor) => sum.map((v) => byte((v * factor) / divisor)).join('')
-  const linear = light.multiplyScalar(1 / colors.length).getHexString()
-  // Each LED has a peak of 255. Restoring that peak preserves every single LED.
-  return [scale(1, colors.length), linear, scale(255, Math.max(...sum))].map((hex) => '#' + hex.toUpperCase())
+  light.multiplyScalar(1 / colors.length)
+  const linear = light.getHexString()
+  // Keep the RGB proportions, but take the peak from the mean light instead of forcing it to full power.
+  const peak = Math.max(...sum)
+  const limit = Math.round(255 * Math.max(...light.convertLinearToSRGB().toArray()))
+  return [scale(1, colors.length), linear, scale(255, peak), scale(limit, peak)].map((hex) => '#' + hex.toUpperCase())
 }
 function screen(state, active, color) {
   const palette = {

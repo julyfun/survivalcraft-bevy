@@ -10,7 +10,7 @@ const state = {
   core: 1,
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
-  mix: 2,
+  mix: 3,
   opacity: 60,
   viewpoint: 0,
   icon: 0,
@@ -94,7 +94,11 @@ function lab(active, colors) {
   const status = active.map((p) => `<span title="${p.name}">${svg(p.path)}</span>`).join('')
   const mixes = colors
     .map((color, j) =>
-      btn('mix', j, `<i style="background:${color}"></i>${['RGB 平均', '线性光', '等比提亮'][j]} <code>${color}</code>`),
+      btn(
+        'mix',
+        j,
+        `<i style="background:${color}"></i>${['RGB 平均', '线性光', '等比提亮', '限亮混色'][j]} <code>${color}</code>`,
+      ),
     )
     .join('')
   return (
