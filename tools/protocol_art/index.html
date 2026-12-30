@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>协议核心 · 美术预演</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f5ee;color:#182724;font:15px "Segoe UI","Microsoft YaHei",sans-serif;--ink:#174e46;--a:#d67215;--b:#00898d;--c:#8063c9}
+button{color:inherit;cursor:pointer;border:0;font:inherit;font-weight:600;background:none;padding:9px 16px;border-radius:5px}
+button:hover{background:#dfe7dd}
+button.on{color:white;background:var(--ink)}
+main{max-width:1800px;margin:0 auto;padding:0 3.6vw 21px}
+header,.bar,.line,.pack,.choice,.meta,footer,.segments{display:flex;align-items:center}
+header{height:85px;border-bottom:1px solid #c4cfc4;gap:17px}
+h1,h2,h3,p{margin:0}
+h1{font-size:24px;letter-spacing:2px}
+header small,small,.id,code{font:600 12px Consolas,monospace;letter-spacing:1.6px}
+header small{color:#6f7b73}
+header svg{width:36px}
+.pack{margin-left:auto;gap:5px}
+.bar{margin:21px 0 17px;gap:12px;flex-wrap:wrap}
+.bar h2{font-size:20px;font-weight:650;margin-right:8px}
+.desc{font-size:14px;color:#61736c}
+.bar>div:last-child, .end{margin-left:auto}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.tile{min-width:0;position:relative}
+.frame{position:relative;overflow:hidden;border-radius:7px;background:#dbe1dc;isolation:isolate}
+.frame canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.frame canvas:active{cursor:grabbing}
+.tag,.pill{position:absolute;top:14px;left:14px;pointer-events:none;color:white;background:#10201ec9;padding:5px 9px;border-radius:3px;font-size:12px;font-weight:600;letter-spacing:1px}
+.tag{font:700 15px Consolas,monospace;letter-spacing:1px}
+.tag b{color:var(--tone);margin-right:7px}
+.line{margin:13px 0 6px;gap:10px}
+.line h3{font-size:18px}
+.meta{font-size:13px;gap:7px;color:#5e716a}
+.meta:before{content:"";width:7px;height:7px;display:inline-block;background:var(--tone);border-radius:50%}
+.tile p{font-size:14px;color:#53645e;line-height:1.7}
+.meta, .tile button{margin-left:auto}
+.tile button,footer button,.bar .choice>button{padding:6px 11px;font-size:13px;box-shadow:inset 0 0 0 1px #9aafa6}
+.segments{background:#e6e9e1;border-radius:6px;gap:2px;padding:3px}
+.segments button{font-size:14px;padding:6px 13px}
+.core{height:clamp(245px,34vh,480px)}
+.field{height:clamp(192px,25vh,370px)}
+.split{grid-template-columns:1.35fr 1fr}
+.motion{height:clamp(310px,51vh,750px)}
+.scene{height:clamp(350px,57vh,825px)}
+.choice{gap:9px;flex-wrap:wrap}
+.choice>div{gap:3px}
+.choice small{color:#61736c}
+.row{display:flex;gap:14px;align-items:center;margin:16px 0}
+.row input{accent-color:#174e46;min-width:50px;flex:1}
+#restart{background:#174e46;color:white}
+.time{font:600 15px Consolas,monospace;white-space:nowrap}
+.score{display:flex;gap:3px}
+.step{border-top:3px solid #b7c6ba;padding:10px 0;color:#718078;font-size:14px}
+.step.active{border-color:#c86623;color:#98460f;font-weight:bold}
+.step span{font:14px Consolas;margin-left:12px}
+.aim{position:absolute;left:50%;top:50%;font:700 22px monospace;color:white;text-shadow:0 1px 3px #141b1e;transform:translate(-50%,-50%)}
+.hud{position:absolute;top:20%;right:0;display:flex;gap:11px;align-items:center;pointer-events:none;color:white;font-weight:650;font-size:14px;text-shadow:1px 1px 1px #101718,-1px -1px 1px #101718;text-align:right}
+.hud .btn{width:62px;height:59px;position:relative;background:#1b292f84;border:4px solid #706e65;border-right:0;border-radius:19px 0 0 19px;display:grid;place-items:center;overflow:hidden}
+.btn svg{width:41px;height:41px;z-index:2}
+.btn i{position:absolute;left:0;bottom:0;height:5px;background:#6af4ed}
+.hud em{font-style:normal;font-size:12px}
+.icons{height:clamp(165px,25vh,290px);background:#203631;display:flex;align-items:center;justify-content:center;gap:12%;color:white}
+.icons svg{width:28%;max-height:80%}
+.icons svg+svg{width:40px}
+.icons svg:last-child{width:24px}
+.icons b{position:absolute;top:13px;left:15px;color:#acccbb}
+
+.mocks{height:clamp(185px,26vh,340px)}
+.tile:nth-child(3) .mocks .btn{opacity:.55}
+.mocks .hud{top:50%;transform:translateY(-50%)}
+footer{gap:10px;margin-top:22px;border-top:1px solid #cbd4c9;padding-top:16px;font-size:13px;color:#57695e}
+footer span{margin-right:auto}
+#fail{color:#972}
+svg{display:block}
+.link{cursor:pointer}
+.bar .choice{margin-left:auto}
+.note{font-size:15px;line-height:1.7;margin-top:15px}
+.note b{margin-right:12px}
+.wide{display:flex;gap:12px;flex-wrap:wrap}
+.wide .choice{margin:9px 20px 0 0}
+
+
+@media(max-width:960px){
+header small,.meta{display:none}
+header{gap:7px}
+header button{font-size:14px;padding:7px 9px}
+.core{height:240px}
+.motion{height:330px}
+.field{height:180px}
+.grid{gap:10px}
+.line h3{font-size:16px}
+.bar .desc{display:none}
+.split{grid-template-columns:1fr 1fr}
+}
+
+@media(max-width:690px){
+header{flex-wrap:wrap;height:auto;padding:12px 0}
+header .pack{width:100%;margin:0;justify-content:space-between}
+header button{padding:7px}
+.grid{grid-template-columns:1fr}
+.bar>div:last-child,.bar .choice{margin:0}
+.bar{margin:15px 0}
+.core{height:300px}
+.field,.motion{height:245px}
+.scene{height:340px}
+.step span{display:block;margin:4px 0}
+.choice{gap:6px}
+.segments button{padding:6px 9px}
+footer{flex-wrap:wrap}
+.meta{display:flex}
+.tile{margin-bottom:8px}
+footer span{width:100%}
+}
+
+</style>
+
+<main>
+<header><svg viewBox="0 0 40 40" fill="none" stroke="#174e46" stroke-width="3"><path d="M20 3 36 12 36 29 20 38 4 29 4 12Z M4 12 20 21 36 12 M20 21V38"/><path fill="#174e46" d="m20 11 6 3-6 3-6-3Z"/></svg>
+<h1>协议核心</h1><small>PROTOCOL CORE　/　01</small>
+<nav class="pack" id="nav"></nav></header>
+
+<div id="fail" role="status">正在载入预演，请使用支持 WebGL 2 的浏览器。</div>
+<section id="app"></section>
+<footer><span id="help"></span>
+<button id="light">切到夜景</button>
+<button id="pause">暂停动画</button></footer>
+</main>
+
+<script type="application/json" id="models">/*ASSETS*/</script>
+<script>/*BUNDLE*/</script>
+</html>
