@@ -8,7 +8,6 @@ use sc_client::{
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::{frontend, label as text};
 use sc_world::{
-    balance::{Balance, Preset},
     extensions::{self, Capabilities, WorldOption},
     horizon::LiveDistance,
     server_management::{
@@ -843,7 +842,6 @@ pub enum Action {
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
-    ChooseBalance(Preset),
     ChooseLiveTerrain(LiveDistance),
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
@@ -884,7 +882,6 @@ impl Action {
                 | Self::PlayerOption(_)
                 | Self::Extension(_)
                 | Self::ChooseJoinAccess(_)
-                | Self::ChooseBalance(_)
                 | Self::ChooseLiveTerrain(_)
                 | Self::SaveBalanceWeapon
         )
@@ -2653,7 +2650,7 @@ pub fn draw(
             })
             .with_children(|p| {
                 if game.page == Page::WorldOptions {
-                    options::draw(p, &browser, &locale, &assets, &catalog.creatures, scroll);
+                    options::draw(p, &browser, &locale, &assets, scroll);
                 } else if game.page == Page::BalanceWeapons {
                     balance_ui::draw(p, &browser, &locale, &catalog.creatures, scroll);
                 } else if game.page == Page::CharacterManagement {
@@ -2879,7 +2876,6 @@ fn activate(
                 | (Selector::Terrain, Action::Terrain(_))
                 | (Selector::Surface, Action::Surface(_))
                 | (Selector::Mode, Action::Choose(_))
-                | (Selector::Balance, Action::ChooseBalance(_))
                 | (Selector::LiveTerrain, Action::ChooseLiveTerrain(_))
                 | (Selector::JoinAccess, Action::ChooseJoinAccess(_))
         ))
@@ -3379,12 +3375,6 @@ fn activate(
             browser.selector = None;
             browser.form.live_terrain = settings;
             browser.options_description = Some("ui-option-live-terrain-description");
-            browser.dirty = true;
-        }
-        Action::ChooseBalance(preset) if browser.selector == Some(Selector::Balance) => {
-            browser.selector = None;
-            browser.form.balance = Balance::Preset(preset);
-            browser.options_description = Some("ui-option-balance-description");
             browser.dirty = true;
         }
         Action::WorldOptionsTab(tab) if game.page == Page::WorldOptions => {
@@ -4521,13 +4511,13 @@ mod loading_tests {
     #[test]
     fn option_lists_apply_only_choices_from_the_open_list() {
         let mut app = options_page(false);
-        action(&mut app, Action::OpenList(Selector::Balance));
+        action(&mut app, Action::OpenList(Selector::LiveTerrain));
         app.update();
         let access = app.world().resource::<Browser>().form.join_access;
         action(&mut app, Action::ChooseJoinAccess(JoinAccess::NotAllowed));
         assert_eq!(app.world().resource::<Browser>().form.join_access, access);
-        action(&mut app, Action::ChooseBalance(Preset::Sc24));
-        assert_eq!(app.world().resource::<Browser>().form.balance, Balance::Preset(Preset::Sc24));
+        action(&mut app, Action::ChooseLiveTerrain(LiveDistance::M512));
+        assert_eq!(app.world().resource::<Browser>().form.live_terrain, LiveDistance::M512);
 
         action(&mut app, Action::OpenList(Selector::JoinAccess));
         app.update();
@@ -4546,12 +4536,9 @@ mod loading_tests {
     #[test]
     fn read_only_option_lists_are_disabled_and_cannot_open() {
         let mut app = options_page(true);
-        for (tab, selector) in [
-            (WorldOptionsTab::Rules, Selector::Balance),
-            (WorldOptionsTab::Multiplayer, Selector::JoinAccess),
-        ] {
-            action(&mut app, Action::WorldOptionsTab(tab));
-            app.update();
+        action(&mut app, Action::WorldOptionsTab(WorldOptionsTab::Multiplayer));
+        app.update();
+        for selector in [Selector::LiveTerrain, Selector::JoinAccess] {
             let world = app.world_mut();
             let open = Action::OpenList(selector);
             assert!(world.query_filtered::<&Action, With<InteractionDisabled>>()

@@ -59,7 +59,6 @@ pub enum Selector {
     Terrain,
     Surface,
     LiveTerrain,
-    Balance,
     JoinAccess,
 }
 
@@ -71,16 +70,9 @@ impl Selector {
             }
             Self::Terrain => page == Page::WorldOptions && browser.can_edit_terrain(),
             Self::Surface => Self::Terrain.enabled(page, browser) && browser.form.terrain >= 2,
-            Self::LiveTerrain | Self::Balance => page == Page::WorldOptions,
+            Self::LiveTerrain => page == Page::WorldOptions,
             Self::JoinAccess => page == Page::WorldOptions && !browser.is_web_local_world(),
         }
-    }
-}
-
-fn preset_key(preset: Preset) -> &'static str {
-    match preset {
-        Preset::Sc24 => "ui-option-balance-sc24",
-        Preset::Sc25 => "ui-option-balance-sc25",
     }
 }
 
@@ -147,16 +139,6 @@ pub(super) fn selection_dialog(
                         option_rows::distance_label(locale, distance as i32),
                         String::new(),
                         Action::ChooseLiveTerrain(distance),
-                    );
-                }
-            }
-            Selector::Balance => {
-                for preset in Preset::ALL {
-                    let key = preset_key(preset);
-                    row(
-                        locale.text(key),
-                        locale.text(&format!("{key}-description")),
-                        Action::ChooseBalance(preset),
                     );
                 }
             }
@@ -390,7 +372,6 @@ pub(super) fn draw(
     browser: &Browser,
     locale: &I18n,
     assets: &AssetServer,
-    creatures: &sc_world::creatures::CreatureDefs,
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let tab = browser.options_tab;
@@ -494,16 +475,6 @@ pub(super) fn draw(
                         );
                         player_option(p, PlayerOption::FriendlyFire);
                         player_option(p, PlayerOption::ShareMap);
-                        button(
-                            p,
-                            "ui-option-balance",
-                            match form.balance.matching_preset(creatures) {
-                                Ok(Some(preset)) => preset_key(preset),
-                                Ok(None) => "ui-option-balance-custom",
-                                Err(_) => "ui-operation-failed",
-                            },
-                            Action::OpenList(Selector::Balance),
-                        );
                     }
                     WorldOptionsTab::Multiplayer => {
                         button(
