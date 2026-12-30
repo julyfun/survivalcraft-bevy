@@ -1,15 +1,16 @@
 import * as T from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { core } from './cores.js'
-import { display, stops } from './world.js'
-import { icons, protocols, svg } from './icons.js'
+import { display, stops, boundaryColors } from './world.js'
+import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
   tab: 1,
   core: 1,
-  types: [0, 1, 2, 3],
-  striped: 0,
+  enabled: new Set(['noDig', 'reload']),
+  colors: { ...defaultLeds },
+  mix: 2,
   opacity: 60,
   viewpoint: 0,
   icon: 0,
@@ -78,23 +79,34 @@ function overview() {
     grid((i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>')
   )
 }
-function lab() {
-  const { core: c, icon: i, types } = state
-  const list = protocols(i)
-  const active = list.filter((_, j) => types.includes(j))
-  const chips = list
-    .map(
-      ({ name, type, color, path }, j) =>
-        `<button data-key="types" data-value="${j}" style="--tone:${color}" aria-pressed="${types.includes(j)}">${svg(path)}<span>${type} · ${name}</span></button>`,
-    )
+const ledNames = ['白', '青', '红', '蓝', '黄', '绿', '橙', '品红']
+function lab(active, colors) {
+  const { core: c, icon: i, enabled } = state
+  const chips = protocols(i)
+    .map(({ id, name, path }) => {
+      const led = state.colors[id]
+      const choices = leds
+        .map((color, j) => `<option value="${j}" ${led === j ? 'selected' : ''}>${ledNames[j]}　${color}</option>`)
+        .join('')
+      return `<div class="protocol" style="--tone:${leds[led]}"><button data-key="protocol" data-value="${id}" aria-pressed="${enabled.has(id)}">${svg(path)}${name}</button><label title="${name} · ${ledNames[led]} ${leds[led]}"><select data-led="${id}" aria-label="${name} LED 颜色">${choices}</select></label></div>`
+    })
     .join('')
   const status = active.map((p) => `<span title="${p.name}">${svg(p.path)}</span>`).join('')
+  const mixes = colors
+    .map((color, j) =>
+      btn('mix', j, `<i style="background:${color}"></i>${['RGB 平均', '线性光', '等比提亮'][j]} <code>${color}</code>`),
+    )
+    .join('')
   return (
-    title('走近边界', '点选协议自由组合，拖动滑杆进入区域。', seg('pattern', patterns)) +
-    `<div class="rules"><div class="switches">${chips}</div>` +
-    (types.length > 1 ? seg('striped', ['主色优先', '分段边棱']) : '') +
-    '</div>' +
-    frame('scene', c, '', crosshair + `<div class="applied">${status}</div>` + (types.includes(1) ? hud(i) : '')) +
+    title('边界混色', '点击协议开关，点击色块换色。', seg('pattern', patterns)) +
+    `<div class="rules"><div class="switches">${chips}</div><button id="restore">恢复配色</button></div>` +
+    frame(
+      'scene',
+      c,
+      '',
+      crosshair + (status ? `<div class="applied">${status}</div>` : '') + (enabled.has('reload') ? hud(i) : ''),
+    ) +
+    `<div class="mixes">${mixes || '所有协议已关闭，边界隐藏。'}</div>` +
     '<div class="row"><div class="segments">' +
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
@@ -176,10 +188,12 @@ function status() {
 function renderPage() {
   $('fail').textContent = ''
   $('nav').innerHTML = ['方案对照', '边界漫游', '上膛动作', '图标与 HUD'].map((n, i) => btn('tab', i, n)).join('')
-  $('app').innerHTML = [overview, lab, movement, symbols][state.tab]()
+  const active = protocols(state.icon).filter((p) => state.enabled.has(p.id))
+  const colors = boundaryColors(active.map((p) => leds[state.colors[p.id]]))
+  $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
   $('help').textContent = [
     'GLB 导出装配后的静态模型。',
-    '主色顺序为限制、能力、辅助、体验。仅影响显示。拖动视角，滚轮缩放。',
+    '每个开启的协议占一份。色值表示彩光底色，图标和亮线保持白色。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
   ][state.tab]
@@ -190,6 +204,15 @@ function renderPage() {
       e.target.nextElementSibling.value = state.opacity + '%'
       draw()
     }
+    $('restore').onclick = () => {
+      state.colors = { ...defaultLeds }
+      renderPage()
+    }
+    for (const el of document.querySelectorAll('[data-led]'))
+      el.onchange = () => {
+        state.colors[el.dataset.led] = Number(el.value)
+        renderPage()
+      }
     walk(state.distance)
     $('walk').oninput = (e) => {
       walk(-Number(e.target.value))
@@ -221,7 +244,7 @@ function renderPage() {
   const prior = panels[0]
   panels = Array.from(document.querySelectorAll('canvas'), (canvas) => {
     const { type, i } = canvas.dataset
-    const panel = type === 'motion' ? motion(i === '0', state) : display(+i, type, state)
+    const panel = type === 'motion' ? motion(i === '0', state) : display(+i, type, state, active, colors[state.mix])
     const view = panel.view
     if (type === 'scene' && prior?.canvas.dataset.type === 'scene') Object.assign(view, prior.view)
     canvas.onpointerdown = (e) => canvas.setPointerCapture(e.pointerId)
@@ -300,10 +323,9 @@ document.onclick = (e) => {
   if (!b) return
   const { key, value, save, index } = b.dataset
   if (save) download(save, +index)
-  if (key === 'types') {
-    const types = state.types
-    if (types.includes(+value) && types.length === 1) return
-    state.types = types.includes(+value) ? types.filter((i) => i !== +value) : [...types, +value]
+  if (key === 'protocol') {
+    if (state.enabled.has(value)) state.enabled.delete(value)
+    else state.enabled.add(value)
     renderPage()
     return
   }

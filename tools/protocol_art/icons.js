@@ -8,27 +8,26 @@ export const svg = (path) =>
   `<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" fill-rule="evenodd" viewBox="0 0 48 48"><path d="${path}"/></svg>`
 export const icons = reload.map(svg)
 
-// Use sRGB LED colours from sc-render/src/render/led.rs.
-// Display order only. Rule arbitration is independent of the boundary colour.
+// LED order matches sc-render/src/render/led.rs. Colour belongs to each protocol definition.
+export const leds = ['#FFFFFF', '#00FFFF', '#FF0000', '#0000FF', '#FFF000', '#00FF00', '#FF7800', '#FF00FF']
+export const defaultLeds = { noDig: 6, reload: 1, keepItems: 5, music: 7 }
+
 export function protocols(icon) {
   return [
     {
-      type: '限制',
+      id: 'noDig',
       name: '禁止挖掘',
-      color: '#FF7800',
       path: 'M24 2a22 22 0 1 0 .01 0ZM10 13A18 18 0 0 0 35 38ZM13 10A18 18 0 0 1 38 35ZM12 32L20 24L23 27L15 35ZM24 20L28 16L21 12Q33 11 36 26L31 19L27 23Z',
     },
-    { type: '能力', name: '快速上膛', color: '#00FFFF', path: reload[icon] },
+    { id: 'reload', name: '快速上膛', path: reload[icon] },
     {
-      type: '辅助',
+      id: 'keepItems',
       name: '保留物品',
-      color: '#00FF00',
       path: 'M24 2L43 9V21Q42 37 24 46Q6 37 5 21V9ZM21 12H27V19H34V25H27V32H21V25H14V19H21Z',
     },
     {
-      type: '体验',
+      id: 'music',
       name: '区域音乐',
-      color: '#FF00FF',
       path: 'M14 10L41 4V32A8 7 0 1 1 36 25.5V15L19 19V37A8 7 0 1 1 14 30.5Z',
     },
   ]

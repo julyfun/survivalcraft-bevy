@@ -41,7 +41,7 @@ header svg{width:36px}
 .field{height:clamp(192px,25vh,370px)}
 .split{grid-template-columns:1.35fr 1fr}
 .motion{height:clamp(310px,51vh,750px)}
-.scene{height:clamp(350px,52vh,825px)}
+.scene{height:clamp(350px,48vh,825px)}
 .choice{gap:9px;flex-wrap:wrap}
 .choice>div{gap:3px}
 .choice small{color:#61736c}
@@ -81,8 +81,18 @@ svg{display:block}
 .note b{margin-right:12px}
 .rules,.switches,.switches button,.applied{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .rules{justify-content:space-between;margin-bottom:14px}
-.switches button{box-shadow:inset 0 0 0 1px #bac7be;padding:7px 12px;font-size:14px}
-.switches button[aria-pressed=true]{color:white;background:#203631;box-shadow:inset 0 -3px var(--tone)}
+.protocol{display:flex;align-items:center;box-shadow:inset 0 0 0 1px #bac7be;border-radius:5px}
+.protocol:has([aria-pressed=true]){color:white;background:#203631;box-shadow:none}
+.protocol button{padding:7px 11px;font-size:14px}
+.protocol button:hover{background:#81928935}
+.protocol label,.mixes i{position:relative;display:block;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1px #102b2830}
+.protocol label{margin-right:10px;background:var(--tone);outline:2px solid #94a9a969;outline-offset:1px}
+.protocol label:focus-within{outline-color:#1678d8}
+.protocol select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+#restore{font-size:13px;color:var(--ink)}
+.mixes{display:flex;gap:9px;flex-wrap:wrap;color:#516961;margin-top:12px}
+.mixes button{display:flex;align-items:center;justify-content:center;gap:9px;padding:9px;flex:1;box-shadow:inset 0 0 0 1px #bccdc4;font-size:14px}
+.mixes code{font-weight:400;letter-spacing:.4px}
 .switches svg,.applied svg{width:23px;height:23px}
 .applied{position:absolute;top:14px;left:14px;padding:7px 10px;color:#f8fbf9;background:#101d20b8;border-radius:4px}
 .scene:not(.inside) .applied,.scene:not(.inside) .hud{display:none}
@@ -106,7 +116,9 @@ header button{font-size:14px;padding:7px 9px}
 
 @media(max-width:690px){
 .switches{display:grid;grid-template-columns:repeat(2,1fr);width:100%}
-.switches button{font-size:12px;padding:6px;gap:4px;justify-content:center}
+.protocol button{font-size:12px;padding:6px;gap:4px;flex:1;justify-content:center}
+.mixes button{font-size:12px;gap:4px;padding:8px 2px;flex-direction:column}
+.mixes{gap:4px}
 
 .row:has(#walk){flex-wrap:wrap;gap:8px}
 .row:has(#walk) .segments{width:100%;justify-content:space-between}
@@ -133,7 +145,7 @@ footer span{width:100%}
 
 <main>
 <header><svg viewBox="0 0 40 40" fill="none" stroke="#174e46" stroke-width="3"><path d="M20 3 36 12 36 29 20 38 4 29 4 12Z M4 12 20 21 36 12 M20 21V38"/><path fill="#174e46" d="m20 11 6 3-6 3-6-3Z"/></svg>
-<h1>协议核心</h1><small>PROTOCOL CORE　/　10</small>
+<h1>协议核心</h1><small>PROTOCOL CORE　/　11</small>
 <nav class="pack" id="nav"></nav></header>
 
 <div id="fail" role="status">正在载入预演，请使用支持 WebGL 2 的浏览器。</div>

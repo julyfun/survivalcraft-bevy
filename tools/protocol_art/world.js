@@ -1,6 +1,5 @@
 import * as T from 'three'
 import { box, accents, core } from './cores.js'
-import { protocols } from './icons.js'
 const rand = T.MathUtils.seededRandom
 export const models = JSON.parse(document.getElementById('models').textContent)
 const texture = (data) => new T.TextureLoader().load('data:image/png;base64,' + data)
@@ -19,7 +18,8 @@ export function stage(kind, wall) {
   const day = new T.HemisphereLight(0xe9f5ff, 0xb4a077, 2),
     sun = new T.DirectionalLight(0xffeed3, 2.4)
   scene.add(day, sun)
-  if (wall) sun.position.set(-12, 13, -6)
+  const field = kind !== 'core' && kind !== 'motion'
+  if (field) sun.position.set(-12, 13, -6)
   else sun.position.set(-6, 10, 5)
   sun.castShadow = true
   Object.assign(sun.shadow.camera, { left: -19, right: 19, bottom: -19, top: 19, near: 0.1, far: 46 })
@@ -50,7 +50,7 @@ export function stage(kind, wall) {
     grid.material.transparent = true
     grid.material.opacity = 0.28
     scene.add(grid)
-  } else terrain(scene, wall)
+  } else terrain(scene, wall, field)
   function light(night) {
     day.intensity = night ? 0.85 : 1.86
     sun.intensity = night ? 0.72 : 2.19
@@ -62,7 +62,7 @@ export function stage(kind, wall) {
   }
   return { scene, cam, light }
 }
-function terrain(scene, wall) {
+function terrain(scene, wall, field) {
   rand(448)
   const blocks = []
   function block(x, y, z, w, h, d, tile, tint = '#ffffff') {
@@ -93,7 +93,7 @@ function terrain(scene, wall) {
     block(d * Math.sin(a), h * 0.5 - 2, d * Math.cos(a), 7, h, 7, 1, '#718786')
   }
   block(0, -1.43, 0, 150, 0.5, 150, 189, '#5b94a8')
-  if (wall) {
+  if (field) {
     const start = blocks.length
     for (let [x, h] of [
       [-6, 2],
@@ -110,10 +110,12 @@ function terrain(scene, wall) {
     block(3, 3.56, 6, 4.8, 0.16, 1.32, 6)
     block(6, 0.65, 1, 3, 1.3, 2, 4)
     // The floor is flat inside the boundary. Above it, measure clearance from the same blocks we draw.
-    const solids = blocks.slice(start)
-    wall.mat.defines.SOLIDS = solids.length
-    wall.mat.uniforms.centers = { value: solids.map(({ x, y, z }) => new T.Vector3(x, y, z)) }
-    wall.mat.uniforms.extents = { value: solids.map(({ w, h, d }) => new T.Vector3(w, h, d).multiplyScalar(0.5)) }
+    if (wall) {
+      const solids = blocks.slice(start)
+      wall.mat.defines.SOLIDS = solids.length
+      wall.mat.uniforms.centers = { value: solids.map(({ x, y, z }) => new T.Vector3(x, y, z)) }
+      wall.mat.uniforms.extents = { value: solids.map(({ w, h, d }) => new T.Vector3(w, h, d).multiplyScalar(0.5)) }
+    }
     scene.fog.density = 0.021
   }
   const geometry = new T.BoxGeometry()
@@ -165,12 +167,8 @@ const radius = 6
 const shell = new T.BoxGeometry(2 * radius, 2 * radius, 2 * radius)
 export const stops = [14, 6, 2, -2]
 const outline = `
-  uniform vec3 tones[4];
-  uniform float segments,ledAlpha;
-  vec3 boundary(vec3 pos) {
-    float t = fract((pos.x + pos.y + pos.z) / 6.);
-    return tones[int(t * segments)];
-  }
+  uniform vec3 boundaryColor;
+  uniform float ledAlpha;
   float wrap(float x,float s){return mod(x+s*.5,s)-s*.5;}
   float nearDetail(vec3 pos){return 1.-smoothstep(2.3,7.5,distance(cameraPosition,pos));}
   const float R = ${radius.toFixed(1)};
@@ -191,7 +189,7 @@ function contactLines(shader, palette) {
     float px=clamp(fwidth(dist),.0003,.16);
     float core=stroke(dist,.004,px*1.25);
     float falloff=exp(-abs(dist)*12.);
-    vec3 hue=linearToOutputTexel(vec4(boundary(fieldPos),1.)).rgb;
+    vec3 hue=linearToOutputTexel(vec4(boundaryColor,1.)).rgb;
     vec3 light=hue*ledAlpha*(.27*falloff+.32*exp(-abs(dist)*48.));
     gl_FragColor.rgb=mix(gl_FragColor.rgb+light,mix(vec3(1.),hue,.46*ledAlpha),core);
   `,
@@ -209,13 +207,25 @@ function decal(active) {
   })
   return new T.CanvasTexture(c)
 }
-function screen(state) {
-  const active = protocols(state.icon).filter((_, i) => state.types.includes(i))
-  const tones = active.map((p) => new T.Color(p.color))
+// Sum channels before rounding so selection order cannot change the result.
+export function boundaryColors(colors) {
+  if (!colors.length) return []
+  const sum = [0, 0, 0]
+  const light = new T.Color(0)
+  for (const hex of colors) {
+    for (let i = 0; i < 3; i++) sum[i] += parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16)
+    light.add(new T.Color(hex))
+  }
+  const byte = (v) => Math.round(v).toString(16).padStart(2, '0')
+  const scale = (factor, divisor) => sum.map((v) => byte((v * factor) / divisor)).join('')
+  const linear = light.multiplyScalar(1 / colors.length).getHexString()
+  // Each LED has a peak of 255. Restoring that peak preserves every single LED.
+  return [scale(1, colors.length), linear, scale(255, Math.max(...sum))].map((hex) => '#' + hex.toUpperCase())
+}
+function screen(state, active, color) {
   const palette = {
-    tones: { value: Array.from({ length: 4 }, (_, i) => tones[i % active.length]) },
+    boundaryColor: { value: new T.Color(color) },
     ledAlpha: { value: state.opacity / 100 },
-    segments: { value: state.striped ? active.length : 1 },
   }
   const mat = new T.ShaderMaterial({
     transparent: true,
@@ -269,7 +279,6 @@ function screen(state) {
         float gap=min(solid,edge);
         float aa=clamp(fwidth(gap),.001,.07);
         float detail=nearDetail(world);
-        vec3 line=boundary(world);
         vec3 color=vec3(.73,.8,.86);
         float alpha;
         if(squares){
@@ -297,7 +306,7 @@ function screen(state) {
         float energy=.32*veil+.44*glow+fine;
         float tip=exp(-corner*3.)*.52+bracket*.54;
         float hot=max(spine,tip);
-        color=mix(color,line,smoothstep(0.,.12,energy*ledAlpha));
+        color=mix(color,boundaryColor,smoothstep(0.,.12,energy*ledAlpha));
         color=mix(color,vec3(1.),.75*hot+.2*glow);
         alpha=max(alpha,max(.95*hot,energy*ledAlpha*(night?.76:1.)));
         float ink=motif(p)*detail*smoothstep(.14,.31,gap);
@@ -310,10 +319,10 @@ function screen(state) {
   return { mat, palette }
 }
 
-export function display(index, kind, state) {
+export function display(index, kind, state, active, color) {
   const i = kind === 'core' ? index : state.core
   const hero = kind === 'core'
-  const wall = hero ? null : screen(state)
+  const wall = hero || !active.length ? null : screen(state, active, color)
   const { scene, cam, light } = stage(kind, wall)
   const { root, parts, spin } = core(i)
   scene.add(root)
@@ -343,10 +352,12 @@ export function display(index, kind, state) {
       cam.position.set(0, focus + Math.sin(pitch) * r, Math.cos(pitch) * r)
       cam.lookAt(0, focus, 0)
     } else {
-      wall.palette.ledAlpha.value = state.opacity / 100
-      wall.mat.uniforms.time.value = t
-      wall.mat.uniforms.night.value = night
-      wall.mat.uniforms.squares.value = state.pattern === 1
+      if (wall) {
+        wall.palette.ledAlpha.value = state.opacity / 100
+        wall.mat.uniforms.time.value = t
+        wall.mat.uniforms.night.value = night
+        wall.mat.uniforms.squares.value = state.pattern === 1
+      }
       const gap = wide ? distance : kind === 'field' ? stops[index] : 2.6
       const far = T.MathUtils.smoothstep(gap, 2, 15)
       const retreat = Math.max(0, gap - 14)
