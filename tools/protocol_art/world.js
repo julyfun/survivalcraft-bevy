@@ -275,9 +275,9 @@ function screen(state) {
         if(squares){
           // One heavy line and one fine line per 25 cm, with pixel-sized antialiasing.
           vec2 d=abs(mod(p+.125,.25)-.125);
-          vec2 width=vec2(.0003)+px*.55*step(d,vec2(.0625));
+          vec2 halfWidth=mix(vec2(.000225)+px*.41,vec2(.0003)+px*1.1,step(d,vec2(.0625)));
           d=min(d,.125-d);
-          vec2 g=(1.-smoothstep(width,width+px*1.1,d))*(1.-smoothstep(.015,.056,px));
+          vec2 g=(1.-smoothstep(halfWidth-px*.55,halfWidth+px*.55,d))*(1.-smoothstep(.015,.056,px));
           alpha=(night?.046:.077)+detail*.102*max(g.x,g.y);
         }else{
           alpha=night?.031:.053;
