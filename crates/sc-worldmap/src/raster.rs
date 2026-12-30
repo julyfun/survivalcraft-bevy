@@ -60,22 +60,16 @@ impl Axis {
 
     // Only the cells that have the same pixel footprint and texture samples
     // can reuse the final colors. Terrain reuse is independent of this check.
-    fn reusable(
-        &self,
-        old: &Axis,
-        keep: &Range<usize>,
-        src: usize,
-        delta: i32,
-        reach: usize,
-    ) -> Vec<bool> {
+    fn reusable(&self, old: &Axis, keep: &Range<usize>, src: usize, delta: i32) -> Vec<bool> {
         let mut reuse = vec![false; self.coords.len()];
         let left = if src == 0 && keep.start == 0 {
             0
         } else {
-            reach
+            relief::RADIUS
         };
         let right =
-            usize::from(keep.end != self.coords.len() || src + keep.len() != old.coords.len());
+            usize::from(keep.end != self.coords.len() || src + keep.len() != old.coords.len())
+                * relief::RADIUS;
         for i in left..keep.len().saturating_sub(right) {
             let x = keep.start + i;
             let a = self.starts[x]..self.starts[x + 1];
@@ -162,8 +156,8 @@ pub(super) fn render_frame(
         if !xs.is_empty() && !ys.is_empty() {
             shift_rows(&mut frame, xs.clone(), ys.clone(), x, y);
             reuse = (
-                grid.x.reusable(&old.x, &xs, x, delta.x, relief::REACH),
-                grid.y.reusable(&old.y, &ys, y, delta.y, relief::RISE),
+                grid.x.reusable(&old.x, &xs, x, delta.x),
+                grid.y.reusable(&old.y, &ys, y, delta.y),
             );
             shift_rows(
                 rgba,

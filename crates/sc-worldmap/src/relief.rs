@@ -1,10 +1,9 @@
-//! Fixed low sun from the upper left. Work in surface columns, so zooming
-//! in preserves the block textures without turning their texels into slopes.
+//! North-west hillshade at block and hillside scales, independent of texel detail.
 use super::{
     EMPTY_RGBA, RenderInput,
     raster::{Grid, WIDTH, rgb_of},
 };
-use bevy::math::{Vec3A, Vec4};
+use bevy::math::Vec3A;
 use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
 use sc_world::{block_properties, fluids, horizon};
 
@@ -65,24 +64,15 @@ impl Cell {
         if !self.known() {
             return EMPTY_RGBA;
         }
-        let warm = exposure.max(0.);
-        let cool = (-exposure).max(0.);
-        let light = f32::from(self.light) / 255.;
         let [r, g, b] = self.swatch.rgb;
         let base = Vec3A::new(r as f32, g as f32, b as f32);
-        let shaded = match self.swatch.material {
-            Material::Snow => {
-                Vec3A::new(244., 235., 223.) + Vec3A::new(60., 67., 74.) * warm
-                    - Vec3A::new(174., 145., 89.) * cool
-            }
-            Material::Water => base * (1. - cool),
-            _ => {
-                base * (1. + warm - cool * 0.87)
-                    + Vec3A::new(88., 43., 12.) * warm
-                    + Vec3A::new(1., 13., 49.) * cool
-            }
+        let shade = match self.swatch.material {
+            Material::Snow => base * Vec3A::new(0.84, 0.87, 0.91),
+            _ => base,
         };
-        let rgb = (base + (shaded.min(Vec3A::splat(255.)) - base) * 0.94) * light;
+        let rgb = (shade * (1. + exposure) + Vec3A::splat(18. * exposure.max(0.)))
+            .min(Vec3A::splat(255.))
+            * (f32::from(self.light) / 255.);
         [
             rgb.x.round() as u8,
             rgb.y.round() as u8,
@@ -92,128 +82,82 @@ impl Cell {
     }
 }
 
-pub(super) const REACH: usize = 42;
-pub(super) const RISE: usize = (REACH * 53 + 50) / 100;
+pub(super) const RADIUS: usize = 6;
 
-struct Field {
-    width: usize,
-    heights: Vec<f32>,
-}
-
-impl Field {
-    fn new(pixels: &[Cell], width: usize) -> Self {
-        let mut heights = Vec::with_capacity(width * (pixels.len() / WIDTH));
-        for row in pixels.chunks_exact(WIDTH) {
-            for c in &row[..width] {
-                heights.push(if c.known() {
-                    f32::from(c.swatch.height) + 1.
-                } else {
-                    0.
-                });
-            }
-        }
-        Self { width, heights }
+fn exposure(cells: &[Cell], width: usize, x: usize, y: usize) -> f32 {
+    let center = cells[y * WIDTH + x];
+    if !center.known() || matches!(center.swatch.material, Material::Water) {
+        return 0.;
     }
-    fn row(&self, y: usize) -> &[f32] {
-        let n = self.width;
-        &self.heights[y * n..][..n]
-    }
-
-    // Sweep each offset across a row so adjacent rays read consecutive heights.
-    // Traversing from far to near lets unexplored terrain reset the horizon.
-    fn shadows(&self, y: usize, start: usize, shadow: &mut [f32]) {
-        let end = start + shadow.len();
-        for dx in (1..=REACH.min(end)).rev() {
-            let dy = (dx * 53 + 50) / 100;
-            if dy > y {
-                continue;
-            }
-            let from = start.max(dx);
-            let source = &self.row(y - dy)[from - dx..end - dx];
-            let target = &self.row(y)[from..end];
-            let d = dx as f32;
-            let gain = 0.87 / (1.2 + 0.095 * d);
-            let (groups, tail) = shadow[from - start..].as_chunks_mut::<4>();
-            let (src, src_tail) = source.as_chunks::<4>();
-            let (dst, dst_tail) = target.as_chunks::<4>();
-            for ((values, a), b) in groups.iter_mut().zip(src).zip(dst) {
-                let a = Vec4::from_array(*a);
-                let cast =
-                    (a - Vec4::from_array(*b) - Vec4::splat(0.67 * d)) * gain + Vec4::splat(0.348);
-                let high = Vec4::from_array(*values).max(cast);
-                *values = Vec4::select(a.cmpeq(Vec4::ZERO), Vec4::ZERO, high).to_array();
-            }
-            for ((value, &a), &b) in tail.iter_mut().zip(src_tail).zip(dst_tail) {
-                let cast = (a - b - 0.67 * d) * gain + 0.348;
-                *value = if a == 0. { 0. } else { value.max(cast) };
-            }
+    let h = f32::from(center.swatch.height);
+    let height = |x: usize, y: usize| {
+        let c = cells[y * WIDTH + x];
+        if c.known() {
+            f32::from(c.swatch.height)
+        } else {
+            h
         }
-    }
-
-    fn exposure(&self, x: usize, y: usize, material: Material, shadow: f32) -> f32 {
-        let shadow = shadow.min(1.);
-        if matches!(material, Material::Water) {
-            return -0.25 * shadow;
+    };
+    let slope = |radius: usize| {
+        let l = x.saturating_sub(radius);
+        let r = (x + radius).min(width - 1);
+        let u = y.saturating_sub(radius);
+        let d = (y + radius).min(cells.len() / WIDTH - 1);
+        let (west, east, north, south) = (height(l, y), height(r, y), height(x, u), height(x, d));
+        let gradient = (east - west) * 0.38 + (south - north) * 0.62;
+        let ridge = h - (west + east + north + south) * 0.25;
+        if radius == 1 {
+            return (gradient, ridge);
         }
-        let h = self.row(y)[x];
-        let height = |x: usize, y| {
-            let other = self.row(y)[x];
-            if other == 0. { h } else { other }
-        };
-        let left = x.saturating_sub(1);
-        let up = y.saturating_sub(1);
-        let right = (x + 1).min(self.width - 1);
-        let down = (y + 1).min(self.heights.len() / self.width - 1);
-        let a = height(left, up);
-        let b = height(x, up);
-        let c = height(right, up);
-        let d = height(left, y);
-        let e = height(right, y);
-        let f = height(left, down);
-        let g = height(x, down);
-        let i = height(right, down);
-        let slope =
-            (c + 2. * e + i - a - 2. * d - f) * 0.14 + (f + 2. * g + i - a - 2. * b - c) * 0.075;
-        let bend = h - (a + b + c + d + h + e + f + g + i) / 9.;
-        let soft = |v: f32| v / (1. + v * v).sqrt();
-        let local = 0.48 * soft(slope) + 0.11 * soft(bend);
-        match material {
-            Material::Leaves => 0.10 + local * 0.58 - shadow * 0.42,
-            _ => 0.10 + local - shadow * 0.53,
+        let (nw, ne, sw, se) = (height(l, u), height(r, u), height(l, d), height(r, d));
+        let diagonal = se - nw + (sw - ne) * 0.24;
+        (
+            (gradient + diagonal) * 0.5,
+            ridge * 0.5 + (h - (nw + ne + sw + se) * 0.25) * 0.5,
+        )
+    };
+    let soft = |v: f32| v / (1. + v * v).sqrt();
+    let (near, edge) = slope(1);
+    let (mid, _) = slope(3);
+    let (far, relief) = slope(RADIUS);
+    // Keep the one-block terraces visible, even on a long, evenly graded slope.
+    let detail = 0.20 * soft(near * 1.8) + 0.16 * soft(edge * 1.6);
+    let hillside = 0.16 * soft(mid * 0.45) + 0.12 * soft(far * 0.2) + 0.12 * soft(relief * 0.45);
+    match center.swatch.material {
+        Material::Leaves => detail * 0.58 + hillside * 0.45,
+        Material::Snow => {
+            let value = detail + hillside;
+            value.min(0.) * 0.9 + value.max(0.) * 0.24
         }
+        _ => detail + hillside,
     }
 }
 
-#[cfg(test)]
 #[test]
-fn sunlight_is_directional_and_never_crosses_unknown_columns() {
+fn relief_distinguishes_aspect_ridges_and_valleys() {
     let ground = Swatch {
-        height: 0,
+        height: 300,
         rgb: [110; 3],
         material: Material::Ground,
     }
     .lit(1.);
-    let mut pixels = vec![ground; WIDTH * 32];
-    let sample = |pixels: &[Cell], x: usize, y: usize| {
-        let field = Field::new(pixels, 64);
-        let mut shadow = [0.; 5];
-        field.shadows(y, x, &mut shadow);
-        for (offset, &value) in shadow.iter().enumerate() {
-            let mut scalar = [0.];
-            field.shadows(y, x + offset, &mut scalar);
-            assert_eq!(scalar[0], value);
-        }
-        ground.color(field.exposure(x, y, Material::Ground, shadow[0]))
-    };
-    let sun = sample(&pixels, 44, 24);
-    assert!(sun[0] > sun[2] && sun[2] > 110);
-    pixels[2 * WIDTH + 2].swatch.height = 300;
-    let shade = sample(&pixels, 44, 24);
-    assert!(shade[0] < shade[2] && shade[2] < sun[2]);
-    assert_eq!(sample(&pixels, 45, 25), sun);
-    assert_eq!(sample(&pixels, 0, 0), sun);
-    pixels[13 * WIDTH + 23] = Cell::default();
-    assert_eq!(sample(&pixels, 44, 24), sun);
+    let mut cells = vec![ground; WIDTH * 15];
+    let shade = |cells: &[Cell]| exposure(cells, 15, 7, 7);
+    assert_eq!(shade(&cells), 0.);
+    cells[6 * WIDTH + 7] = Cell::default();
+    assert_eq!(shade(&cells), 0.);
+    cells[6 * WIDTH + 7] = ground;
+    cells[6 * WIDTH + 7].swatch.height -= 1;
+    assert!(shade(&cells) > 0.);
+    cells[6 * WIDTH + 7].swatch.height += 2;
+    assert!(shade(&cells) < 0.);
+    cells[6 * WIDTH + 7] = ground;
+    cells[7 * WIDTH + 7].swatch.height += 2;
+    assert!(shade(&cells) > 0.);
+    cells[7 * WIDTH + 7].swatch.height -= 4;
+    assert!(shade(&cells) < 0.);
+    cells[7 * WIDTH + 7].swatch.material = Material::Water;
+    assert_eq!(shade(&cells), 0.);
     assert_eq!(Cell::default().color(1.), EMPTY_RGBA);
 }
 
@@ -224,13 +168,10 @@ pub(super) fn draw(
     grid: &Grid,
     (reuse_x, reuse_y): (Vec<bool>, Vec<bool>),
 ) {
-    let field = Field::new(cells, grid.x.coords.len());
+    let width = grid.x.coords.len();
     let xs = &grid.x.starts;
     let ys = &grid.y.starts;
     let tile = grid.atlas / 16;
-    // Leave a contiguous band of unchanged columns out of the ray sweep.
-    let left = reuse_x.iter().position(|&keep| keep).unwrap_or(0);
-    let right = left + reuse_x[left..].iter().take_while(|&&keep| keep).count();
     const ROWS: usize = 16;
     let draw_rows = |index: usize, block: &mut [[u8; 4]]| {
         let start = index * ROWS;
@@ -240,19 +181,12 @@ pub(super) fn draw(
             if ys[y] >= end {
                 break;
             }
-            let mut shadows = [0.; WIDTH];
-            if reuse_y[y] && right > left {
-                field.shadows(y, 0, &mut shadows[..left]);
-                field.shadows(y, right, &mut shadows[right..field.width]);
-            } else {
-                field.shadows(y, 0, &mut shadows[..field.width]);
-            }
-            for x in 0..field.width {
+            for x in 0..width {
                 if reuse_y[y] && reuse_x[x] {
                     continue;
                 }
                 let mut cell = cells[y * WIDTH + x];
-                let light = field.exposure(x, y, cell.swatch.material, shadows[x]);
+                let light = exposure(cells, width, x, y);
                 let rows = ys[y].max(start)..ys[y + 1].min(end);
                 if tile > 0
                     && let Some((slot, tint)) = cell.texture

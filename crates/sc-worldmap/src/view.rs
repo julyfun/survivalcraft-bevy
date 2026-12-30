@@ -407,7 +407,7 @@ fn fractional_pan_resamples_changed_texels_and_reuses_the_surface() {
 
 #[cfg(test)]
 #[test]
-fn panning_a_column_out_of_view_removes_its_shadow() {
+fn panning_relights_both_edges_of_the_height_field() {
     let geo = sc_world::geography::Geography::new(7, Default::default());
     let ground = crate::Surface {
         sample: horizon::Sample { block_value: 3, height: 0, climate: 0, cover: horizon::Cover::None },
@@ -431,8 +431,8 @@ fn panning_a_column_out_of_view_removes_its_shadow() {
     let original = pixels.clone();
     let moved = RenderInput { center: input.center + Vec2::X, ..input };
     render_frame(&moved, &mut pixels, &mut cache, Some(IVec2::X));
-    let red = |x: usize| (5 * W as usize + x) * 4;
-    assert!(pixels[red(9)] > original[red(10)]);
+    let red = |x: usize| x * 4;
+    assert!(pixels[red(5)] > original[red(6)]);
     let mut fresh = vec![0; pixels.len()];
     render_map(&moved, &mut fresh, &mut SeedCache::default());
     assert!(pixels == fresh);
