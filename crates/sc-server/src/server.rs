@@ -39,6 +39,7 @@ struct EgressBudget {
     limited: bool,
     streamed: bool,
     terrain_cursor: usize,
+    snapshot_interval: u64,
 }
 
 impl EgressBudget {
@@ -63,6 +64,7 @@ impl EgressBudget {
             limited: false,
             streamed: false,
             terrain_cursor: 0,
+            snapshot_interval: 1,
         }
     }
 
@@ -107,6 +109,19 @@ impl EgressBudget {
     fn entity_budget(&self) -> usize {
         // Keep a small stream of gameplay deltas moving while bulk traffic repays debt.
         (self.tokens as usize).clamp(512, sc_world::protocol::entity::MAX_PACKET_BYTES)
+    }
+
+    fn update_snapshot_interval(&mut self, tick: u64, frame_bytes: usize) {
+        // Reserve room for terrain and events before snapshots can consume the
+        // whole link. Keep at least five scheduled updates per second in combat.
+        let interval = (frame_bytes as f64 * HZ / (self.bytes_per_sec * 0.6))
+            .ceil()
+            .clamp(1., HZ / 5.) as u64;
+        // React to new load immediately, but avoid alternating periods in
+        // lockstep with a player's assigned tick when frame sizes fluctuate.
+        if interval > self.snapshot_interval || tick.is_multiple_of(FEEDBACK_TICKS) {
+            self.snapshot_interval = interval;
+        }
     }
 
     fn terrain_order(&self, index: usize, count: usize) -> usize {
@@ -321,6 +336,7 @@ struct StateSync {
     world_tick: u64,
     extension_revision: u64,
     snapshot_tick: u64,
+    snapshot_bytes: usize,
     urgent_status: bool,
     asleep: bool,
     lightning_shown: bool,
@@ -332,12 +348,13 @@ impl StateSync {
         self.bulk.admit(egress)
     }
 
-    fn snapshot_due(&self, tick: u64, id: PlayerId) -> bool {
+    fn snapshot_due(&self, tick: u64, id: PlayerId, interval: u64) -> bool {
         let age = tick.saturating_sub(self.snapshot_tick);
         if self.asleep {
             age >= 15
         } else {
-            self.lag.pressure < 2 || tick % 2 == id % 2 || age >= 2
+            let interval = interval.max(1 + u64::from(self.lag.pressure >= 2));
+            age >= interval || tick % interval == id % interval
         }
     }
 
@@ -664,6 +681,7 @@ impl Peer {
             return Ok(None);
         };
         self.sync.alive = alive;
+        self.sync.snapshot_bytes = bytes;
         // Receiving this snapshot can evict terrain even if backpressure stops
         // this tick before any terrain packets are sent.
         if self.last_center != Some(center) {
@@ -1557,6 +1575,14 @@ impl Runtime {
         let mut dead = Vec::new();
         let count = self.peers.len();
         let mut ready = Vec::with_capacity(count);
+        self.egress.update_snapshot_interval(
+            tick,
+            self.peers
+                .iter()
+                .filter(|p| p.ready && !p.sync.asleep)
+                .map(|p| p.sync.snapshot_bytes)
+                .sum(),
+        );
 
         let start = tick as usize % count.max(1);
         for i in (start..count).chain(0..start) {
@@ -1659,9 +1685,15 @@ impl Runtime {
                 if peer.io.backlogged() {
                     return Ok(());
                 }
+                let interval = if peer.io.is_remote() {
+                    self.egress.snapshot_interval
+                } else {
+                    1
+                };
                 if force_sync
                     || peer.last_center != Some(center)
-                    || peer.sync.snapshot_due(tick, id)
+                    || peer.sync.alive != (player.view.health > 0.)
+                    || peer.sync.snapshot_due(tick, id, interval)
                 {
                     let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
                         return Ok(());
@@ -2344,6 +2376,48 @@ mod transport_tests {
     }
 
     #[test]
+    fn shared_link_staggers_snapshots_and_leaves_room_for_terrain() {
+        let mut budget = EgressBudget::new(54_400.);
+        budget.update_snapshot_interval(1, 4 * 600);
+        assert_eq!(budget.snapshot_interval, 3);
+        let mut players: [StateSync; 4] = Default::default();
+        let mut updates = [0; 4];
+        let mut chunks = [0; 4];
+        for tick in 1..=90 {
+            budget.refill(budget.last + Duration::from_secs_f64(1. / HZ));
+            for (i, sync) in players.iter_mut().enumerate() {
+                if sync.snapshot_due(tick, i as u64, budget.snapshot_interval) {
+                    sync.snapshot_tick = tick;
+                    updates[i] += 1;
+                    budget.charge(600);
+                }
+                sync.bulk.refill(1. / HZ);
+            }
+            let i = budget.terrain_cursor % 4;
+            if players[i].admit_terrain(&mut budget) {
+                budget.charge_terrain(i, &mut players[i], 4096);
+                chunks[i] += 1;
+            }
+        }
+        assert_eq!(updates, [30; 4]);
+        assert!(*chunks.iter().min().unwrap() > 0);
+        assert!(chunks.iter().max().unwrap() - chunks.iter().min().unwrap() <= 1);
+    }
+
+    #[test]
+    fn snapshot_rate_recovers_only_on_feedback_boundaries() {
+        let mut budget = EgressBudget::new(50_000.);
+        for tick in 1..FEEDBACK_TICKS {
+            budget.update_snapshot_interval(tick, 1001 - (tick % 2 == 0) as usize);
+            assert_eq!(budget.snapshot_interval, 2);
+        }
+        budget.update_snapshot_interval(FEEDBACK_TICKS, 1000);
+        assert_eq!(budget.snapshot_interval, 1);
+        budget.update_snapshot_interval(FEEDBACK_TICKS + 1, 100_000);
+        assert_eq!(budget.snapshot_interval, 6);
+    }
+
+    #[test]
     fn sustained_lag_pauses_bulk_before_staggering_snapshots() {
         let mut sync = StateSync::default();
         let window = |sync: &mut StateSync, lag| {
@@ -2356,13 +2430,13 @@ mod transport_tests {
         assert_eq!(window(&mut sync, 8), Some(false));
         assert_eq!(window(&mut sync, 15), Some(true));
         sync.snapshot_tick = 119;
-        assert!(sync.snapshot_due(120, 1));
+        assert!(sync.snapshot_due(120, 1, 1));
         assert_eq!(window(&mut sync, 15), Some(true));
-        assert!(!sync.snapshot_due(120, 1));
-        assert!(sync.snapshot_due(120, 2));
-        assert!(sync.snapshot_due(121, 1));
+        assert!(!sync.snapshot_due(120, 1, 1));
+        assert!(sync.snapshot_due(120, 2, 1));
+        assert!(sync.snapshot_due(121, 1, 1));
         assert_eq!(window(&mut sync, 8), Some(false));
-        assert!(sync.snapshot_due(120, 1));
+        assert!(sync.snapshot_due(120, 1, 1));
         for _ in 0..20 {
             sync.lag.observe(121, 100);
         }
