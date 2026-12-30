@@ -10,7 +10,8 @@ const state = {
   core: 1,
   types: [0, 1, 2, 3],
   striped: 0,
-  layout: 0,
+  layout: 1,
+  opacity: 60,
   viewpoint: 0,
   icon: 0,
   move: 0,
@@ -99,7 +100,8 @@ function lab() {
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
-    seg('layout', ['科技版式', '公共标识', '代码括号'], '纹样') +
+    seg('layout', ['原版', '等高线', '轨道'], '纹样') +
+    `<label class="choice"><small>彩光不透明度</small><input id="opacity" type="range" value="${state.opacity}" min="0" max="100" step="5"><output class="time">${state.opacity}%</output></label>` +
     seg('viewpoint', ['地面', '顶角'], '机位') +
     seg('core', pairs(titles), '核心') +
     seg('icon', pairs(labels), '图标') +
@@ -185,6 +187,11 @@ function renderPage() {
   ][state.tab]
   if (state.tab === 0) $('help').innerHTML += choices.map((i) => `　${abc[i]} ` + save('GLB', i)).join('')
   if ($('walk')) {
+    $('opacity').oninput = (e) => {
+      state.opacity = e.target.valueAsNumber
+      e.target.nextElementSibling.value = state.opacity + '%'
+      draw()
+    }
     walk(state.distance)
     $('walk').oninput = (e) => {
       walk(-Number(e.target.value))

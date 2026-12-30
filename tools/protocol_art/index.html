@@ -46,7 +46,10 @@ header svg{width:36px}
 .choice>div{gap:3px}
 .choice small{color:#61736c}
 .row{display:flex;gap:14px;align-items:center;margin:16px 0}
-.row input{accent-color:#174e46;min-width:50px;flex:1}
+input{accent-color:#174e46}
+#opacity{width:100px}
+output{width:4ch}
+.row input{min-width:50px;flex:1}
 #restart{background:#174e46;color:white}
 .time{font:600 15px Consolas,monospace;white-space:nowrap}
 .score{display:flex;gap:3px}
@@ -84,7 +87,8 @@ svg{display:block}
 .applied{position:absolute;top:14px;left:14px;padding:7px 10px;color:#f8fbf9;background:#101d20b8;border-radius:4px}
 .scene:not(.inside) .applied,.scene:not(.inside) .hud{display:none}
 .wide{display:flex;gap:12px;flex-wrap:wrap}
-.wide .choice{margin:9px 20px 0 0}
+.wide .choice{margin:6px 8px 0 0}
+.wide .segments button{padding-inline:9px}
 
 
 @media(max-width:960px){
@@ -129,7 +133,7 @@ footer span{width:100%}
 
 <main>
 <header><svg viewBox="0 0 40 40" fill="none" stroke="#174e46" stroke-width="3"><path d="M20 3 36 12 36 29 20 38 4 29 4 12Z M4 12 20 21 36 12 M20 21V38"/><path fill="#174e46" d="m20 11 6 3-6 3-6-3Z"/></svg>
-<h1>协议核心</h1><small>PROTOCOL CORE　/　07</small>
+<h1>协议核心</h1><small>PROTOCOL CORE　/　08</small>
 <nav class="pack" id="nav"></nav></header>
 
 <div id="fail" role="status">正在载入预演，请使用支持 WebGL 2 的浏览器。</div>

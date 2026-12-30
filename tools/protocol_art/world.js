@@ -166,7 +166,7 @@ const shell = new T.BoxGeometry(2 * radius, 2 * radius, 2 * radius)
 export const stops = [14, 6, 2, -2]
 const outline = `
   uniform vec3 tones[4];
-  uniform float segments;
+  uniform float segments,ledAlpha;
   vec3 boundary(vec3 pos) {
     float t = fract((pos.x + pos.y + pos.z) / 6.);
     return tones[int(t * segments)];
@@ -192,8 +192,8 @@ function contactLines(shader, palette) {
     float core=stroke(dist,.004,px*1.25);
     float falloff=exp(-abs(dist)*12.);
     vec3 hue=linearToOutputTexel(vec4(boundary(fieldPos),1.)).rgb;
-    vec3 light=hue*(.27*falloff+.32*exp(-abs(dist)*48.));
-    gl_FragColor.rgb=mix(gl_FragColor.rgb+light,mix(hue,vec3(1.),.63),core);
+    vec3 light=hue*ledAlpha*(.27*falloff+.32*exp(-abs(dist)*48.));
+    gl_FragColor.rgb=mix(gl_FragColor.rgb+light,mix(vec3(1.),hue,.46*ledAlpha),core);
   `,
     )
 }
@@ -211,44 +211,54 @@ function decal(active, style) {
     ctx.fill(new Path2D(active[i].path), 'evenodd')
     ctx.restore()
   }
-  const n = active.length
+  const count = active.length - 1
+  ctx.translate(-49 * count, 0)
+  icon(0, 0, 0, 128)
   if (style === 0) {
-    const x = -49 * (n - 1)
-    icon(0, x, 0, 128)
-    ctx.fillRect(x - 62, -86, 42, 8)
-    ctx.fillRect(x - 20, -86, 78 + 98 * (n - 1), 2)
-    for (let i = 1; i < n; i++) icon(i, x + 100 * i + 17, 21, 70)
+    ctx.fillRect(-62, -86, 42, 8)
+    ctx.fillRect(-20, -86, 78 + 98 * count, 2)
+    for (let i = 1; i <= count; i++) icon(i, 100 * i + 17, 21, 70)
     for (let i = 0; i < 6; i++)
       for (let j = 0; j < 9; j++) {
         ctx.globalAlpha = (6 - i) * 0.13
-        ctx.fillRect(x - 80 - 14 * i, -54 + j * 14, 5, 5)
+        ctx.fillRect(-80 - 14 * i, -54 + j * 14, 5, 5)
       }
   } else if (style === 1) {
-    active.forEach(({ type }, i) => {
-      const x = n === 1 || (n === 3 && i === 2) ? 0 : (i % 2) * 120 - 60
-      const y = n <= 2 ? 0 : Math.floor(i / 2) * 120 - 60
-      if (type === '限制') icon(i, x, y, 119)
-      else {
-        ctx.lineWidth = 4
-        ctx.beginPath()
-        ctx.arc(x, y, 51, 0, Math.PI * 2)
-        ctx.stroke()
-        icon(i, x, y, 74)
-      }
-    })
-  } else {
-    const half = 57 * n
-    for (const sign of [-1, 1]) {
-      const x = sign * (half + 22)
-      ctx.fillRect(x, -56, sign * 7, 112)
-      for (const y of [-56, 49]) ctx.fillRect(x, y, -sign * 24, 7)
+    // Contours occupy the margin and taper away from the main glyph.
+    ctx.save()
+    ctx.lineWidth = 3
+    for (let i = 0; i < 7; i++) {
+      ctx.globalAlpha = 1 - i * 0.12
+      ctx.stroke(new Path2D(`M${-36 - 5 * i} -86 C-38 -55 -96 -65 -79 -17 S-68 15 -91 43 Q-103 56 -91 80`))
+      ctx.translate(-10, 0)
     }
-    active.forEach((_, i) => {
-      const x = (i - (n - 1) / 2) * 114
-      icon(i, x, 0, 78)
-      if (i < n - 1) for (const y of [-14, 7]) ctx.fillRect(x + 53, y, 8, 8)
-    })
-    if (n < 4) ctx.fillRect(half + 48, 42, 35, 8)
+    ctx.restore()
+    const end = 58 + count * 99
+    ctx.fillRect(-8, -87, 50, 9)
+    ctx.fillRect(42, -87, end - 42, 2)
+    for (let i = 1; i <= count; i++) {
+      const u = 100 * i + 17
+      icon(i, u, 6, 76)
+      ctx.fillRect(u - 32, 57, 64, 3)
+    }
+    for (let i = 0; i < 3; i++) ctx.fillRect(end - 31 + i * 13, -78, 6, 9)
+  } else {
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.arc(0, 0, 83, Math.PI * 0.19, Math.PI * 1.81)
+    ctx.stroke()
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.arc(0, 0, 103, Math.PI * 0.8, Math.PI * 1.44)
+    ctx.stroke()
+    ctx.fillRect(-89, -5, 11, 11)
+    ctx.fillRect(-6, -89, 12, 12)
+    if (count) ctx.fillRect(66, -52, 103 * count - 21, 2)
+    for (let i = 1; i <= count; i++) {
+      const u = 103 * i + 27
+      ctx.fill(new Path2D(`M${u} -62 l11 11 -11 11 -11 -11Z`))
+      icon(i, u, 17, 78)
+    }
   }
   return new T.CanvasTexture(c)
 }
@@ -257,6 +267,7 @@ function screen(state) {
   const tones = active.map((p) => new T.Color(p.color))
   const palette = {
     tones: { value: Array.from({ length: 4 }, (_, i) => tones[i % active.length]) },
+    ledAlpha: { value: state.opacity / 100 },
     segments: { value: state.striped ? active.length : 1 },
   }
   const mat = new T.ShaderMaterial({
@@ -268,7 +279,6 @@ function screen(state) {
       time: { value: 0 },
       squares: { value: false },
       night: { value: false },
-      style: { value: state.layout },
       glyphs: { value: decal(active, state.layout) },
     },
     vertexShader: `
@@ -286,14 +296,12 @@ function screen(state) {
       uniform sampler2D glyphs;
       uniform float time;
       uniform bool squares,night;
-      uniform int style;
       uniform vec3 centers[SOLIDS],extents[SOLIDS];
 
       float motif(vec2 p){
-        vec2 pitch=style==2 ? vec2(3.) : vec2(2.4,2.);
-        vec2 origin=style==0 ? vec2(-.75,.87) : style==1 ? vec2(-1.5,1.25) : vec2(-.75,1.7);
-        vec2 q=p-origin;
-        if(style==0) q.x+=floor(q.y/pitch.y+.5)*pitch.x*.5;
+        vec2 pitch=vec2(2.4,2.);
+        vec2 q=p+vec2(.75,-.87);
+        q.x+=floor(q.y/pitch.y+.5)*pitch.x*.5;
         q=mod(q+pitch*.5,pitch)-pitch*.5;
         if(!gl_FrontFacing) q.x=-q.x;
         return texture2D(glyphs,clamp(q/vec2(1.6,.64)+.5,0.,1.)).a;
@@ -317,8 +325,7 @@ function screen(state) {
         float aa=clamp(fwidth(gap),.001,.07);
         float detail=nearDetail(world);
         vec3 line=boundary(world);
-        vec3 color=mix(tones[0],vec3(.73,.8,.86),.74);
-        if(segments>1.) color=vec3(.69,.78,.83);
+        vec3 color=vec3(.73,.8,.86);
         float alpha=night?.031:.053;
         if(squares){
           vec2 d=abs(mod(p+.0625,.125)-.0625);
@@ -342,9 +349,9 @@ function screen(state) {
         float energy=.32*veil+.44*glow+fine;
         float tip=exp(-corner*3.)*.52+bracket*.54;
         float hot=max(spine,tip);
-        color=mix(color,line,smoothstep(0.,.21,energy));
+        color=mix(color,line,smoothstep(0.,.12,energy*ledAlpha));
         color=mix(color,vec3(1.),.75*hot+.2*glow);
-        alpha=max(alpha,max(.95*hot,energy*(night?.76:1.)));
+        alpha=max(alpha,max(.95*hot,energy*ledAlpha*(night?.76:1.)));
         float ink=motif(p)*detail*smoothstep(.14,.31,gap);
         color=mix(color,vec3(.95,.97,.96),ink);
         gl_FragColor=vec4(color,max(alpha,ink*(night?.61:.83)));
@@ -388,6 +395,7 @@ export function display(index, kind, state) {
       cam.position.set(0, focus + Math.sin(pitch) * r, Math.cos(pitch) * r)
       cam.lookAt(0, focus, 0)
     } else {
+      wall.palette.ledAlpha.value = state.opacity / 100
       wall.mat.uniforms.time.value = t
       wall.mat.uniforms.night.value = night
       wall.mat.uniforms.squares.value = state.pattern === 1
