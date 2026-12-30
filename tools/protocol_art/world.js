@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { box, accents, core } from './cores.js'
-import { icons } from './icons.js'
+import { protocols } from './icons.js'
 const rand = T.MathUtils.seededRandom
 export const models = JSON.parse(document.getElementById('models').textContent)
 const texture = (data) => new T.TextureLoader().load('data:image/png;base64,' + data)
@@ -13,14 +13,13 @@ atlas.minFilter = T.NearestMipmapLinearFilter
 const clouds = texture(models.clouds)
 clouds.wrapS = clouds.wrapT = T.RepeatWrapping
 
-export function stage(kind) {
+export function stage(kind, palette) {
   const scene = new T.Scene(),
     cam = new T.PerspectiveCamera(39, 1, 0.03, 160)
   const day = new T.HemisphereLight(0xe9f5ff, 0xb4a077, 2),
     sun = new T.DirectionalLight(0xffeed3, 2.4)
   scene.add(day, sun)
-  const field = kind !== 'motion' && kind !== 'core'
-  if (field) sun.position.set(-12, 13, -6)
+  if (palette) sun.position.set(-12, 13, -6)
   else sun.position.set(-6, 10, 5)
   sun.castShadow = true
   Object.assign(sun.shadow.camera, { left: -19, right: 19, bottom: -19, top: 19, near: 0.1, far: 46 })
@@ -51,7 +50,7 @@ export function stage(kind) {
     grid.material.transparent = true
     grid.material.opacity = 0.28
     scene.add(grid)
-  } else terrain(scene, field)
+  } else terrain(scene, palette)
   function light(night) {
     day.intensity = night ? 0.85 : 1.86
     sun.intensity = night ? 0.72 : 2.19
@@ -63,7 +62,7 @@ export function stage(kind) {
   }
   return { scene, cam, light }
 }
-function terrain(scene, field) {
+function terrain(scene, palette) {
   rand(448)
   const blocks = []
   function block(x, y, z, w, h, d, tile, tint = '#ffffff') {
@@ -94,7 +93,7 @@ function terrain(scene, field) {
     block(d * Math.sin(a), h * 0.5 - 2, d * Math.cos(a), 7, h, 7, 1, '#718786')
   }
   block(0, -1.43, 0, 150, 0.5, 150, 189, '#5b94a8')
-  if (field) {
+  if (palette) {
     for (let [x, h] of [
       [-6, 2],
       [-5, 2],
@@ -143,9 +142,9 @@ function terrain(scene, field) {
       diffuseColor *= textureGrad(map,coords,clamp(dFdx(tileUV),-.5,.5)/16.,clamp(dFdy(tileUV),-.5,.5)/16.);
     `,
       )
-    if (field) contactLines(shader)
+    if (palette) contactLines(shader, palette)
   }
-  material.customProgramCacheKey = () => (field ? 'boundary' : 'terrain')
+  material.customProgramCacheKey = () => (palette ? 'boundary' : 'terrain')
   const mesh = new T.InstancedMesh(geometry, material, blocks.length)
   blocks.forEach(({ x, y, z, w, h, d, tint }, i) => {
     mesh.setMatrixAt(i, new T.Matrix4().makeScale(w, h, d).setPosition(x, y, z))
@@ -155,31 +154,24 @@ function terrain(scene, field) {
   scene.add(mesh)
 }
 
-function iconMap(icon) {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const ctx = c.getContext('2d'),
-    tex = new T.CanvasTexture(c),
-    img = new Image()
-  img.onload = () => {
-    ctx.drawImage(img, 0, 0, 128, 128)
-    tex.needsUpdate = true
-  }
-  img.src = 'data:image/svg+xml,' + encodeURIComponent(icons[icon].replaceAll('currentColor', 'white'))
-  return tex
-}
-const logos = icons.map((_, i) => iconMap(i))
 // All six faces and every solid use the same world-space bounds.
 const radius = 6
 const shell = new T.BoxGeometry(2 * radius, 2 * radius, 2 * radius)
 export const stops = [14, 6, 2, -2]
 const outline = `
+  uniform vec3 tones[4];
+  uniform float segments;
+  vec3 boundary(vec3 pos) {
+    float t = fract((pos.x + pos.y + pos.z) / 6.);
+    return tones[int(t * segments)];
+  }
   const float R = ${radius.toFixed(1)};
   float stroke(float d, float width, float pixel) {
     return 1.-smoothstep(width,width+pixel,abs(d));
   }
 `
-function contactLines(shader) {
+function contactLines(shader, palette) {
+  Object.assign(shader.uniforms, palette)
   shader.fragmentShader =
     outline +
     shader.fragmentShader.replace(
@@ -192,40 +184,58 @@ function contactLines(shader) {
     float center=stroke(dist,.006,px*1.2);
     float halo=exp(-abs(dist)*16.);
     vec3 base=gl_FragColor.rgb;
-    vec3 rim=vec3(1.,.863,.54);
+    vec3 rim=linearToOutputTexel(vec4(boundary(fieldPos),1.)).rgb;
     gl_FragColor.rgb=mix(base+rim*.16*halo,rim,center);
   `,
     )
 }
-function lettering() {
+// One row per wall style. Keep all active types together even on a single face.
+function lettering(active) {
   const c = document.createElement('canvas')
-  c.width = 1024
-  c.height = 224
+  c.width = 400 * active.length
+  c.height = 256
   const ctx = c.getContext('2d')
-  ctx.fillStyle = 'white'
-  ctx.font = '500 116px "Microsoft YaHei", sans-serif'
-  ctx.letterSpacing = '16px'
-  ctx.fillText('快速上膛', 18, 148)
-  ctx.fillRect(615, 60, 3, 103)
-  ctx.font = '500 44px "Segoe UI",sans-serif'
-  ctx.letterSpacing = '8px'
-  ctx.fillText('QUICK', 685, 99)
-  ctx.fillText('RELOAD', 685, 163)
-  return new T.CanvasTexture(c)
+  active.forEach(({ path, color, name }, i) => {
+    ctx.fillStyle = color
+    ctx.fillRect(i * 400 + 16, 116, 362, 5)
+    ctx.fillStyle = 'white'
+    ctx.font = '500 60px "Microsoft YaHei", sans-serif'
+    ctx.letterSpacing = '5px'
+    ctx.fillText(name, i * 400 + 117, 84)
+    for (const [x, y] of [
+      [i * 400 + 14, 12],
+      [c.width / 2 + (i - active.length / 2) * 128 + 16, 144],
+    ]) {
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(2, 2)
+      ctx.fillStyle = y < 128 ? 'white' : color
+      ctx.fill(new Path2D(path), 'evenodd')
+      ctx.restore()
+    }
+  })
+  const map = new T.CanvasTexture(c)
+  map.colorSpace = T.SRGBColorSpace
+  return map
 }
-const sign = lettering()
 function screen(state) {
-  return new T.ShaderMaterial({
+  const active = protocols(state.icon).filter((_, i) => state.types.includes(i))
+  const tones = active.map((p) => new T.Color(p.color))
+  const palette = {
+    tones: { value: Array.from({ length: 4 }, (_, i) => tones[i % active.length]) },
+    segments: { value: state.striped ? active.length : 1 },
+  }
+  const mat = new T.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
     uniforms: {
+      ...palette,
+      count: { value: active.length },
       time: { value: 0 },
       squares: { value: false },
       night: { value: false },
-      tint: { value: new T.Color(['#efdcb2', '#c3e2e9', '#dcd2fc'][state.field]) },
-      logo: { value: logos[state.icon] },
-      labelMap: { value: sign },
+      labelMap: { value: lettering(active) },
     },
     vertexShader: `
       varying vec2 plane;
@@ -239,14 +249,11 @@ function screen(state) {
       ${outline}
       varying vec2 plane;
       varying vec3 world;
-      uniform vec3 tint;
-      uniform sampler2D logo,labelMap;
+      uniform float count;
+      uniform sampler2D labelMap;
       uniform float time;
       uniform bool squares,night;
       float wrap(float x,float s){return mod(x+s*.5,s)-s*.5;}
-      float mark(sampler2D tex,vec2 uv){
-        return texture2D(tex,clamp(uv+.5,0.,1.)).a*step(max(abs(uv.x),abs(uv.y)),.5);
-      }
       void main(){
         vec2 p=plane*2.*R;
         vec2 px=max(fwidth(p),vec2(.0001));
@@ -257,48 +264,49 @@ function screen(state) {
         float rail=stroke(edge,.003+.009*joint,aa*1.45);
         float detail=1.-smoothstep(2.3,7.5,distance(cameraPosition,world));
         if(!gl_FrontFacing) p.x=-p.x;
-        vec3 color=tint;
+        vec3 line=boundary(world);
+        vec3 color=mix(tones[0],vec3(1.),.38);
+        if(segments>1.) color=vec3(.69,.78,.83);
         float alpha=night?.046:.077;
-        float ink;
+        vec2 uv=vec2(wrap(p.x+.5,6.),wrap(p.y-1.88,3.));
         if(squares){
           vec2 d=abs(mod(p+.0625,.125)-.0625);
           vec2 g=(1.-smoothstep(vec2(.0003),px*1.1+vec2(.0003),d))*(1.-smoothstep(.015,.056,px));
           float grid=max(g.x,g.y);
           alpha+=detail*.102*grid;
-          vec2 uv=vec2(wrap(p.x+.5,4.),wrap(p.y-1.88,3.));
-          float label=mark(labelMap,(uv-vec2(.14,0.))/vec2(1.26,.276));
-          float icon=mark(logo,(uv+vec2(.645,0.))/.23);
-          ink=max(icon,label);
         }else{
           float dy=wrap(p.y-.36*time,3.);
           float sweep=exp(-abs(dy)*7.)*smoothstep(-.012,.0,dy);
           alpha+=.073*sweep+.16*stroke(dy,.001,clamp(px.y,.001,.036));
-          vec2 uv=vec2(wrap(p.x+1.26,3.),wrap(p.y-1.12,3.));
           float tick=stroke(wrap(p.x,.25),.001,px.x)*stroke(uv.y,.012,px.y);
-          alpha+=detail*step(.23,abs(uv.x))*(.17*stroke(uv.y,0.,px.y)+.32*tick);
-          ink=mark(logo,uv/.21);
+          alpha+=detail*step(.15*count+.05,abs(uv.x))*(.17*stroke(uv.y,0.,px.y)+.32*tick);
         }
-        ink*=detail*(night?.74:.93);
-        color=mix(color,vec3(1.),ink);
+        uv/=vec2(.84*count,.2688);
+        float mask=step(max(abs(uv.x),abs(uv.y)),.5);
+        vec4 mark=texture2D(labelMap,clamp(uv+.5,0.,1.)*vec2(1.,.5)+vec2(0.,squares?.5:0.));
+        float ink=mark.a*mask*detail*(night?.85:1.);
+        color=mix(color,mark.rgb,ink);
         alpha=max(alpha,ink);
         float frame=max(rail,.14*exp(-edge*15.));
-        color=mix(color,vec3(1.,.795,.42),sqrt(frame));
+        color=mix(color,line,sqrt(frame));
         gl_FragColor=vec4(color,max(alpha,frame*.94));
         #include <colorspace_fragment>
       }`,
   })
+  mat.addEventListener('dispose', () => mat.uniforms.labelMap.value.dispose())
+  return { mat, palette }
 }
 
 export function display(index, kind, state) {
   const i = kind === 'core' ? index : state.core
-  const hero = kind === 'core',
-    { scene, cam, light } = stage(kind)
+  const hero = kind === 'core'
+  const wall = hero ? null : screen(state)
+  const { scene, cam, light } = stage(kind, wall?.palette)
   const { root, parts, spin } = core(i)
   scene.add(root)
   const scale = i === 2 ? 2.5 : 1
   const wide = kind === 'scene'
-  const mat = hero ? null : screen(state)
-  if (!hero) scene.add(new T.Mesh(shell, mat))
+  if (wall) scene.add(new T.Mesh(shell, wall.mat))
   const lamp = new T.PointLight(accents[i], 1, scale * 2.3)
   scene.add(lamp)
   const view = { turn: 0, tilt: 0, zoom: 1 }
@@ -322,9 +330,9 @@ export function display(index, kind, state) {
       cam.position.set(0, focus + Math.sin(pitch) * r, Math.cos(pitch) * r)
       cam.lookAt(0, focus, 0)
     } else {
-      mat.uniforms.time.value = t
-      mat.uniforms.night.value = night
-      mat.uniforms.squares.value = state.pattern === 1
+      wall.mat.uniforms.time.value = t
+      wall.mat.uniforms.night.value = night
+      wall.mat.uniforms.squares.value = state.pattern === 1
       const gap = wide ? distance : kind === 'field' ? stops[index] : 2.6
       const far = T.MathUtils.smoothstep(gap, 2, 15)
       const retreat = Math.max(0, gap - 14)

@@ -2,13 +2,14 @@ import * as T from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { core } from './cores.js'
 import { display, stops } from './world.js'
-import { icons } from './icons.js'
+import { icons, protocols, svg } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
   tab: 1,
   core: 1,
-  field: 1,
+  types: [0, 1, 2, 3],
+  striped: 0,
   icon: 0,
   move: 0,
   weapon: 0,
@@ -20,18 +21,17 @@ const state = {
   speed: 1,
 }
 const titles = ['机匣', '棱镜', '星门'],
-  fields = ['琥珀', '冰蓝', '紫晶'],
   patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
-  labels = ['回转', '入槽', '速射']
+  labels = ['三发回转', '斜置双弹', '单发回转']
 const notes = [
   '镶铜护角包住散热栅，顶部亮起表示工作中。',
   '白色支架保护悬浮内芯，中心留空，四面可见。',
   '四角锚定底座，双柱托起菱形场环。可分三层拼装。',
 ]
 const hints = [
-  '金色边棱勾勒体积，远处仍有一层薄薄的透光面。',
+  '彩色边棱勾勒体积，远处仍有一层薄薄的透光面。',
   '接触线沿台阶和梁柱转折，门洞保持畅通。',
   '靠近的部分浮现协议纹样，远侧墙面保持通透。',
 ]
@@ -77,16 +77,34 @@ function overview() {
   )
 }
 function lab() {
-  const { core: c, field: f, icon: i } = state
+  const { core: c, icon: i, types } = state
+  const list = protocols(i)
+  const active = list.filter((_, j) => types.includes(j))
+  const primary = active[0]
+  const chips = list
+    .map(
+      ({ name, type, color, path }, j) =>
+        `<button data-key="types" data-value="${j}" style="--tone:${color}" aria-pressed="${types.includes(j)}">${svg(path)}<span>${type} · ${name}</span></button>`,
+    )
+    .join('')
+  const caption = types.length === 1 ? primary.type : state.striped ? '分段边棱' : primary.type + '主色'
+  const status = active.map((p) => `<span style="color:${p.color}" title="${p.name}">${svg(p.path)}</span>`).join('')
   return (
-    title('走近边界', '拖动视角，滚轮缩放。', seg('pattern', patterns)) +
-    frame('scene', c, titles[c] + '　/　' + fields[f], crosshair + hud(i)) +
+    title('走近边界', '点选协议自由组合，拖动滑杆进入区域。', seg('pattern', patterns)) +
+    `<div class="rules"><div class="switches">${chips}</div>` +
+    (types.length > 1 ? seg('striped', ['主色优先', '分段边棱']) : '') +
+    '</div>' +
+    frame(
+      'scene',
+      c,
+      titles[c] + '　/　' + caption,
+      crosshair + `<div class="applied">${status}</div>` + (types.includes(1) ? hud(i) : ''),
+    ) +
     '<div class="row"><div class="segments">' +
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
     seg('core', pairs(titles), '核心') +
-    seg('field', fields, '幕色') +
     seg('icon', pairs(labels), '图标') +
     '</div>'
   )
@@ -95,7 +113,7 @@ function walk(d) {
   state.distance = d
   $('walk').value = -d
   $('gap').textContent = (d < 0 ? '区内 ' : '区外 ') + Math.abs(d).toFixed(2) + ' m'
-  document.querySelector('.scene .hud').style.display = d < 0 ? 'flex' : 'none'
+  document.querySelector('.scene').classList.toggle('inside', d < 0)
   document.querySelectorAll('[data-key=distance]').forEach((b) => b.classList.toggle('on', Number(b.dataset.value) === d))
 }
 function movement() {
@@ -129,7 +147,7 @@ function symbols() {
     title('上膛图标', '大图与 40、24 像素的轮廓对比。选择后可在其余页面预览。') +
     grid(
       (i) =>
-        `<div class="frame icons"><b>${abc[i]}</b>${icons[i].repeat(3)}</div><div class="line"><h3>${labels[i]}</h3>${btn('icon', i, state.icon === i ? '已选择' : '选用')}${save('SVG', i)}</div><p>${['回转箭头加提升符，适配三种武器。', '向下压入开放槽，刻意保留负空间。', '弹丸加速度线，枪械辨识度高，弓弩较弱。'][i]}</p>`,
+        `<div class="frame icons"><b>${abc[i]}</b>${icons[i].repeat(3)}</div><div class="line"><h3>${labels[i]}</h3>${btn('icon', i, state.icon === i ? '已选择' : '选用')}${save('SVG', i)}</div><p>${['三发弹药配短弧箭头，强调换弹动作。', '轮廓最简单，也容易被看成弹药库存。', '单发弹药配回转箭头，小尺寸下箭头更突出。'][i]}</p>`,
     ) +
     title('右侧动态按钮', '沿用半透明底板、内侧圆角与白色图形。') +
     grid((i) =>
@@ -164,7 +182,7 @@ function renderPage() {
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab]()
   $('help').textContent = [
     'GLB 导出装配后的静态模型。',
-    '拖动滑杆穿过边界。金线沿实体表面转折，图案随距离渐显。',
+    '主色顺序为限制、能力、辅助、体验。仅影响显示。拖动视角，滚轮缩放。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
   ][state.tab]
@@ -198,10 +216,12 @@ function renderPage() {
       }
       if (m.material?.isShaderMaterial || m.material?.isMeshBasicMaterial) m.material.dispose()
     })
+  const prior = panels[0]
   panels = Array.from(document.querySelectorAll('canvas'), (canvas) => {
     const { type, i } = canvas.dataset
     const panel = type === 'motion' ? motion(i === '0', state) : display(+i, type, state)
     const view = panel.view
+    if (type === 'scene' && prior?.canvas.dataset.type === 'scene') Object.assign(view, prior.view)
     canvas.onpointerdown = (e) => canvas.setPointerCapture(e.pointerId)
     canvas.onpointermove = (e) => {
       if (!canvas.hasPointerCapture(e.pointerId)) return
@@ -278,6 +298,13 @@ document.onclick = (e) => {
   if (!b) return
   const { key, value, save, index } = b.dataset
   if (save) download(save, +index)
+  if (key === 'types') {
+    const types = state.types
+    if (types.includes(+value) && types.length === 1) return
+    state.types = types.includes(+value) ? types.filter((i) => i !== +value) : [...types, +value]
+    renderPage()
+    return
+  }
   if (key === 'distance') {
     walk(Number(value))
     draw()

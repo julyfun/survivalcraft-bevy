@@ -1,5 +1,34 @@
-export const icons = [
-  '<path d="M35 15A15 15 0 1 0 39 29" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="square"/><path d="M24 17 40 19 38 3Z"/><path d="M16 27 24 19 32 27V34L24 26 16 34Z"/>',
-  '<path d="M21 3H27V21L35 13 39 17 24 32 9 17 13 13 21 21Z M6 28H12V37H36V28H42V43H6Z"/>',
-  '<g transform="rotate(36 24 24)"><path d="M16 30V16Q16 9 24 2Q32 9 32 16V30ZM16 33H32V38H16Z M11 23H7V40H11ZM41 14H37V31H41ZM22 41H26V47H22Z"/></g>',
-].map((content) => '<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 48 48">' + content + '</svg>')
+const round = (x) => `M${x} 38V28L${x + 1} 26V24L${x + 4} 18L${x + 7} 24V26L${x + 8} 28V38ZM${x} 40h8v4h-8Z`
+const reload = [
+  'M2 19A22 22 0 0 1 40 9L45 5L44 18L31 14L36 12A17 17 0 0 0 7 19Z' + round(9) + round(20) + round(31),
+  'M5 28L12 13L15 12L17 8L24 3L25 12L23 16L24 19L17 34ZM4 30L16 36L14 40L2 34Z M21 32L28 17L31 16L33 12L40 7L41 16L39 20L40 23L33 38ZM20 34L32 40L30 44L18 38Z',
+  'M41 28A17 17 0 1 1 34 10L29 15L44 17L43 2L38 7A22 22 0 1 0 46 28Z M18 31V22L20 19V16L24 10L28 16V19L30 22V31Z M18 33H30V37H18Z',
+]
+export const svg = (path) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" fill-rule="evenodd" viewBox="0 0 48 48"><path d="${path}"/></svg>`
+export const icons = reload.map(svg)
+
+// Display order only. Rule arbitration is independent of the boundary colour.
+export function protocols(icon) {
+  return [
+    {
+      type: '限制',
+      name: '禁止挖掘',
+      color: '#FF9265',
+      path: 'M24 2a22 22 0 1 0 .01 0ZM11 15A16 16 0 0 0 33 37ZM15 11A16 16 0 0 1 37 33Z',
+    },
+    { type: '能力', name: '快速上膛', color: '#60D9FF', path: reload[icon] },
+    {
+      type: '辅助',
+      name: '保留物品',
+      color: '#65F1B0',
+      path: 'M24 2L43 9V21Q42 37 24 46Q6 37 5 21V9ZM21 12H27V19H34V25H27V32H21V25H14V19H21Z',
+    },
+    {
+      type: '体验',
+      name: '区域音乐',
+      color: '#C4A0FF',
+      path: 'M14 10L41 4V32A8 7 0 1 1 36 25.5V15L19 19V37A8 7 0 1 1 14 30.5Z',
+    },
+  ]
+}

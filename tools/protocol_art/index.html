@@ -41,7 +41,7 @@ header svg{width:36px}
 .field{height:clamp(192px,25vh,370px)}
 .split{grid-template-columns:1.35fr 1fr}
 .motion{height:clamp(310px,51vh,750px)}
-.scene{height:clamp(350px,57vh,825px)}
+.scene{height:clamp(350px,52vh,825px)}
 .choice{gap:9px;flex-wrap:wrap}
 .choice>div{gap:3px}
 .choice small{color:#61736c}
@@ -76,6 +76,14 @@ svg{display:block}
 .bar .choice{margin-left:auto}
 .note{font-size:15px;line-height:1.7;margin-top:15px}
 .note b{margin-right:12px}
+.rules,.switches,.switches button,.applied{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.rules{justify-content:space-between;margin-bottom:14px}
+.switches button{box-shadow:inset 0 0 0 1px #bac7be;padding:7px 12px;font-size:14px}
+.switches button[aria-pressed=true]{color:white;background:#203631;box-shadow:inset 0 -3px var(--tone)}
+.switches svg,.applied svg{width:23px;height:23px}
+.switches button[aria-pressed=true] svg{color:var(--tone)}
+.applied{position:absolute;top:14px;left:14px;padding:7px 10px;background:#101d20b8;border-radius:4px}
+.scene:not(.inside) .applied,.scene:not(.inside) .hud,.inside .pill{display:none}
 .wide{display:flex;gap:12px;flex-wrap:wrap}
 .wide .choice{margin:9px 20px 0 0}
 
@@ -94,6 +102,9 @@ header button{font-size:14px;padding:7px 9px}
 }
 
 @media(max-width:690px){
+.switches{display:grid;grid-template-columns:repeat(2,1fr);width:100%}
+.switches button{font-size:12px;padding:6px;gap:4px;justify-content:center}
+
 .row:has(#walk){flex-wrap:wrap;gap:8px}
 .row:has(#walk) .segments{width:100%;justify-content:space-between}
 
@@ -119,7 +130,7 @@ footer span{width:100%}
 
 <main>
 <header><svg viewBox="0 0 40 40" fill="none" stroke="#174e46" stroke-width="3"><path d="M20 3 36 12 36 29 20 38 4 29 4 12Z M4 12 20 21 36 12 M20 21V38"/><path fill="#174e46" d="m20 11 6 3-6 3-6-3Z"/></svg>
-<h1>协议核心</h1><small>PROTOCOL CORE　/　02</small>
+<h1>协议核心</h1><small>PROTOCOL CORE　/　04</small>
 <nav class="pack" id="nav"></nav></header>
 
 <div id="fail" role="status">正在载入预演，请使用支持 WebGL 2 的浏览器。</div>
