@@ -198,14 +198,14 @@ mod tests {
     }
     #[test]
     fn canceled_handshake_does_not_write_a_resume_credential() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let credential = dir.path().join("not-created.json");
         let canceled = AtomicBool::new(true);
         let start = Instant::now();
         assert!(
             Client::remote_cancellable(
-                listener.local_addr().unwrap(),
+                socket.local_addr().unwrap(),
                 "Canceled".into(),
                 &credential,
                 Some(&canceled)
@@ -214,13 +214,9 @@ mod tests {
         );
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(!credential.exists());
-        // Cancellation before Hello must not ask the server to create a player.
-        use std::io::Read;
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        assert_eq!(socket.read(&mut [0u8; 4]).unwrap(), 0);
+        // A pre-cancelled join must not even start a QUIC handshake.
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(socket.recv(&mut [0u8; 1]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 }
 

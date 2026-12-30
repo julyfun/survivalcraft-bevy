@@ -531,6 +531,9 @@ impl Client {
         disabled_client_mods: &BTreeSet<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Welcome), String> {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err("Connection canceled".into());
+        }
         Self::handshake(
             ClientIo::connect(address)?,
             None,
@@ -633,14 +636,12 @@ impl Client {
             token,
             join_password: sealed_join_password,
         })?;
-        let mut last_reply = Instant::now();
-        let mut incoming = Vec::new();
-        while last_reply.elapsed() < Duration::from_secs(10) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
             // Once Hello was sent, drain the bounded handshake even after UI
             // cancellation, so an accepted character's resume token is retained.
             let mut messages = io.receive()?.into_iter();
-            while let Some(m) = messages.next() {
-                last_reply = Instant::now();
+            if let Some(m) = messages.next() {
                 match m {
                     ServerMessage::Welcome {
                         version,
@@ -676,7 +677,7 @@ impl Client {
                             let _ = io.send(&ClientMessage::Goodbye);
                             return Err("Connection canceled".into());
                         }
-                        incoming.extend(messages);
+                        let incoming = messages.collect();
                         let (mut client, mut welcome, _) = Self::accept(io, host, m, incoming)?;
                         welcome.mods = mod_mounts;
                         if let Some(remote) = &mut client.remote {
@@ -706,7 +707,7 @@ impl Client {
                         }
                         return Err(e);
                     }
-                    _ => incoming.push(m),
+                    _ => return Err("Expected server welcome".into()),
                 }
             }
             std::thread::sleep(Duration::from_millis(3));
@@ -1014,7 +1015,7 @@ impl Client {
         client.avatar = Some(AvatarTarget::from(&you));
         client.incoming = incoming;
         client.connected = true;
-        client.io = Some(io.into_live()?);
+        client.io = Some(io);
         client._host = host;
         Ok((
             client,
@@ -1441,19 +1442,8 @@ fn apply_light_replica(
     }
     world.lights.insert(k, meta);
 }
-fn is_tcp_io(io: &ClientIo) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        matches!(io, ClientIo::Tcp(_) | ClientIo::TcpWorker(_))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = io;
-        false
-    }
-}
 
-fn partition_tcp_messages(
+fn partition_remote_messages(
     messages: Vec<ServerMessage>,
     deferred_terrain: &mut VecDeque<ServerMessage>,
 ) -> Vec<ServerMessage> {
@@ -1566,12 +1556,9 @@ pub fn receive(
         client.connection_lost(&mut game, &locale, "ui-server-disconnected".into());
         return;
     }
-    let tcp = is_tcp_io(io);
+    let remote = io.is_remote();
     let started = Instant::now();
-    let paused_tcp_read = tcp && deferred_len >= MAX_DEFERRED_TERRAIN;
-    let should_receive = if tcp {
-        !paused_tcp_read
-    } else if !messages.is_empty() {
+    if !remote && !messages.is_empty() {
         let deferred_terrain = messages
             .iter()
             .filter(|m| is_terrain_message(m))
@@ -1579,12 +1566,13 @@ pub fn receive(
         io.release_terrain(deferred_terrain);
         // Finish the current batch (including its trailing Snapshot) before draining more.
         client.received = Instant::now();
-        false
     } else {
-        true
-    };
-    if should_receive {
-        match io.receive() {
+        let received = if remote && deferred_len >= MAX_DEFERRED_TERRAIN {
+            io.receive_control()
+        } else {
+            io.receive()
+        };
+        match received {
             Ok(m) => {
                 if !m.is_empty() {
                     client.received = Instant::now();
@@ -1597,12 +1585,12 @@ pub fn receive(
             }
         }
     }
-    if !io.is_local() && !paused_tcp_read && client.received.elapsed() > SERVER_TIMEOUT {
+    if !io.is_local() && client.received.elapsed() > SERVER_TIMEOUT {
         client.connection_lost(&mut game, &locale, "ui-server-timeout".into());
         return;
     }
-    if tcp {
-        messages = partition_tcp_messages(messages, &mut client.deferred_terrain);
+    if remote {
+        messages = partition_remote_messages(messages, &mut client.deferred_terrain);
     }
     coalesce_snapshots(&mut messages, client.id);
     let mut sound_random = sc_core::noise::Random::new(time.elapsed().as_nanos() as u32);
@@ -1610,7 +1598,7 @@ pub fn receive(
     let mut applied_terrain = false;
     loop {
         let m = if let Some(m) = messages.next() {
-            if !tcp && is_terrain_message(&m) {
+            if !remote && is_terrain_message(&m) {
                 if applied_terrain && started.elapsed() >= Duration::from_millis(3) {
                     // Preserve FIFO across snapshots, terrain revisions and world resets.
                     client.incoming.push(m);
@@ -1628,7 +1616,7 @@ pub fn receive(
                 applied_terrain = true;
             }
             m
-        } else if tcp && (!applied_terrain || started.elapsed() < Duration::from_millis(3)) {
+        } else if remote && (!applied_terrain || started.elapsed() < Duration::from_millis(3)) {
             let Some(m) = client.deferred_terrain.pop_front() else {
                 break;
             };
@@ -2928,7 +2916,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
 
 #[cfg(test)]
 #[test]
-fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_reset() {
+fn remote_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_reset() {
     let chunk = |x| {
         ServerMessage::Chunk(ChunkData {
             key: [x, 0],
@@ -2937,7 +2925,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
         })
     };
     let mut deferred = VecDeque::from([chunk(1), chunk(2)]);
-    let immediate = partition_tcp_messages(
+    let immediate = partition_remote_messages(
         vec![
             chunk(3),
             ServerMessage::Horizon(7, sc_world::horizon::Reply::Missing),
@@ -2957,13 +2945,9 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
         deferred.front(),
         Some(ServerMessage::Chunk(ChunkData { key: [4, 0], .. }))
     ));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let _accepted = listener.accept().unwrap();
-    let raw = ClientIo::Tcp(sc_transport::wire::Wire::new(stream).unwrap());
-    assert!(is_tcp_io(&raw));
-    let worker = raw.into_live().unwrap();
-    assert!(is_tcp_io(&worker));
+    let listener = sc_transport::transport::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let client = ClientIo::connect(listener.local_addr().unwrap()).unwrap();
+    assert!(client.is_remote());
 }
 
 #[cfg(test)]

@@ -282,8 +282,8 @@ impl Cache {
         else {
             return Ok(false);
         };
-        let tcp = matches!(peer.io, ServerIo::Tcp(_));
-        if tcp && !peer.sync.bulk.admit(egress) {
+        let remote = peer.io.is_remote();
+        if remote && !peer.sync.bulk.admit(egress) {
             return Ok(false);
         }
         let r = &mut pending[index];
@@ -304,7 +304,7 @@ impl Cache {
         else {
             return Ok(false);
         };
-        if tcp {
+        if remote {
             peer.sync.bulk.charge(egress, bytes)
         }
         if let Some(offset) = next {
@@ -318,7 +318,7 @@ impl Cache {
 
 impl Peer {
     fn horizon_ready(&self, center: IVec2) -> bool {
-        (!self.sync.streaming || matches!(self.io, ServerIo::Tcp(_)))
+        (!self.sync.streaming || self.io.is_remote())
             && self.sync.lag.pressure == 0
             && !self.io.backlogged()
             && !self.io.terrain_backlogged()
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn fragment_debits_both_budgets_only_on_enqueue() {
-        let (io, _client) = transport_tests::tcp_pair().unwrap();
+        let (io, _client) = transport_tests::remote_pair().unwrap();
         let mut peer = Peer::new(io);
         peer.io.compress_output();
         let mut budget = EgressBudget::new(64. * 1024.);
@@ -695,7 +695,7 @@ mod tests {
         let credit = peer.sync.bulk.credit;
         assert!(cache.send_one(&mut peer, &mut budget).unwrap());
         assert_eq!(peer.horizon.pending[0].offset, FRAGMENT);
-        let bytes = (FRAGMENT + 26) as f64;
+        let bytes = (FRAGMENT + 26 + size_of::<u64>()) as f64;
         assert_eq!(total - budget.tokens, bytes);
         assert_eq!(credit - peer.sync.bulk.credit, bytes);
     }

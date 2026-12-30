@@ -1,13 +1,13 @@
 //! Dedicated servers keep the same listener and world lock across world creation.
 use crate::server::{Runtime, WorldLock};
-use sc_transport::{transport::ServerIo, wire::Wire};
+use sc_transport::transport::{Listener, ServerIo};
 use sc_world::server_management::{
     Action, AdminPassword, Challenge, ManagementReply, ServerKey, Status,
 };
 use sc_sim::authority::Core;
 use sc_world::{catalog::Catalog, protocol::*, world_browser::Settings};
 use std::{
-    net::{SocketAddr, TcpListener},
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         Arc,
@@ -23,7 +23,7 @@ struct Visitor {
 }
 
 struct Lobby {
-    listener: TcpListener,
+    listener: Listener,
     lease: WorldLock,
     visitors: Vec<Visitor>,
     started: Instant,
@@ -72,8 +72,7 @@ impl Service {
             core.simulation.set_natural_spawning(natural_spawning);
             return Self::from_world(core, lease, bind, stop, ticks, admin);
         }
-        let listener = TcpListener::bind(bind).map_err(|e| e.to_string())?;
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let listener = Listener::bind(bind).map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         eprintln!("Server awaiting world creation on {address} (protocol {VERSION})");
         Ok(Self {
@@ -174,7 +173,7 @@ impl Service {
 }
 
 impl Lobby {
-    fn new(listener: TcpListener, lease: WorldLock) -> Self {
+    fn new(listener: Listener, lease: WorldLock) -> Self {
         Self {
             listener,
             lease,
@@ -186,14 +185,12 @@ impl Lobby {
     fn poll(&mut self, management: &mut Management) -> Result<Option<Core>, String> {
         for _ in 0..16 {
             match self.listener.accept() {
-                Ok((socket, _)) if self.visitors.len() < 16 => {
-                    if let Ok(wire) = Wire::new(socket) {
-                        self.visitors.push(Visitor {
-                            io: ServerIo::Tcp(wire),
-                            born: Instant::now(),
-                            challenge: None,
-                        });
-                    }
+                Ok((io, _)) if self.visitors.len() < 16 => {
+                    self.visitors.push(Visitor {
+                        io,
+                        born: Instant::now(),
+                        challenge: None,
+                    });
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,

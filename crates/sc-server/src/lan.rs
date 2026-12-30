@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DISCOVERY_PORT: u16 = 40100;
+pub const DISCOVERY_PORT: u16 = 40099;
 const BEACON_INTERVAL: Duration = Duration::from_millis(1500);
 const BEACON_TTL: Duration = Duration::from_secs(5);
 const MAX_BEACON_BYTES: usize = 512;
@@ -23,7 +23,7 @@ const MAX_SCANNER_ENTRIES: usize = 64;
 pub struct Beacon {
     pub version: u32,
     pub world_id: [u8; 16],
-    pub tcp_port: u16,
+    pub game_port: u16,
     pub name: String,
     pub mode: Mode,
     pub players: usize,
@@ -36,13 +36,13 @@ pub struct Beacon {
 
 pub struct Advertiser {
     socket: UdpSocket,
-    tcp_port: u16,
+    game_port: u16,
     last_sent: Option<Instant>,
 }
 
 impl Advertiser {
-    pub fn open(tcp_port: u16) -> Option<Self> {
-        if tcp_port == 0 {
+    pub fn open(game_port: u16) -> Option<Self> {
+        if game_port == 0 {
             return None;
         }
         let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).ok()?;
@@ -50,7 +50,7 @@ impl Advertiser {
         let _ = socket.set_nonblocking(true);
         Some(Self {
             socket,
-            tcp_port,
+            game_port,
             last_sent: None,
         })
     }
@@ -73,7 +73,7 @@ impl Advertiser {
         let beacon = Beacon {
             version: VERSION,
             world_id: world.id,
-            tcp_port: self.tcp_port,
+            game_port: self.game_port,
             name: rules.name,
             mode: rules.mode,
             players: core.simulation.connected().len(),
@@ -130,13 +130,13 @@ impl Scanner {
                     let Ok(beacon) = serde_json::from_slice::<Beacon>(&buf[..len]) else {
                         continue;
                     };
-                    if beacon.tcp_port == 0
+                    if beacon.game_port == 0
                         || beacon.world_id == [0; 16]
                         || !sc_world::server_management::valid_max_players(beacon.max_players)
                     {
                         continue;
                     }
-                    let address = SocketAddr::new(sender.ip(), beacon.tcp_port);
+                    let address = SocketAddr::new(sender.ip(), beacon.game_port);
                     changed |= match self.entries.get(&beacon.world_id) {
                         Some((prev_addr, prev_beacon, _)) => {
                             let keep_prev =
@@ -183,7 +183,7 @@ mod tests {
         let beacon = Beacon {
             version: VERSION,
             world_id: [u8::MAX; 16],
-            tcp_port: 41234,
+            game_port: 41234,
             name: "🌍".repeat(sc_world::world_rules::MAX_WORLD_TEXT_LEN),
             mode: Mode::Challenging,
             players: usize::from(sc_world::server_management::MAX_ONLINE_PLAYERS_LIMIT),
@@ -211,7 +211,7 @@ mod tests {
         let incompatible = Beacon {
             version: VERSION.wrapping_sub(1),
             world_id: [8; 16],
-            tcp_port: 41235,
+            game_port: 41235,
             save: None,
             ..beacon
         };

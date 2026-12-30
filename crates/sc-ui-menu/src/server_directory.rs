@@ -865,7 +865,7 @@ mod tests {
         directory.lan.insert(address, sc_server::lan::Beacon {
             version: VERSION,
             world_id,
-            tcp_port: address.port(),
+            game_port: address.port(),
             name: "LAN".into(),
             mode: sc_world::world_rules::Mode::Survival,
             players: 1,

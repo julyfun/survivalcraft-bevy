@@ -1,4 +1,4 @@
-//! Executable headless acceptance. Real TCP sockets and local queues use the production runtime.
+//! Executable headless acceptance. Real QUIC sockets and local queues use the production runtime.
 #[cfg(test)]
 #[path = "animal_eating_acceptance.rs"]
 mod animal_eating_scenarios;
@@ -674,7 +674,7 @@ impl Harness {
         }
         Ok(())
     }
-    // TCP carries quantized positions and no velocity. Check each replica against
+    // QUIC carries quantized positions and no velocity. Check each replica against
     // its transport projection and return the original physics state for assertions.
     fn replicated_drops(&self) -> Result<Vec<sc_world::pickables::Pickable>, String> {
         let drops: Vec<_> = self.runtime.core.simulation.pickables().cloned().collect();
@@ -710,7 +710,7 @@ impl Harness {
         };
         let i = self.peers.len();
         self.peers
-            .push(Peer::new(io, if tcp { "TCP" } else { "Local" }, resume)?);
+            .push(Peer::new(io, if tcp { "QUIC" } else { "Local" }, resume)?);
         self.wait(|h| h.peers[i].id != 0)?;
         Ok(i)
     }
@@ -1109,7 +1109,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         "Reload lost authoritative edits",
     )?;
     Ok(
-        serde_json::json!({"clients":[if tcp_first {"TCP loopback"} else {"in-process"},"TCP loopback"],"concurrent_dig_drops":total,"concurrent_place_consumed":before-after,"duplicate_craft_rejected":true,"forged_inventory_rejected":true,"craft_range_and_size_checked":true,"chunk_revisions_match":true,"reconnect_and_reload":true}),
+        serde_json::json!({"clients":[if tcp_first {"QUIC loopback"} else {"in-process"},"QUIC loopback"],"concurrent_dig_drops":total,"concurrent_place_consumed":before-after,"duplicate_craft_rejected":true,"forged_inventory_rejected":true,"craft_range_and_size_checked":true,"chunk_revisions_match":true,"reconnect_and_reload":true}),
     )
 }
 fn validation() -> Result<serde_json::Value, String> {
@@ -1298,21 +1298,23 @@ fn deterministic() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"ticks":120,"exact_player_and_clock_match":true}))
 }
 fn malformed_transport() -> Result<serde_json::Value, String> {
-    use std::io::Write;
     let mut h = Harness::new()?;
     h.add(true, None)?;
-    let mut oversized =
-        std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
-    oversized
-        .write_all(&((sc_transport::wire::MAX_FRAME + 1) as u32).to_le_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut invalid =
-        std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
-    invalid
-        .write_all(&[3, 0, 0, 0, b'b', b'a', b'd'])
-        .map_err(|e| e.to_string())?;
-    for _ in 0..5 {
-        h.pump()?;
+    let address = h.runtime.address().unwrap();
+    let noise = std::net::UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    noise.send_to(b"not a QUIC packet", address).map_err(|e| e.to_string())?;
+    let mut invalid = ClientIo::connect(address)?;
+    // A peer cannot issue commands before Hello has established its player.
+    invalid.send(&ClientMessage::Command {
+        sequence: 1,
+        tick: h.runtime.core.tick(),
+        intent: Intent::Save,
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while invalid.receive().is_ok() {
+        h.runtime.poll_io();
+        require(Instant::now() < deadline, "Invalid peer was not disconnected")?;
+        std::thread::sleep(Duration::from_millis(1));
     }
     let seq = h.peers[0].send(Intent::Save)?;
     h.wait(|h| h.peers[0].accepted(seq) == Some(true))?;
@@ -1321,7 +1323,7 @@ fn malformed_transport() -> Result<serde_json::Value, String> {
         "Malformed peer disturbed existing connection",
     )?;
     Ok(
-        serde_json::json!({"oversized_and_invalid_frames_isolated":true,"healthy_client_continues":true}),
+        serde_json::json!({"malformed_datagram_and_premature_command_isolated":true,"healthy_client_continues":true}),
     )
 }
 fn framing_and_startup() -> Result<serde_json::Value, String> {
@@ -1586,7 +1588,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 && body.standing == restored.standing,
             "Physics state was not saved/restored",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp {"TCP"} else {"in-process"},"climbed_one_metre":climbed,"maximum_feet_y":max_height,"authoritative_position":actual.position,"replica_matches":true,"body_state_survives_reload":true,"airborne_velocity_survives_reload":true}));
+        reports.push(serde_json::json!({"transport":if tcp {"QUIC"} else {"in-process"},"climbed_one_metre":climbed,"maximum_feet_y":max_height,"authoritative_position":actual.position,"replica_matches":true,"body_state_survives_reload":true,"airborne_velocity_survives_reload":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -1743,7 +1745,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
             replica.value(edge) == h.runtime.core.simulation.terrain().value(edge),
             "Observer did not receive authoritative fluid level/top data",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"normal_input_places_fluid":true,"one_item_consumed":true,"fall_and_horizontal_spread":true,"observer_level_top_revision_match":true,"exact_clock_and_queue_100_tick_reload":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"normal_input_places_fluid":true,"one_item_consumed":true,"fall_and_horizontal_spread":true,"observer_level_top_revision_match":true,"exact_clock_and_queue_100_tick_reload":true}));
     }
     Ok(serde_json::json!({"cohorts":reports}))
 }
@@ -1936,7 +1938,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
                 && migrated_body.profile.water_drag == [5., 4.],
             "Old v2 body fields did not default compatibly",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"floating_y":floating_y,"dive_depth":submerged,"water_jump":true,"replica_matches":true,"air_consumed_when_submerged":true,"two_loaded_survival_copies_continue_identically_90_ticks":true,"pre_fluid_v2_save_loads":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"floating_y":floating_y,"dive_depth":submerged,"water_jump":true,"replica_matches":true,"air_consumed_when_submerged":true,"two_loaded_survival_copies_continue_identically_90_ticks":true,"pre_fluid_v2_save_loads":true}));
     }
     require(
         serde_json::from_value::<Input>(serde_json::json!({"immersion_factor":1.})).is_err(),
@@ -2062,7 +2064,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
                 )?;
             }
         }
-        reports.push(serde_json::json!({"transport":if tcp {"in-process + TCP"}else{"two in-process peers"},"normal_input_pushes_other_player":true,"no_penetration":true,"replicas_match":true,"body_area_order_saved":true,"identical_90_tick_reload_continuation":true,"contacts":contacts,"pushed_player_x":pushed}));
+        reports.push(serde_json::json!({"transport":if tcp {"in-process + QUIC"}else{"two in-process peers"},"normal_input_pushes_other_player":true,"no_penetration":true,"replicas_match":true,"body_area_order_saved":true,"identical_90_tick_reload_continuation":true,"contacts":contacts,"pushed_player_x":pushed}));
     }
     // The existing grazing controller supplies zero intent during this interval.
     // Actual Cow size/mass/acceleration still participate in server contacts.
@@ -2130,7 +2132,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             == serde_json::to_value(&cow.body).unwrap(),
         "Creature velocity/profile lost on reload",
     )?;
-    reports.push(serde_json::json!({"transport":"TCP player + server Cow","original_mass":body.profile.mass,"original_size":body.profile.size,"contacts":contacts,"pushed_cow_x":body.position[0],"body_saved":true}));
+    reports.push(serde_json::json!({"transport":"QUIC player + server Cow","original_mass":body.profile.mass,"original_size":body.profile.size,"contacts":contacts,"pushed_cow_x":body.position[0],"body_saved":true}));
     Ok(serde_json::json!(reports))
 }
 pub fn stance() -> Result<serde_json::Value, String> {
@@ -2336,7 +2338,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
             a.body.as_ref().unwrap().crushed > 2. && a.view.health <= 0.8,
             "Crushing did not affect server health",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp {"TCP"} else {"in-process"},"standing_blocked":true,"crouch_tunnel_passed":true,"low_roof_forces_crouch":true,"stands_after_exit":true,"camera_snapshot_matches":true,"partial_stance_saved":true,"cliff_guard":true,"crushing_damage":true}));
+        reports.push(serde_json::json!({"transport":if tcp {"QUIC"} else {"in-process"},"standing_blocked":true,"crouch_tunnel_passed":true,"low_roof_forces_crouch":true,"stands_after_exit":true,"camera_snapshot_matches":true,"partial_stance_saved":true,"cliff_guard":true,"crushing_damage":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -2457,7 +2459,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
                 && reloaded.simulation.terrain().value(target) == 4,
             "Slab/corner state did not survive reload",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp {"TCP"} else {"in-process"},"walk_up_two_metres_without_jump":true,"slab_merge_single_consumption":true,"corner_across_chunk_seam":true,"packed_replica_matches":true,"saved_shape_state":true}));
+        reports.push(serde_json::json!({"transport":if tcp {"QUIC"} else {"in-process"},"walk_up_two_metres_without_jump":true,"slab_merge_single_consumption":true,"corner_across_chunk_seam":true,"packed_replica_matches":true,"saved_shape_state":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -2689,7 +2691,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
                 && h.runtime.core.simulation.terrain().get(source) == 0,
             "Concurrent gathering duplicated water or consumed both buckets",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp {"TCP"}else{"in-process"},"gather_source":true,"same_quick_slot":true,"observer_gather_and_pour":true,"replay_rejected":true,"stale_observation_no_mutation":true,"saved_filled_bucket_pours":true,"concurrent_single_source":true}));
+        reports.push(serde_json::json!({"transport":if tcp {"QUIC"}else{"in-process"},"gather_source":true,"same_quick_slot":true,"observer_gather_and_pour":true,"replay_rejected":true,"stale_observation_no_mutation":true,"saved_filled_bucket_pours":true,"concurrent_single_source":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -2932,7 +2934,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
                 && std::fs::read(&config.save).map_err(|e| e.to_string())? == bytes,
             "Save without pickable state must be rejected and preserved",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_mining_spawns_entity":true,"observer_receives_drop":true,"falls_and_bounces":true,"reload_continuation_ticks":90,"complete_state_and_rng_equal":true,"single_collection_for_two_peers":true,"collection_removal_replicates":true,"experience_and_save":true,"missing_pickables_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"normal_mining_spawns_entity":true,"observer_receives_drop":true,"falls_and_bounces":true,"reload_continuation_ticks":90,"complete_state_and_rng_equal":true,"single_collection_for_two_peers":true,"collection_removal_replicates":true,"experience_and_save":true,"missing_pickables_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -3032,7 +3034,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
                 )?;
             }
         }
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_input_harvests":8,"cotton_seeds_lint_xp":true,"multi_count_seed_entity":true,"observer_values_and_counts_match":true,"reload_continuation_operations":64,"complete_shared_rng_state_equal":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"normal_input_harvests":8,"cotton_seeds_lint_xp":true,"multi_count_seed_entity":true,"observer_values_and_counts_match":true,"reload_continuation_operations":64,"complete_shared_rng_state_equal":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -3205,7 +3207,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         let drop_id = drop.id;
         h.wait(|h| h.peers[observer].pickables.iter().any(|p| p.id == drop_id))?;
         inventory_command(&mut h, peer, Intent::Drop { slot: 0, expected }, false)?;
-        // Mine through normal local/TCP inputs with a worn stone axe in the seventh slot.
+        // Mine through normal local/QUIC inputs with a worn stone axe in the seventh slot.
         let block = IVec3::new(0, 66, -2);
         h.runtime.core.edit(block, 3);
         let target = h.target(block);
@@ -3298,7 +3300,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             *reloaded.player(id).unwrap().view.inventory == before,
             "Inventory changed after reopening its save",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"merge_split_swap":true,"stale_slot_rejected":true,"single_drag_cannot_swap_partial_stack":true,"whole_stack_Q_drop_and_observer":true,"tool_boundary_and_save":true,"craft_output_capacity_without_consumption":true,"inventory_slots_survive_reload":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"merge_split_swap":true,"stale_slot_rejected":true,"single_drag_cannot_swap_partial_stack":true,"whole_stack_Q_drop_and_observer":true,"tool_boundary_and_save":true,"craft_output_capacity_without_consumption":true,"inventory_slots_survive_reload":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -3575,7 +3577,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
             },
             false,
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"empty_original_toolbar":true,"catalog_1596_values_and_wide_indices":true,"single_copy_whole_move_and_catalog_disposal":true,"forged_and_stale_slots_rejected":true,"normal_input_placement_and_observer":true,"infinite_placement_source":true,"toolbar_category_page_save":true,"category_change_resets_page":true,"survival_rejects_creative_requests":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"empty_original_toolbar":true,"catalog_1596_values_and_wide_indices":true,"single_copy_whole_move_and_catalog_disposal":true,"forged_and_stale_slots_rejected":true,"normal_input_placement_and_observer":true,"infinite_placement_source":true,"toolbar_category_page_save":true,"category_change_resets_page":true,"survival_rejects_creative_requests":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -3834,7 +3836,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             "Replacement workbench reused the destroyed identity",
         )?;
         inventory_command(&mut h, owner, stale, false)?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"personal_stacks_and_batch_rounding":true,"stale_material_request_rejected":true,"partial_capacity_exact_batch":true,"normal_input_opens_shared_workbench":true,"shared_snapshots":true,"two_peers_take_result_once":true,"personal_and_shared_save":true,"demolition_drops_materials_not_virtual_output":true,"removed_and_replaced_identity_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"personal_stacks_and_batch_rounding":true,"stale_material_request_rejected":true,"partial_capacity_exact_batch":true,"normal_input_opens_shared_workbench":true,"shared_snapshots":true,"two_peers_take_result_once":true,"personal_and_shared_save":true,"demolition_drops_materials_not_virtual_output":true,"removed_and_replaced_identity_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -4134,7 +4136,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].accepted(look).is_some())?;
         let request = container_intent(&h.runtime.core, id, Some(p), 0, 26, false, false);
         inventory_command(&mut h, owner, request, false)?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"ordinary_input_opens_furnace":true,"shared_burn_and_output_snapshots":true,"one_coal_consumed":true,"lit_transition_preserves_identity_and_data":true,"stale_slots_and_invalid_fuel_rejected":true,"two_peers_take_output_once":true,"original_reload_resets_progress_keeps_burn":true,"remains_accept_storage":true,"nearest_player_level_on_recipe_mutation":true,"demolition_drops_real_slots":true,"removed_replaced_and_hidden_contexts_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"ordinary_input_opens_furnace":true,"shared_burn_and_output_snapshots":true,"one_coal_consumed":true,"lit_transition_preserves_identity_and_data":true,"stale_slots_and_invalid_fuel_rejected":true,"two_peers_take_output_once":true,"original_reload_resets_progress_keeps_burn":true,"remains_accept_storage":true,"nearest_player_level_on_recipe_mutation":true,"demolition_drops_real_slots":true,"removed_replaced_and_hidden_contexts_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -4448,7 +4450,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             serde_json::json!({"Input":{"active":true,"fire_duration":999}}),
         );
         require(forged.is_err(), "Client forged burning state")?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"normal_walk_contact_hurts_before_ignition":true,"five_check_ignition":true,"burning_snapshot_replicated":true,"normal_walk_water_extinguishes":true,"sizzle_event_replicated":true,"normal_match_body_duration_and_attacker":true,"one_match_per_use":true,"stone_occludes_match":true,"creative_invulnerable":true,"restored_deterministic_ticks":90,"forged_burning_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"normal_walk_contact_hurts_before_ignition":true,"five_check_ignition":true,"burning_snapshot_replicated":true,"normal_walk_water_extinguishes":true,"sizzle_event_replicated":true,"normal_match_body_duration_and_attacker":true,"one_match_per_use":true,"stone_occludes_match":true,"creative_invulnerable":true,"restored_deterministic_ticks":90,"forged_burning_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -4676,7 +4678,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
             replica.value(wood) == 0 && replica.value(table) == 0,
             "Observer terrain differs after burn",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"ordinary_match_input":true,"one_match_consumed":true,"initial_face_mask_replicated":true,"fuel_burnt_and_adjacent_container_ignited":true,"real_container_contents_dropped":true,"final_terrain_replicated":true,"saved_timers_scan_queues_and_rng_preserved":true,"restored_deterministic_ticks":180}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"ordinary_match_input":true,"one_match_consumed":true,"initial_face_mask_replicated":true,"fuel_burnt_and_adjacent_container_ignited":true,"real_container_contents_dropped":true,"final_terrain_replicated":true,"saved_timers_scan_queues_and_rng_preserved":true,"restored_deterministic_ticks":180}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5021,7 +5023,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             serde_json::json!({"Input":{"active":true,"explosion":{"pressure":2160}}}),
         );
         require(forged.is_err(), "Client can forge an explosion")?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_container_input_ignites_explosive_fuel":true,"furnace_and_container_destroyed":true,"container_contents_affected_in_same_postprocess":true,"nested_explosive_causes_following_batch":true,"creature_damage_authoritative":true,"observer_receives_blast_and_projectiles":true,"projectile_snapshot_count":snapshots,"original_projectile_load_resets":true,"restored_deterministic_ticks":60,"forged_explosion_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"normal_container_input_ignites_explosive_fuel":true,"furnace_and_container_destroyed":true,"container_contents_affected_in_same_postprocess":true,"nested_explosive_causes_following_batch":true,"creature_damage_authoritative":true,"observer_receives_blast_and_projectiles":true,"projectile_snapshot_count":snapshots,"original_projectile_load_resets":true,"restored_deterministic_ticks":60,"forged_explosion_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5302,7 +5304,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             .is_err(),
             "Client can forge campfire size",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_fuel_and_cooling_input":true,"full_and_ashes_do_not_consume_wood":true,"nonfuel_not_consumed":true,"observer_chunk_replication":true,"concurrent_observed_revision_consumed_once":true,"pickable_whole_stack_collision":true,"ice_projectile_cools":true,"normal_explosive_fuel":true,"dry_global_decay":true,"server_save_rng_index":true,"discard_leaves_ashes":true,"unsupported_breaks":true,"forged_size_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"in-process"},"normal_fuel_and_cooling_input":true,"full_and_ashes_do_not_consume_wood":true,"nonfuel_not_consumed":true,"observer_chunk_replication":true,"concurrent_observed_revision_consumed_once":true,"pickable_whole_stack_collision":true,"ice_projectile_cools":true,"normal_explosive_fuel":true,"dry_global_decay":true,"server_save_rng_index":true,"discard_leaves_ashes":true,"unsupported_breaks":true,"forged_size_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5423,7 +5425,7 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
             .is_err(),
             "Client can forge burnt debris",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"authoritative_burned_cells":40,"burn_events_per_peer":40,"independent_particle_budget_per_peer":15,"independent_sizzles_per_peer":4,"per_player_fallback_audio_rng_saved":true,"forged_effect_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"authoritative_burned_cells":40,"burn_events_per_peer":40,"independent_particle_budget_per_peer":15,"independent_sizzles_per_peer":4,"per_player_fallback_audio_rng_saved":true,"forged_effect_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5544,7 +5546,7 @@ pub fn thermal() -> Result<serde_json::Value, String> {
             )
         })?;
         require(serde_json::from_value::<Intent>(serde_json::json!({"Input":{"active":true,"thermometers":[{"cell":[2,65,0],"reading":100}]}})).is_err(),"Client can forge temperature")?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"cold":cold,"warm":warm,"cooled":cooled,"read_only_replication":true,"logical_terrain_revision_preserved":true,"saved_schedule_replay_ticks":180,"unsupported_gauge_dropped_and_replicated":true,"forged_reading_rejected":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"cold":cold,"warm":warm,"cooled":cooled,"read_only_replication":true,"logical_terrain_revision_preserved":true,"saved_schedule_replay_ticks":180,"unsupported_gauge_dropped_and_replicated":true,"forged_reading_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5738,7 +5740,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             .is_err(),
             "Client can forge clothing state",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp {"TCP"} else {"local"}, "observer":if tcp {"local"} else {"TCP"},"metadata_slot_selection":true,"owner_and_observer_layers_replicated":true,"stale_move_rejected":true,"layer_and_split_constraints":true,"body_density_and_walk_profile":true,"empty_source_drag_undresses":true,"armor_hits":64,"absorbed_hits_before_reload":absorbed,"saved_rng_and_density_continuation":true,"forged_clothing_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp {"QUIC"} else {"local"}, "observer":if tcp {"local"} else {"QUIC"},"metadata_slot_selection":true,"owner_and_observer_layers_replicated":true,"stale_move_rejected":true,"layer_and_split_constraints":true,"body_density_and_walk_profile":true,"empty_source_drag_undresses":true,"armor_hits":64,"absorbed_hits_before_reload":absorbed,"saved_rng_and_density_continuation":true,"forged_clothing_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -5961,7 +5963,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             "Overheat blackout/moan not integrated",
         )?;
         require(serde_json::from_value::<Intent>(serde_json::json!({"Input":{"active":true,"vitals":{"wetness":0,"temperature":12}}})).is_err(),"Client can forge body vitals")?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"ordinary_input_enters_water":true,"wetness":expected.wetness,"temperature":expected.temperature,"target":expected.target,"wet_insulation_reduced":true,"wetness_and_temperature_readonly_replication":true,"delayed_notice_delivered":true,"saved_continuation_ticks":90,"runtime_wetness_selects_clothing_wear":true,"hypothermia_bypasses_armor":true,"overheat_damage_bar_blackout_and_moan":true,"forged_vitals_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer":if tcp{"local"}else{"QUIC"},"ordinary_input_enters_water":true,"wetness":expected.wetness,"temperature":expected.temperature,"target":expected.target,"wet_insulation_reduced":true,"wetness_and_temperature_readonly_replication":true,"delayed_notice_delivered":true,"saved_continuation_ticks":90,"runtime_wetness_selects_clothing_wear":true,"hypothermia_bypasses_armor":true,"overheat_damage_bar_blackout_and_moan":true,"forged_vitals_rejected":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -6138,7 +6140,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
             serde_json::from_value::<Intent>(serde_json::json!({"Input":forged})).is_err(),
             "Client can forge weather",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"rain_wetness":wet,"roof_wetness":covered,"weather_readonly_equal":true,"paused_weather":true,"rain_reduces_open_campfire":true,"roof_protects_campfire":true,"ordinary_walk_into_shelter_dries":true,"snow_does_not_wet":true,"original_load_resets_intensity":true,"manual_infinity_and_rng_saved":true,"restored_fork_ticks":90,"forged_weather_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer":if tcp{"local"}else{"QUIC"},"rain_wetness":wet,"roof_wetness":covered,"weather_readonly_equal":true,"paused_weather":true,"rain_reduces_open_campfire":true,"roof_protects_campfire":true,"ordinary_walk_into_shelter_dries":true,"snow_does_not_wet":true,"original_load_resets_intensity":true,"manual_infinity_and_rng_saved":true,"restored_fork_ticks":90,"forged_weather_rejected":true}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cohorts":reports}))
 }
@@ -6373,7 +6375,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .is_err(),
             "Client can forge calendar state",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"original_five_second_phase":true,"paused_clock":true,"readonly_replication":true,"winter_temperature":winter.season_temperature,"terrain_color_invalidated_without_block_revision":true,"meters_use_calendar":true,"original_load_rebuilds_day_boundaries":true,"session_clock_resets_on_load":true,"restored_fork_ticks":90,"forged_calendar_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer":if tcp{"local"}else{"QUIC"},"original_five_second_phase":true,"paused_clock":true,"readonly_replication":true,"winter_temperature":winter.season_temperature,"terrain_color_invalidated_without_block_revision":true,"meters_use_calendar":true,"original_load_rebuilds_day_boundaries":true,"session_clock_resets_on_load":true,"restored_fork_ticks":90,"forged_calendar_rejected":true}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cohorts":reports}))
 }
@@ -6394,7 +6396,7 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
     let late = h.add(true, None)?;
     require(
         h.peers[late].game_time == clock,
-        "Late TCP Welcome uses a client clock",
+        "Late QUIC Welcome uses a client clock",
     )?;
     let ready = h.peers[late].send(Intent::Input(Input::default()))?;
     h.wait(|h| {
@@ -6517,7 +6519,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             require(
                 h.peers[owner].strikes.len() == 1
                     && h.peers[owner].strikes == h.peers[observer].strikes,
-                "Automatic lightning not identical on local/TCP",
+                "Automatic lightning not identical on local/QUIC",
             )?;
             let view = h.peers[owner].strikes[0].clone();
             let fragments = |p: &Peer| {
@@ -6537,7 +6539,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             let bursts = fragments(&h.peers[owner]);
             require(
                 bursts.len() == 1 && bursts == fragments(&h.peers[observer]),
-                "Lightning fragments not identical on local/TCP",
+                "Lightning fragments not identical on local/QUIC",
             )?;
             require(
                 bursts[0].value == 15
@@ -6656,7 +6658,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                         .is_err(),
                 "Client can forge strike",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"leaves":leaves,"seed":seed,"natural_strike_position":view.position,"both_events_identical":true,"leaf_case_both_players_burning":leaves,"explosion_case_server_effect_received":!leaves,"both_stats_saved":true,"leaves_suppress_explosion":leaves,"server_explosion_destroys_target":!leaves,"pause_freezes_flash":true,"late_welcome_flash_without_event_replay":true,"saved_rng_and_next_id":true,"reload_clears_transient_flash":true,"server_decay_replicated_to_three_peers":true,"forged_strike_rejected":true,"post_transfer_mutation":"normal Input only"}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer":if tcp{"local"}else{"QUIC"},"leaves":leaves,"seed":seed,"natural_strike_position":view.position,"both_events_identical":true,"leaf_case_both_players_burning":leaves,"explosion_case_server_effect_received":!leaves,"both_stats_saved":true,"leaves_suppress_explosion":leaves,"server_explosion_destroys_target":!leaves,"pause_freezes_flash":true,"late_welcome_flash_without_event_replay":true,"saved_rng_and_next_id":true,"reload_clears_transient_flash":true,"server_decay_replicated_to_three_peers":true,"forged_strike_rejected":true,"post_transfer_mutation":"normal Input only"}));
         }
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
@@ -6799,7 +6801,7 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
                 serde_json::from_value::<Intent>(forged).is_err(),
                 "Client can forge fragment Input field",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"value":value,"observer_x":observer_x,"observer_receives":visible,"normal_dig_only":true,"owner_not_lost_while_actor_out_of_map":true,"server_resolved_spec":a[0].spec,"source_particle_count":50,"integer_cell_distance_gate":true,"next_sequence_saved":true,"forgery_rejected":true}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"value":value,"observer_x":observer_x,"observer_receives":visible,"normal_dig_only":true,"owner_not_lost_while_actor_out_of_map":true,"server_resolved_spec":a[0].spec,"source_particle_count":50,"integer_cell_distance_gate":true,"next_sequence_saved":true,"forgery_rejected":true}));
         }
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
@@ -6927,7 +6929,7 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
         let events = fragments(&h.peers[owner]);
         require(
             events == fragments(&h.peers[observer]),
-            "Source hit events differ across local/TCP",
+            "Source hit events differ across local/QUIC",
         )?;
         let taps: Vec<_> = events.iter().filter(|e| e.spec.strength == 0.35).collect();
         let finish = events.iter().filter(|e| e.spec.strength == 1.).count();
@@ -7005,7 +7007,7 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
             serde_json::from_value::<Intent>(forged).is_err(),
             "Client can forge miner phase",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"source_frames_compared":trace.len(),"partial_hits":12,"partial_particles_each":17,"full_break_particles":50,"source_hit_times":expected_times,"events_identical":true,"pause_freezes_phase":true,"reload_clears_transient_phase":true,"saved_next_fragment":14,"forged_phase_rejected":true,"post_transfer_actions":"normal Input/Save only","trace":trace}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer":if tcp{"local"}else{"QUIC"},"source_frames_compared":trace.len(),"partial_hits":12,"partial_particles_each":17,"full_break_particles":50,"source_hit_times":expected_times,"events_identical":true,"pause_freezes_phase":true,"reload_clears_transient_phase":true,"saved_next_fragment":14,"forged_phase_rejected":true,"post_transfer_actions":"normal Input/Save only","trace":trace}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
@@ -7112,7 +7114,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                     let wanted = common.for_listeners(std::iter::once(Vec3::from_array(p)));
                     require(
                         *actual == wanted,
-                        "Local/TCP sound is not source selection/volume/delay for authoritative listener",
+                        "Local/QUIC sound is not source selection/volume/delay for authoritative listener",
                     )?;
                 }
             }
@@ -7165,7 +7167,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                     && serde_json::from_str::<Intent>(r#"{"MaterialSound":{"name":"x"}}"#).is_err(),
                 "Client can forge material sound",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer_x":x,"normal_inputs_only":true,"sounds_each":13,"source_partial_volume":a[0].volume,"source_completion_volume":a[12].volume,"observer_first_volume":b[0].volume,"observer_distance":d,"shared_clip_and_pitch":true,"integer_cell_position":true,"original_hit_times_and_delay":true,"sound_rng_and_sequence_saved":true,"forgery_rejected":true,"post_transfer_actions":"normal Input/Save only"}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer_x":x,"normal_inputs_only":true,"sounds_each":13,"source_partial_volume":a[0].volume,"source_completion_volume":a[12].volume,"observer_first_volume":b[0].volume,"observer_distance":d,"shared_clip_and_pitch":true,"integer_cell_position":true,"original_hit_times_and_delay":true,"sound_rng_and_sequence_saved":true,"forgery_rejected":true,"post_transfer_actions":"normal Input/Save only"}));
         }
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
@@ -7320,7 +7322,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         for (slot, peer) in [(0, owner), (1, observer)] {
             require(
                 h.peers[peer].material_sounds == wanted[slot],
-                "Footstep local/TCP stream differs in material/pitch/position/volume/delay",
+                "Footstep local/QUIC stream differs in material/pitch/position/volume/delay",
             )?;
         }
         for name in ["Wood", "Sand", "Stone", "Water", "Squishy"] {
@@ -7373,7 +7375,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             serde_json::from_value::<Intent>(forged).is_err(),
             "Client can forge gait phase",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"post_transfer_actions":"normal Input and acknowledged Save only","source_backed_frames":frames,"sounds_each":wanted[0].len(),"materials":["Wood","Sand","Stone","Water","Squishy"],"authoritative_body_position":true,"shared_clip_and_pitch":true,"per_listener_distance_and_delay":true,"pause_freezes_phase":true,"rng_saved":true,"reload_resets_transient_phase":true,"forged_phase_rejected":true,"next_sound":random.next}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"post_transfer_actions":"normal Input and acknowledged Save only","source_backed_frames":frames,"sounds_each":wanted[0].len(),"materials":["Wood","Sand","Stone","Water","Squishy"],"authoritative_body_position":true,"shared_clip_and_pitch":true,"per_listener_distance_and_delay":true,"pause_freezes_phase":true,"rng_saved":true,"reload_resets_transient_phase":true,"forged_phase_rejected":true,"next_sound":random.next}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
@@ -7563,7 +7565,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     })?;
                     let v = h.peers[owner].you.as_ref().unwrap();
                     if let Some((_, progress)) = v.mining {
-                        // PlayerStatus can lag the mining snapshot on TCP.
+                        // PlayerStatus can lag the mining snapshot on QUIC.
                         let player = h.runtime.core.player(id).unwrap();
                         let strength = player.view.metabolism.as_ref().unwrap().strength;
                         require(
@@ -7662,7 +7664,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     && !serialized.as_object().unwrap().contains_key("last_jump"),
                 "Transient physiology leaked into save",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"low_water_source_context":water,"starvation_source_context":starving,"initial_state_before_runtime":true,"normal_input_and_save_only_after_transfer":true,"minimum_stamina":min_stamina,"forced_water_jump_orders":forced,"temporary_heavy_density_observed":heavy,"tired_walk_rate":tired_rate,"recovered_walk_rate":recovered_rate,"tired_mining_progress_checks":mining_checks,"observer_readonly_state_matches":true,"stamina_satiation_rng_saved":true,"load_clears_original_transients":true,"save_acknowledged":true}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"low_water_source_context":water,"starvation_source_context":starving,"initial_state_before_runtime":true,"normal_input_and_save_only_after_transfer":true,"minimum_stamina":min_stamina,"forced_water_jump_orders":forced,"temporary_heavy_density_observed":heavy,"tired_walk_rate":tired_rate,"recovered_walk_rate":recovered_rate,"tired_mining_progress_checks":mining_checks,"observer_readonly_state_matches":true,"stamina_satiation_rng_saved":true,"load_clears_original_transients":true,"save_acknowledged":true}));
         }
     }
     let valid = serde_json::to_value(Input::default()).unwrap();
@@ -7839,7 +7841,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                             == h.runtime.core.player(id).unwrap().view.clothes,
                     "Level/clothes save lost state",
                 )?;
-                reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"preset":preset,"scene":scene,"source_speed_factor":trace["factors"][2],"peak_feet_y":peak.get(),"source_peak_feet_y":expected_peak,"climbed_one_metre":climbed.get(),"initial_state_before_runtime":true,"input_only_after_transfer":true,"observer_matches":true,"acknowledged_save":true}));
+                reports.push(serde_json::json!({"transport":if tcp{"QUIC owner + local observer"}else{"local owner + QUIC observer"},"preset":preset,"scene":scene,"source_speed_factor":trace["factors"][2],"peak_feet_y":peak.get(),"source_peak_feet_y":expected_peak,"climbed_one_metre":climbed.get(),"initial_state_before_runtime":true,"input_only_after_transfer":true,"observer_matches":true,"acknowledged_save":true}));
             }
         }
     }
@@ -7933,7 +7935,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
             )?;
             let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
             h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
-            mining.push(serde_json::json!({"transport":if tcp{"TCP"}else{"local"},"level":lv,"source_dig_seconds":duration,"replica_progress_checks":checks,"completed_normal_break":broken,"client_observed_chunk_target":true,"initial_level_before_runtime":true}));
+            mining.push(serde_json::json!({"transport":if tcp{"QUIC"}else{"local"},"level":lv,"source_dig_seconds":duration,"replica_progress_checks":checks,"completed_normal_break":broken,"client_observed_chunk_target":true,"initial_level_before_runtime":true}));
         }
     }
     let valid = serde_json::to_value(Input::default()).unwrap();
@@ -8063,7 +8065,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                     require(
                         (b.velocity[axis] - f["velocity"][axis].as_f64().unwrap() as f32).abs()
                             < 0.000003,
-                        "Production local/TCP ladder velocity differs from original",
+                        "Production local/QUIC ladder velocity differs from original",
                     )?;
                 }
                 require(
@@ -8129,7 +8131,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 serde_json::from_value::<Intent>(forged).is_err(),
                 "Client can set ladder attachment",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"ladder":material,"original_full_body_frames":checked,"shared_sound_identity":true,"normal_inputs_only":true,"reload_resets_transient_attachment":true,"forged_attachment_rejected":true}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"ladder":material,"original_full_body_frames":checked,"shared_sound_identity":true,"normal_inputs_only":true,"reload_resets_transient_attachment":true,"forged_attachment_rejected":true}));
         }
     }
     for tcp in [false, true] {
@@ -8227,7 +8229,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
         h.peers[owner].saved = false;
         let seq = h.peers[owner].send(Intent::Save)?;
         h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
-        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"normal_inputs_only":true,"thin_shape_placement_next_to_player":true,"side_orientation":1,"placed_ladder_mined":true,"support_mined":true,"neighbor_ladder_destroyed":true,"save_acknowledged":true}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"normal_inputs_only":true,"thin_shape_placement_next_to_player":true,"side_orientation":1,"placed_ladder_mined":true,"support_mined":true,"neighbor_ladder_destroyed":true,"save_acknowledged":true}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
@@ -8383,7 +8385,7 @@ pub fn chests() -> Result<serde_json::Value, String> {
             v["version"] == sc_sim::authority::SAVE_VERSION && v.get("chests").is_none(),
             "Old empty world changed format",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":sc_sim::authority::SAVE_VERSION,"empty_save_version":sc_sim::authority::SAVE_VERSION,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp_owner{"QUIC"}else{"local"},"observer":"QUIC","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":sc_sim::authority::SAVE_VERSION,"empty_save_version":sc_sim::authority::SAVE_VERSION,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
     }
     let report = serde_json::json!({"cases":reports});
     std::fs::write(
@@ -8689,7 +8691,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                     "Crafting virtual output duplication",
                 )?;
             }
-            cases.push(serde_json::json!({"inventory":kind,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","normal_world_use_to_open_container":matches!(kind,"table"|"furnace"|"chest"),"source_batch_single_item_rejected":batch,"server_owned_eye_origin_and_speed_12":true,"source_count":if batch{20}else{1},"shared_identical_drop_race_once":kind=="chest","invalid_direction_and_stale_source_rejected":true,"container_identity_and_index_checked":true,"forged_position_rejected":true,"pickable_rng_and_credentials_persisted":true,"post_runtime_core_inventory_pose_injection":false}));
+            cases.push(serde_json::json!({"inventory":kind,"owner_transport":if tcp{"QUIC"}else{"local"},"observer_transport":"QUIC","normal_world_use_to_open_container":matches!(kind,"table"|"furnace"|"chest"),"source_batch_single_item_rejected":batch,"server_owned_eye_origin_and_speed_12":true,"source_count":if batch{20}else{1},"shared_identical_drop_race_once":kind=="chest","invalid_direction_and_stale_source_rejected":true,"container_identity_and_index_checked":true,"forged_position_rejected":true,"pickable_rng_and_credentials_persisted":true,"post_runtime_core_inventory_pose_injection":false}));
         }
     }
     let report = serde_json::json!({"cases":cases});
@@ -8831,7 +8833,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
                     && *saved.player(id).unwrap().token == token,
                 "Migration save/identity readback",
             )?;
-            cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
+            cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"QUIC"}else{"local"},"observer_transport":"QUIC","actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
         }
     }
     let r = serde_json::json!({"cases":cases});
@@ -9064,7 +9066,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 serde_json::from_value::<Intent>(forged).is_err(),
                 "Client can forge game mode",
             )?;
-            reports.push(serde_json::json!({"mode":mode,"mechanics":mechanics,"adventure_respawn":adventure_respawn,"owner_transport":if mechanics{"TCP"}else{"Local"},"observer_transport":"TCP","shared_rules":true,"normal_chest_transfer":true,"real_fall_health":health,"restart_count":h.peers[owner].resets,"rules_and_credentials_reload":true,"format":saved["version"],"client_mode_forgery_rejected":true,"post_runtime_simulation_injection":false}));
+            reports.push(serde_json::json!({"mode":mode,"mechanics":mechanics,"adventure_respawn":adventure_respawn,"owner_transport":if mechanics{"QUIC"}else{"Local"},"observer_transport":"QUIC","shared_rules":true,"normal_chest_transfer":true,"real_fall_health":health,"restart_count":h.peers[owner].resets,"rules_and_credentials_reload":true,"format":saved["version"],"client_mode_forgery_rejected":true,"post_runtime_simulation_injection":false}));
         }
     }
     let report =
@@ -9286,7 +9288,7 @@ mod tests {
         );
         let sounds=h.peers[owner].blasts.iter().filter(|e|matches!(e,sc_world::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count();
         assert_eq!(sounds, 2);
-        let report = serde_json::json!({"TCP":true,"initial_flight_before_runtime":true,"post_runtime_simulation_injection":false,"only_normal_active_input":true,"pickable_count":3,"projectile_count":1,"stored_count":4,"collect_sounds":sounds,"no_extra_pickable_or_projectile":true});
+        let report = serde_json::json!({"QUIC":true,"initial_flight_before_runtime":true,"post_runtime_simulation_injection":false,"only_normal_active_input":true,"pickable_count":3,"projectile_count":1,"stored_count":4,"collect_sounds":sounds,"no_extra_pickable_or_projectile":true});
         write_report(
             "validation/chest-flight-authority-report.json",
             serde_json::to_string_pretty(&report).unwrap(),

@@ -1,12 +1,27 @@
-//! Shared message queues, TCP/WebSocket client transport, and local server thread handle.
+//! Shared message queues, QUIC/WebSocket client transport, and local server thread handle.
 #[cfg(not(target_arch = "wasm32"))]
-use crate::client_tcp;
-use crate::wire::{Traffic, Wire};
+pub use crate::quic::Listener;
+use crate::wire::Traffic;
+
+#[cfg(target_arch = "wasm32")]
+pub enum Listener {}
+#[cfg(target_arch = "wasm32")]
+impl Listener {
+    pub fn bind(_: SocketAddr) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    pub fn accept(&mut self) -> std::io::Result<(ServerIo, SocketAddr)> {
+        match *self {}
+    }
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        match *self {}
+    }
+}
 use bevy::platform::time::Instant;
 use sc_world::protocol::{ClientMessage, ServerMessage};
 use std::{
     collections::VecDeque,
-    net::{SocketAddr, TcpStream},
+    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -52,7 +67,8 @@ pub fn is_terrain_message(m: &ServerMessage) -> bool {
 }
 
 pub enum ServerIo {
-    Tcp(Wire),
+    #[cfg(not(target_arch = "wasm32"))]
+    Remote(Box<crate::quic::Server>),
     Local {
         tx: SyncSender<ServerMessage>,
         rx: Mutex<Receiver<ClientMessage>>,
@@ -63,22 +79,33 @@ pub enum ServerIo {
 }
 
 impl ServerIo {
+    pub fn is_remote(&self) -> bool {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn compress_output(&mut self) {
-        if let Self::Tcp(wire) = self {
-            wire.compress_output();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Self::Remote(wire) = self {
+            wire.compress = true;
         }
     }
 
     pub fn backlogged(&self) -> bool {
         match self {
-            Self::Tcp(wire) => wire.backlogged(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(wire) => wire.backlogged(),
             Self::Local { overflow, .. } => overflow.lock().is_ok_and(|p| !p.is_empty()),
         }
     }
 
     pub fn terrain_backlogged(&self) -> bool {
         match self {
-            Self::Tcp(wire) => wire.terrain_backlogged(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(wire) => wire.terrain_backlogged(),
             Self::Local {
                 terrain_inflight, ..
             } => terrain_inflight.load(Ordering::Acquire) >= LOCAL_TERRAIN_INFLIGHT_LIMIT,
@@ -95,7 +122,8 @@ impl ServerIo {
 
     pub fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
         match self {
-            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(w) => w.receive(),
             Self::Local { rx, .. } => {
                 let rx = rx
                     .get_mut()
@@ -115,10 +143,7 @@ impl ServerIo {
     }
 
     pub fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
-        match self {
-            Self::Tcp(w) => w.send_server(m).map(|_| ()).map_err(|e| e.to_string()),
-            Self::Local { .. } => self.send_counted(m).map(|_| ()),
-        }
+        self.send_counted(m).map(|_| ())
     }
 
     /// Send a replaceable message (Snapshot/Pong), skipping it under local backpressure.
@@ -132,7 +157,8 @@ impl ServerIo {
 
     fn send_message(&mut self, m: &ServerMessage, reliable: bool) -> Result<Option<usize>, String> {
         let (tx, echo, overflow, terrain_inflight) = match self {
-            Self::Tcp(w) => return w.send_server(m).map(Some).map_err(|e| e.to_string()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(w) => return w.send(m).map(Some),
             Self::Local {
                 tx,
                 echo,
@@ -185,9 +211,8 @@ impl ServerIo {
 }
 
 pub enum ClientIo {
-    Tcp(Wire),
     #[cfg(not(target_arch = "wasm32"))]
-    TcpWorker(client_tcp::Connection),
+    Remote(Box<crate::quic::Client>),
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Web(crate::web_socket::Socket),
     Local {
@@ -200,6 +225,14 @@ pub enum ClientIo {
 }
 
 impl ClientIo {
+    pub fn is_remote(&self) -> bool {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         match self {
             Self::Local { .. } => true,
@@ -231,19 +264,10 @@ impl ClientIo {
         }
     }
 
-    pub fn into_live(self) -> Result<Self, String> {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Tcp(wire) => client_tcp::Connection::start(wire).map(Self::TcpWorker),
-            io => Ok(io),
-        }
-    }
-
     pub fn take_echo(&mut self) -> Option<Echo> {
         match self {
-            Self::Tcp(_) => None,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.take_echo(),
+            Self::Remote(worker) => worker.echo.lock().ok()?.take(),
             Self::Local { echo, .. } => echo.lock().ok()?.take(),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(socket) => socket.take_echo(),
@@ -262,9 +286,8 @@ impl ClientIo {
 
     pub fn remote_address(&self) -> Option<SocketAddr> {
         match self {
-            Self::Tcp(wire) => wire.peer_addr().ok(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => Some(worker.address()),
+            Self::Remote(worker) => Some(worker.address()),
             Self::Local { .. } => None,
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(_) => None,
@@ -273,9 +296,8 @@ impl ClientIo {
 
     pub fn traffic(&self) -> Option<Traffic> {
         match self {
-            Self::Tcp(wire) => Some(wire.traffic()),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => Some(worker.traffic()),
+            Self::Remote(worker) => Some(worker.traffic()),
             Self::Local { .. } => None,
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(_) => None,
@@ -287,18 +309,30 @@ impl ClientIo {
     }
 
     pub fn connect_with_timeout(address: SocketAddr, timeout: Duration) -> Result<Self, String> {
-        let socket =
-            TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string())?;
-        let mut wire = Wire::new(socket).map_err(|e| e.to_string())?;
-        wire.allow_compressed_input();
-        Ok(Self::Tcp(wire))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::quic::Client::connect(address, timeout)
+                .map(|client| Self::Remote(Box::new(client)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (address, timeout);
+            Err("Native transport unavailable".into())
+        }
+    }
+
+    pub fn receive_control(&mut self) -> Result<Vec<ServerMessage>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Self::Remote(client) = self {
+            return client.receive(false);
+        }
+        self.receive()
     }
 
     pub fn send(&mut self, m: &ClientMessage) -> Result<(), String> {
         match self {
-            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.send(m),
+            Self::Remote(worker) => worker.send(m),
             Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(socket) => socket.send(m),
@@ -307,9 +341,8 @@ impl ClientIo {
 
     pub fn receive(&mut self) -> Result<Vec<ServerMessage>, String> {
         match self {
-            Self::Tcp(w) => w.receive_server().map_err(|e| e.to_string()),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::TcpWorker(worker) => worker.receive(),
+            Self::Remote(worker) => worker.receive(true),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(socket) => socket.receive(),
             Self::Local {

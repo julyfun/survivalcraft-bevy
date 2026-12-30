@@ -6,17 +6,14 @@ use sc_world::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::server_setup::Service;
-use sc_transport::{
-    transport::{ClientIo, LocalHost, ServerIo, local_pair},
-    wire::Wire,
-};
+use sc_transport::transport::{ClientIo, Listener, LocalHost, ServerIo, local_pair};
 use bevy::{
     app::ScheduleRunnerPlugin, ecs::schedule::SingleThreadedExecutor, platform::time::Instant,
     prelude::*,
 };
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
-    net::{SocketAddr, TcpListener},
+    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -26,9 +23,9 @@ use std::{
 };
 
 mod horizon;
-const DEFAULT_TCP_EGRESS_BPS: f64 = 1024. * 1024.;
-const MIN_TCP_EGRESS_BPS: f64 = 64. * 1024.;
-const MAX_TCP_EGRESS_BPS: f64 = 64. * 1024. * 1024.;
+const DEFAULT_EGRESS_BPS: f64 = 1024. * 1024.;
+const MIN_EGRESS_BPS: f64 = 64. * 1024.;
+const MAX_EGRESS_BPS: f64 = 64. * 1024. * 1024.;
 const INITIAL_BULK_BPS: f64 = 128. * 1024.;
 const MIN_BURST: f64 = 4. * 1024.;
 const PROBE: f64 = 1.5;
@@ -50,12 +47,12 @@ impl EgressBudget {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.)
-            .map_or(MAX_TCP_EGRESS_BPS, |kbps| kbps * 1024.);
+            .map_or(MAX_EGRESS_BPS, |kbps| kbps * 1024.);
         Self::new(ceiling)
     }
 
     fn new(ceiling: f64) -> Self {
-        let bytes_per_sec = DEFAULT_TCP_EGRESS_BPS.min(ceiling);
+        let bytes_per_sec = DEFAULT_EGRESS_BPS.min(ceiling);
         Self {
             bytes_per_sec,
             ceiling,
@@ -78,7 +75,7 @@ impl EgressBudget {
         let streamed = std::mem::take(&mut self.streamed);
         if streamed && slow >= 2 && slow * 2 > active {
             self.bytes_per_sec =
-                (self.bytes_per_sec * 0.75).max(MIN_TCP_EGRESS_BPS.min(self.ceiling));
+                (self.bytes_per_sec * 0.75).max(MIN_EGRESS_BPS.min(self.ceiling));
         } else if limited && slow * 2 < active {
             self.bytes_per_sec = (self.bytes_per_sec * PROBE).min(self.ceiling);
         }
@@ -162,8 +159,8 @@ impl BulkBudget {
     }
 }
 
-const MAX_TCP_DEBRIS_PER_TICK: usize = 64;
-const MAX_TCP_EXPLOSION_PARTICLES_PER_TICK: usize = 512;
+const MAX_DEBRIS_PER_TICK: usize = 64;
+const MAX_EXPLOSION_PARTICLES_PER_TICK: usize = 512;
 
 fn is_cosmetic_event(m: &ServerMessage) -> bool {
     matches!(
@@ -196,21 +193,21 @@ fn send_events<'a>(
     Ok(bytes)
 }
 
-/// Send TCP cosmetic events under peer backpressure and global egress limits.
+/// Send remote cosmetic events under peer backpressure and global egress limits.
 fn send_cosmetic_events<'a>(
     io: &mut ServerIo,
     egress: &mut EgressBudget,
     events: impl Iterator<Item = &'a ServerMessage>,
 ) -> Result<(), String> {
     let mut fragments = Vec::new();
-    let mut particle_budget = MAX_TCP_EXPLOSION_PARTICLES_PER_TICK;
+    let mut particle_budget = MAX_EXPLOSION_PARTICLES_PER_TICK;
     for message in events {
         if io.backlogged() || !egress.has(512) {
             return Ok(());
         }
         match message {
             ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(event)) => {
-                if fragments.len() < MAX_TCP_DEBRIS_PER_TICK {
+                if fragments.len() < MAX_DEBRIS_PER_TICK {
                     fragments.push(event.clone());
                 }
             }
@@ -478,7 +475,7 @@ fn in_entry(offset: IVec2) -> bool {
 
 impl Peer {
     fn new(io: ServerIo) -> Self {
-        let view_radius_limit = if matches!(io, ServerIo::Tcp(_)) {
+        let view_radius_limit = if io.is_remote() {
             std::env::var("SURVIVALCRAFT_MAX_VIEW_DISTANCE")
                 .ok()
                 .and_then(|value| value.parse::<i32>().ok())
@@ -754,13 +751,13 @@ impl TerrainBatch {
             return Ok(());
         }
         let local = peer.io.supports_local_share();
-        let tcp = matches!(peer.io, ServerIo::Tcp(_));
+        let remote = peer.io.is_remote();
         let view_offsets = peer.view_offsets.clone();
         let offsets = &view_offsets;
         let near = offsets.partition_point(|&p| in_entry(p));
         let offsets = match pass {
-            TerrainPass::Entry if !tcp => &offsets[..],
-            _ if !tcp => return Ok(()),
+            TerrainPass::Entry if !remote => &offsets[..],
+            _ if !remote => return Ok(()),
             TerrainPass::Edits | TerrainPass::Entry => &offsets[..near],
             TerrainPass::Far => &offsets[near..],
         };
@@ -791,7 +788,7 @@ impl TerrainBatch {
                     {
                         continue;
                     }
-                    if tcp && !peer.sync.admit_terrain(egress) {
+                    if remote && !peer.sync.admit_terrain(egress) {
                         return Ok(());
                     }
                     let bytes = if local {
@@ -851,7 +848,7 @@ impl TerrainBatch {
                     if pass == TerrainPass::Edits && delta.is_none() {
                         continue;
                     }
-                    if tcp && !peer.sync.admit_terrain(egress) {
+                    if remote && !peer.sync.admit_terrain(egress) {
                         return Ok(());
                     }
                     let Some(message) = delta
@@ -868,7 +865,7 @@ impl TerrainBatch {
                     peer.known.insert(k, revision);
                     bytes
                 };
-                if tcp {
+                if remote {
                     egress.charge_terrain(i, &mut peer.sync, bytes);
                 } else {
                     peer.sync.streaming = true;
@@ -894,7 +891,7 @@ pub struct Runtime {
     world_resets: u32,
     shared_map: HashMap<[i32; 2], SharedMapChunk>,
     pub core: Core,
-    listener: Option<TcpListener>,
+    listener: Option<Listener>,
     peers: Vec<Peer>,
     egress: EgressBudget,
     horizon: horizon::Cache,
@@ -951,13 +948,12 @@ impl Runtime {
         }
         core.ensure_adventure_snapshot()?;
         let listener = bind
-            .map(TcpListener::bind)
+            .map(Listener::bind)
             .transpose()
             .map_err(|e| e.to_string())?;
         if let Some(l) = &listener {
-            l.set_nonblocking(true).map_err(|e| e.to_string())?;
             eprintln!(
-                "Authoritative server listening on {} (protocol {VERSION}, {HZ} Hz)",
+                "Authoritative server listening via QUIC on {} (protocol {VERSION}, {HZ} Hz)",
                 l.local_addr().map_err(|e| e.to_string())?
             );
         }
@@ -971,7 +967,7 @@ impl Runtime {
     }
     fn new_runtime(
         core: Core,
-        listener: Option<TcpListener>,
+        listener: Option<Listener>,
         stop: Arc<AtomicBool>,
         ticks: Option<u64>,
         world_lock: Option<WorldLock>,
@@ -1036,7 +1032,7 @@ impl Runtime {
         self.core.save()?;
         self.core.browser_snapshot()
     }
-    pub fn adopt_listener(&mut self, listener: TcpListener) {
+    pub fn adopt_listener(&mut self, listener: Listener) {
         self.listener = Some(listener);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1059,7 +1055,7 @@ impl Runtime {
             .and_then(|addr| crate::lan::Advertiser::open(addr.port()));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn take_deleted_listener(&mut self) -> Option<TcpListener> {
+    pub fn take_deleted_listener(&mut self) -> Option<Listener> {
         if self.world_deleted {
             self.listener.take()
         } else {
@@ -1126,20 +1122,18 @@ impl Runtime {
         if let Some(lan) = &mut self.lan {
             lan.tick(&self.core);
         }
-        if let Some(listener) = &self.listener {
+        if let Some(listener) = &mut self.listener {
             // Leave room for handshakes, status queries and administration even when full.
             let peer_limit = self.core.simulation.connected().len() + 32;
             for _ in 0..16 {
                 match listener.accept() {
-                    Ok((s, addr)) if self.peers.len() < peer_limit => {
-                        if let Ok(w) = Wire::new(s) {
-                            let mut peer = Peer::new(ServerIo::Tcp(w));
-                            #[cfg(not(target_arch = "wasm32"))]
-                            {
-                                peer.remote_ip = Some(addr.ip());
-                            }
-                            self.peers.push(peer);
+                    Ok((io, addr)) if self.peers.len() < peer_limit => {
+                        let mut peer = Peer::new(io);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            peer.remote_ip = Some(addr.ip());
                         }
+                        self.peers.push(peer);
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -1172,19 +1166,19 @@ impl Runtime {
             }
             if messages.is_empty() {
                 if peer.transport_failed {
-                    if matches!(peer.io, ServerIo::Tcp(_)) {
-                        eprintln!("TCP peer disconnected: transport receive/echo error");
+                    if peer.io.is_remote() {
+                        eprintln!("QUIC peer disconnected: transport receive/echo error");
                     }
                     dead.push(i);
                     continue;
                 }
-                if matches!(peer.io, ServerIo::Tcp(_))
+                if peer.io.is_remote()
                     && ((peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
                         || peer.last.elapsed()
                             > Duration::from_secs(if peer.ready { 30 } else { 60 }))
                 {
                     eprintln!(
-                        "TCP peer disconnected: inactivity timeout ({}s)",
+                        "QUIC peer disconnected: inactivity timeout ({}s)",
                         peer.last.elapsed().as_secs()
                     );
                     dead.push(i);
@@ -1272,7 +1266,7 @@ impl Runtime {
                             break;
                         }
                         #[cfg(not(target_arch = "wasm32"))]
-                        if matches!(peer.io, ServerIo::Tcp(_)) {
+                        if peer.io.is_remote() {
                             let challenge = peer.management_challenge.take();
                             let remote_ip = peer.remote_ip;
                             if let Err(reason) = self.authorize_join(
@@ -1288,7 +1282,7 @@ impl Runtime {
                         #[cfg(target_arch = "wasm32")]
                         let _ = join_password;
                         if sc_transport::server_connection::valid_name(&name)
-                            && matches!(self.peers[i].io, ServerIo::Tcp(_))
+                            && self.peers[i].io.is_remote()
                             && let Some(token) = token.as_deref()
                             && let Some(old) = self.stale_peer_for(token, &dead, &goodbyes)
                         {
@@ -1411,7 +1405,7 @@ impl Runtime {
             let result = self.core.command(id, sequence, tick, intent);
             let peer = &mut self.peers[i];
             if is_input && result.is_ok() {
-                if matches!(peer.io, ServerIo::Tcp(_))
+                if peer.io.is_remote()
                     && peer.last_center.is_some()
                     && !peer.sync.asleep
                     && tick <= peer.sync.snapshot_tick
@@ -1445,7 +1439,7 @@ impl Runtime {
 
     fn stale_peer_for(&self, token: &str, dead: &[usize], goodbyes: &[usize]) -> Option<usize> {
         self.peers.iter().enumerate().find_map(|(index, peer)| {
-            if !matches!(peer.io, ServerIo::Tcp(_))
+            if !peer.io.is_remote()
                 || (!dead.contains(&index)
                     && !goodbyes.contains(&index)
                     && peer.last.elapsed() < Duration::from_secs(3))
@@ -1730,8 +1724,8 @@ impl Runtime {
                 Ok(())
             })();
             if let Err(reason) = sent {
-                if matches!(peer.io, ServerIo::Tcp(_)) {
-                    eprintln!("TCP peer disconnected: {reason}");
+                if peer.io.is_remote() {
+                    eprintln!("QUIC peer disconnected: {reason}");
                 }
                 dead.push(i);
             }
@@ -2296,31 +2290,31 @@ mod transport_tests {
 
     #[test]
     fn egress_reacts_to_a_majority_and_probes_only_when_limited() {
-        let mut budget = EgressBudget::new(DEFAULT_TCP_EGRESS_BPS);
+        let mut budget = EgressBudget::new(DEFAULT_EGRESS_BPS);
         budget.streamed = true;
         budget.adjust([true, false, false].into_iter());
         budget.streamed = true;
         budget.adjust([true].into_iter());
-        assert_eq!(budget.bytes_per_sec, DEFAULT_TCP_EGRESS_BPS);
+        assert_eq!(budget.bytes_per_sec, DEFAULT_EGRESS_BPS);
         budget.streamed = true;
         budget.adjust([true, false, true].into_iter());
         let reduced = budget.bytes_per_sec;
-        assert_eq!(reduced, DEFAULT_TCP_EGRESS_BPS * 0.75);
+        assert_eq!(reduced, DEFAULT_EGRESS_BPS * 0.75);
         budget.adjust([false, false].into_iter());
         assert_eq!(budget.bytes_per_sec, reduced);
         budget.limited = true;
         budget.adjust([false, false].into_iter());
         assert_eq!(budget.bytes_per_sec, budget.ceiling);
-        let mut budget = EgressBudget::new(MAX_TCP_EGRESS_BPS);
+        let mut budget = EgressBudget::new(MAX_EGRESS_BPS);
         budget.limited = true;
         budget.adjust([false].into_iter());
-        assert_eq!(budget.bytes_per_sec, DEFAULT_TCP_EGRESS_BPS * 1.5);
+        assert_eq!(budget.bytes_per_sec, DEFAULT_EGRESS_BPS * 1.5);
     }
 
     #[test]
     fn bulk_budget_requires_fresh_feedback_and_tracks_rate() {
         let mut bulk = BulkBudget::default();
-        let mut budget = EgressBudget::new(MAX_TCP_EGRESS_BPS);
+        let mut budget = EgressBudget::new(MAX_EGRESS_BPS);
         bulk.refill(10.);
         assert_eq!(bulk.credit, INITIAL_BULK_BPS / HZ);
         bulk.adjust(Some(false), budget.ceiling);
@@ -2409,19 +2403,24 @@ mod transport_tests {
         assert_eq!(offsets[49].length_squared(), 16);
     }
 
-    pub(super) fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let client = std::net::TcpStream::connect(listener.local_addr()?)?;
-        let (server, _) = listener.accept()?;
-        Ok((
-            ServerIo::Tcp(Wire::new(server)?),
-            ClientIo::Tcp(Wire::new(client)?),
-        ))
+    pub(super) fn remote_pair() -> std::io::Result<(ServerIo, ClientIo)> {
+        let mut listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+        let client = ClientIo::connect(listener.local_addr()?).map_err(std::io::Error::other)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok((io, _)) => return Ok((io, client)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     #[test]
     fn creature_frames_follow_distance_and_health() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut io, _client) = tcp_pair()?;
+        let (mut io, _client) = remote_pair()?;
         let mut sync = StateSync::default();
         let mut frame = |tick, distance: f32, health| {
             let view = CreatureView {
@@ -2468,9 +2467,9 @@ mod transport_tests {
                 ))
             })
             .collect();
-        for tcp in [false, true] {
-            let (mut sender, mut receiver) = if tcp {
-                tcp_pair()?
+        for remote in [false, true] {
+            let (mut sender, mut receiver) = if remote {
+                remote_pair()?
             } else {
                 local_pair()
             };
@@ -2478,9 +2477,6 @@ mod transport_tests {
             let mut received = Vec::new();
             let mut packets = 0;
             for _ in 0..200 {
-                if let ServerIo::Tcp(w) = &mut sender {
-                    w.flush().unwrap();
-                }
                 let messages = receiver.receive().unwrap();
                 packets += messages.len();
                 for message in messages {

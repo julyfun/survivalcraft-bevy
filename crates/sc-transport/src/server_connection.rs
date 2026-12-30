@@ -214,7 +214,8 @@ pub fn inspect_with_timeout(
 ) -> Result<Inspection, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let deadline = std::time::Instant::now() + timeout;
-    let mut io = crate::transport::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
+    let mut io =
+        crate::transport::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
     io.send(&ClientMessage::InspectServer { version: VERSION })?;
     match exchange_until(&mut io, deadline, |message| match message {
         ServerMessage::ServerInfo(status) => Some(Inspection::from_status(status)),
@@ -291,19 +292,27 @@ fn exchange_until<T>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
-    use std::{net::TcpListener, thread, time::Duration};
+    use sc_world::protocol::{ServerMessage, VERSION};
+    use std::{thread, time::Duration};
 
-    #[allow(clippy::expect_used)]
     fn serve_once(reply: ServerMessage) -> (SocketAddr, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
-        let addr = listener.local_addr().expect("local addr");
+        let mut listener =
+            crate::transport::Listener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept client");
-            let mut wire = crate::wire::Wire::new(stream).expect("wire");
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let _: ClientMessage = wire_receive_one(&mut wire, deadline).expect("receive inspect");
-            let _ = wire_send_and_flush(&mut wire, &reply, deadline);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let mut peer = loop {
+                if let Ok((peer, _)) = listener.accept() {
+                    break peer;
+                }
+                remaining_until(deadline).unwrap();
+                thread::sleep(Duration::from_millis(1));
+            };
+            while peer.receive().unwrap().is_empty() {
+                remaining_until(deadline).unwrap();
+                thread::sleep(Duration::from_millis(1));
+            }
+            peer.send(&reply).unwrap();
         });
         (addr, handle)
     }

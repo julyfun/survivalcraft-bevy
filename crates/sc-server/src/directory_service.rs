@@ -16,9 +16,9 @@ use std::{
 
 const CACHE_TTL: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
-const SCAN_BUDGET: Duration = Duration::from_secs(2);
+const SCAN_BUDGET: Duration = Duration::from_millis(1800);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
-const PROBE_WORKERS: usize = 16;
+const PROBE_WORKERS: usize = 32;
 const MAX_CLIENTS: usize = 32;
 const MAX_PORT_SPAN: usize = 256;
 
@@ -246,7 +246,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_transport::server_connection::list_servers;
+    use sc_transport::{server_connection::list_servers, transport::Listener};
     use sc_world::{
         protocol::{ClientMessage, ServerMessage, VERSION},
         server_management::Status,
@@ -277,33 +277,23 @@ mod tests {
         stop: Arc<AtomicBool>,
         inspect_count: Arc<AtomicUsize>,
     ) -> (u16, JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let mut listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut io, _)) => {
                         let deadline = Instant::now() + Duration::from_secs(1);
-                        let Ok(mut wire) = Wire::new(stream) else {
-                            continue;
-                        };
-                        if let Ok(ClientMessage::InspectServer { version, .. }) =
-                            wire_receive_one::<ClientMessage>(&mut wire, deadline)
-                            && version == VERSION
-                        {
-                            inspect_count.fetch_add(1, Ordering::Relaxed);
-                            let status = Status {
-                                capabilities: Default::default(),
-                                version: VERSION,
-                                challenge: None,
-                                world: None,
-                            };
-                            let _ = wire_send_and_flush(
-                                &mut wire,
-                                &ServerMessage::ServerInfo(status),
-                                deadline,
-                            );
+                        while let Ok(messages) = io.receive() {
+                            if let [ClientMessage::InspectServer { version: VERSION }] = &messages[..] {
+                                inspect_count.fetch_add(1, Ordering::Relaxed);
+                                let _ = io.send(&ServerMessage::ServerInfo(Status::new(None, None)));
+                                break;
+                            }
+                            if !messages.is_empty() || Instant::now() >= deadline {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(1));
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -316,22 +306,10 @@ mod tests {
         (port, handle)
     }
 
-    fn spawn_non_game_listener(stop: Arc<AtomicBool>) -> (u16, JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => drop(stream),
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        (port, handle)
+    #[test]
+    fn scan_leaves_time_for_the_last_group_and_directory_reply() {
+        assert!(PROBE_TIMEOUT * (MAX_PORT_SPAN.div_ceil(PROBE_WORKERS) as u32) < SCAN_BUDGET);
+        assert!(SCAN_BUDGET < CLIENT_TIMEOUT);
     }
 
     #[test]
@@ -350,7 +328,8 @@ mod tests {
         let inspects = Arc::new(AtomicUsize::new(0));
         let (game_port, game_handle) =
             spawn_mock_game_server(Arc::clone(&stop), Arc::clone(&inspects));
-        let (noise_port, noise_handle) = spawn_non_game_listener(Arc::clone(&stop));
+        let noise = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let noise_port = noise.local_addr().unwrap().port();
 
         // Probe exact single-port ranges to avoid touching unrelated local OS ports.
         let (dir_addr, dir_handle) =
@@ -391,6 +370,5 @@ mod tests {
         dir_handle.join().unwrap().unwrap();
         noise_dir_handle.join().unwrap().unwrap();
         game_handle.join().unwrap();
-        noise_handle.join().unwrap();
     }
 }

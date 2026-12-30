@@ -1,0 +1,3 @@
+aiohttp>=3.11,<4
+aioquic==1.10.0
+fonttools==4.68.0

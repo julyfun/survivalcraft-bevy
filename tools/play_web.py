@@ -2,13 +2,14 @@
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-import socket
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -16,6 +17,9 @@ import tomllib
 import webbrowser
 import zlib
 from aiohttp import WSMsgType, web
+from aioquic.asyncio import QuicConnectionProtocol, connect
+from aioquic.quic.configuration import QuicConfiguration
+from aioquic.quic.events import StreamDataReceived
 from build_assets import stage_assets
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +27,7 @@ TARGET = ROOT / 'target' / 'wasm'
 PREVIEW = ROOT / 'target' / 'web-preview'
 PRESETS = ROOT / 'assets' / 'config' / 'multiplayer-servers.json'
 MAX_FRAME = 2 * 1024 * 1024
+MAX_QUEUED = 8 * 1024 * 1024
 COMPRESSED_FRAME = 1 << 31
 BUNDLE_FILES = ('game.js', 'game_bg.wasm', 'web_world_worker.js', 'web_mesh_worker.js',
                 'web_shader_worker.js', 'web_storage.js', 'web_socket_worker.js')
@@ -85,26 +90,73 @@ async def query_directory(preset):
             writer.close()
 
 
-def probe(preset):
-    # The server rejects version zero before creating a player.
-    hello = b'{"Hello":{"version":0,"name":"Server list","token":null}}'
+class GameStream(QuicConnectionProtocol):
+    # aioquic's drain() never waits for space. Keep its version-specific
+    # buffer access here, including bytes still awaiting acknowledgement.
+    async def open(self):
+        self.reader, self.writer = await self.create_stream()
+        self.writer.write(b'\0')
+        self.sender = self.quic_connection._streams[0].sender
+
+    def quic_event_received(self, event):
+        if isinstance(event, StreamDataReceived) and (
+            event.stream_id != 0 or len(self.reader._buffer) + len(event.data) > MAX_QUEUED
+        ):
+            self.close(error_code=1, reason_phrase='Unexpected stream or receive overflow')
+            return
+        super().quic_event_received(event)
+
+    def send_frame(self, payload):
+        if self.writer.is_closing() or len(self.sender._buffer) + 4 + len(payload) > MAX_QUEUED:
+            self.close(error_code=1, reason_phrase='Game send queue closed or full')
+            raise ConnectionError('Game send queue closed or full')
+        self.writer.write(struct.pack('<I', len(payload)) + payload)
+
+    async def finish(self):
+        self.writer.close()
+        # wait_closed() on a stream only means the FIN was queued.
+        until = asyncio.get_running_loop().time() + 1
+        while not self.sender.is_finished and not self.quic_connection.is_closing():
+            if asyncio.get_running_loop().time() >= until:
+                break
+            await asyncio.sleep(.01)
+
+
+@asynccontextmanager
+async def game_stream(target, ca_file, timeout):
+    # Discovery accepts ephemeral certificates unless the gateway pins a CA.
+    config = QuicConfiguration(
+        alpn_protocols=['sc-game'], server_name='localhost', cafile=ca_file,
+        verify_mode=ssl.CERT_REQUIRED if ca_file else ssl.CERT_NONE,
+    )
+    async with connect(*target, configuration=config, create_protocol=GameStream,
+                       wait_connected=False) as connection:
+        # Close on timeout instead of cancelling aioquic's protected handshake waiter.
+        deadline = asyncio.get_running_loop().call_later(timeout, connection.close)
+        try:
+            connection.transmit()
+            await connection.wait_connected()
+        finally:
+            deadline.cancel()
+        await connection.open()
+        try:
+            yield connection
+        finally:
+            await connection.finish()
+
+
+async def probe(preset, ca_file):
+    request = b'{"InspectServer":{"version":0}}'
     try:
-        with socket.create_connection(parse_endpoint(preset['address']), timeout=2.5) as peer:
-            peer.sendall(struct.pack('<I', len(hello)) + hello)
-            with peer.makefile('rb') as reply:
-                length = reply.read(4)
-                if len(length) != 4:
-                    return False
-                size, = struct.unpack('<I', length)
-                return 0 < size <= 256 and json.loads(reply.read(size)) == {
-                    'Error': 'Protocol version mismatch'
-                }
-    except (OSError, ValueError):
+        async with game_stream(parse_endpoint(preset['address']), ca_file, 2.5) as stream:
+            stream.send_frame(request)
+            reply = json.loads(await asyncio.wait_for(read_server_frame(stream.reader), 2.5))
+            return isinstance(reply, dict) and 'ServerInfo' in reply
+    except (OSError, ValueError, zlib.error, asyncio.IncompleteReadError):
         return False
 
 
-async def from_browser(ws, writer):
-    first = True
+async def from_browser(ws, stream):
     async for message in ws:
         if message.type != WSMsgType.TEXT:
             await ws.close(code=1003)
@@ -113,8 +165,7 @@ async def from_browser(ws, writer):
         if not 0 < len(payload) <= MAX_FRAME:
             await ws.close(code=1009)
             return
-        writer.write(struct.pack('<I', len(payload)) + payload)
-        await writer.drain()
+        stream.send_frame(payload)
 
 
 async def read_wire_frame(reader):
@@ -160,7 +211,7 @@ async def from_server(reader, ws, forward_compressed):
         await ws.send_str(packet)
 
 
-def create_app(presets, presentation_pack=None):
+def create_app(presets, presentation_pack=None, ca_file=None):
     by_label = {preset['label']: preset for preset in presets}
     current = PREVIEW / 'current'
     builds = PREVIEW / 'builds'
@@ -169,7 +220,7 @@ def create_app(presets, presentation_pack=None):
     async def discover_preset(preset):
         if 'directory' in preset:
             return await query_directory(preset)
-        return [preset['address']] if await asyncio.to_thread(probe, preset) else []
+        return [preset['address']] if await probe(preset, ca_file) else []
 
     async def directory(request):
         groups = await asyncio.gather(*(discover_preset(preset) for preset in presets))
@@ -195,22 +246,22 @@ def create_app(presets, presentation_pack=None):
         ws = web.WebSocketResponse(max_msg_size=MAX_FRAME, heartbeat=15, compress=not forward_compressed)
         await ws.prepare(request)
         try:
-            reader, writer = await asyncio.wait_for(asyncio.open_connection(*target), timeout=5)
-        except (OSError, TimeoutError):
-            await ws.send_json({'Error': '无法连接游戏服务器'})
-            await ws.close()
-            return ws
-        tasks = (
-            asyncio.create_task(from_browser(ws, writer)),
-            asyncio.create_task(from_server(reader, ws, forward_compressed)),
-        )
-        try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            async with game_stream(target, ca_file, 5) as stream:
+                tasks = (
+                    asyncio.create_task(from_browser(ws, stream)),
+                    asyncio.create_task(from_server(stream.reader, ws, forward_compressed)),
+                    asyncio.create_task(stream.wait_closed()),
+                )
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        except OSError:
+            if not ws.closed:
+                await ws.send_json({'Error': '无法连接游戏服务器'})
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            writer.close()
             await ws.close()
         return ws
 
@@ -351,6 +402,7 @@ def main():
     parser.add_argument('--serve-only', action='store_true')
     parser.add_argument('--no-open', action='store_true')
     parser.add_argument('--asset-pack', type=Path, help='Overlay audio and textures at runtime.')
+    parser.add_argument('--game-ca', help='PEM trust roots for game servers (otherwise unauthenticated).')
     args = parser.parse_args()
     pack = args.asset_pack.resolve() if args.asset_pack else None
     if pack is not None and not pack.is_dir():
@@ -363,7 +415,7 @@ def main():
         publish(PREVIEW)
     if not (ROOT / 'assets' / 'imported' / 'BlocksData.txt').is_file():
         raise SystemExit('Import the original assets as described in the README before starting.')
-    app = create_app(json.loads(PRESETS.read_text(encoding='utf-8')), pack)
+    app = create_app(json.loads(PRESETS.read_text(encoding='utf-8')), pack, args.game_ca)
 
     async def serve():
         runner = web.AppRunner(app)

@@ -437,7 +437,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
         .create(form, None, &std::collections::BTreeSet::new(), catalog(), 999)
         .unwrap();
     let path = core.storage.save.clone();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
     let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address), lease, &Default::default()).unwrap();
@@ -533,7 +533,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         .unwrap();
     let path = core.storage.save.clone();
     let world_id = core.online.as_ref().expect("world id").id;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
     let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address), lease, &Default::default()).unwrap();
@@ -676,7 +676,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         .apply_properties(&draft, draft.rules.clone(), Some("secret2"), &catalog())
         .unwrap();
     let (core, lease) = library.load(&path, catalog()).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let address2 = listener.local_addr().unwrap();
     drop(listener);
     let (host, io, resume, local_mods) = sc_server::server::start_local_with_lock(core, Some(address2), lease, &Default::default()).unwrap();

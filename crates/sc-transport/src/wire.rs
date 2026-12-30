@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Traffic {
@@ -18,37 +18,91 @@ pub struct Traffic {
 }
 
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
-const MAX_QUEUED: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_QUEUED: usize = 8 * 1024 * 1024;
 const MESSAGES_PER_POLL: usize = 256;
 const COMPRESSED_FRAME: u32 = 1 << 31;
 const MIN_COMPRESS_SIZE: usize = 256;
 const MIN_COMPRESS_SAVINGS: usize = 32;
-const TCP_UNSENT_LIMIT: usize = 12 * 1024;
-const TCP_TERRAIN_UNSENT_LIMIT: usize = 4 * 1024;
+pub fn encode_server(m: &sc_world::protocol::ServerMessage, compress: bool) -> io::Result<Vec<u8>> {
+    let mut frame = vec![0; 4];
+    sc_world::terrain_wire::write_message(&mut frame, m)?;
+    encode(
+        frame,
+        compress && !matches!(m, sc_world::protocol::ServerMessage::Horizon(..)),
+    )
+}
 
-#[cfg(target_os = "linux")]
-fn limit_tcp_unsent(socket: &TcpStream) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
+pub(crate) fn encode(mut frame: Vec<u8>, compress: bool) -> io::Result<Vec<u8>> {
+    let body_len = frame.len() - 4;
+    if body_len > MAX_FRAME {
+        return Err(io::Error::other("Network send budget exceeded"));
+    }
+    frame[..4].copy_from_slice(&(body_len as u32).to_le_bytes());
+    if compress && body_len >= MIN_COMPRESS_SIZE {
+        let mut prefix = vec![0; 4];
+        prefix.extend((body_len as u32).to_le_bytes());
+        let mut encoder = ZlibEncoder::new(prefix, Compression::fast());
+        encoder.write_all(&frame[4..])?;
+        let compressed = encoder.finish()?;
+        if compressed.len() + MIN_COMPRESS_SAVINGS <= frame.len() {
+            frame = compressed;
+            let header = ((frame.len() - 4) as u32 | COMPRESSED_FRAME).to_le_bytes();
+            frame[..4].copy_from_slice(&header);
+        }
+    }
+    Ok(frame)
+}
 
-    let limit = TCP_UNSENT_LIMIT as libc::c_uint;
-    // The live socket and the integer value remain valid for this call.
-    let result = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_NOTSENT_LOWAT,
-            std::ptr::from_ref(&limit).cast(),
-            std::mem::size_of_val(&limit) as libc::socklen_t,
-        )
-    };
-    if result == 0 {
-        return Ok(());
+pub(crate) fn header_parts(header: u32, allow: bool) -> io::Result<(usize, bool)> {
+    let compressed = header & COMPRESSED_FRAME != 0;
+    if compressed && !allow {
+        return Err(io::Error::other("Unexpected compressed frame"));
     }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ENOPROTOOPT) {
-        return Ok(());
+    let size = (header & !COMPRESSED_FRAME) as usize;
+    if size == 0 || size > MAX_FRAME {
+        return Err(io::Error::other("Invalid frame length"));
     }
-    Err(error)
+    Ok((size, compressed))
+}
+
+pub(crate) fn decoded_size(body: &[u8], compressed: bool) -> io::Result<usize> {
+    Ok(if compressed {
+        let Some(length) = body.first_chunk::<4>() else {
+            return Err(io::Error::other("Invalid compressed frame length"));
+        };
+        let decoded_size = u32::from_le_bytes(*length) as usize;
+        if !(1..=MAX_FRAME).contains(&decoded_size) {
+            return Err(io::Error::other("Invalid compressed frame length"));
+        }
+        decoded_size
+    } else {
+        body.len()
+    })
+}
+
+pub(crate) fn unpack<T>(
+    body: &[u8],
+    compressed: bool,
+    decoded_size: usize,
+    decode: impl FnOnce(&[u8]) -> io::Result<T>,
+) -> io::Result<T> {
+    if compressed {
+        let mut decoder = Decompress::new(true);
+        let mut decoded = vec![0; decoded_size + 1];
+        let compressed_body = &body[4..];
+        let status = decoder
+            .decompress(compressed_body, &mut decoded, FlushDecompress::Finish)
+            .map_err(io::Error::other)?;
+        if status != Status::StreamEnd
+            || decoder.total_in() != compressed_body.len() as u64
+            || decoder.total_out() != decoded_size as u64
+        {
+            return Err(io::Error::other("Invalid compressed frame"));
+        }
+        decode(&decoded[..decoded_size])
+    } else {
+        decode(body)
+    }
 }
 
 pub struct Wire {
@@ -69,8 +123,6 @@ impl Wire {
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
         socket.set_nodelay(true)?;
-        #[cfg(target_os = "linux")]
-        limit_tcp_unsent(&socket)?;
         Ok(Self {
             id: NEXT_WIRE_ID.fetch_add(1, Ordering::Relaxed),
             socket,
@@ -97,34 +149,12 @@ impl Wire {
     pub fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
         let mut frame = vec![0; 4];
         serde_json::to_writer(&mut frame, value)?;
-        self.queue_frame(frame, true)
+        self.queue(encode(frame, self.compress_output)?)
     }
     pub fn send_server(&mut self, m: &sc_world::protocol::ServerMessage) -> io::Result<usize> {
-        let mut frame = vec![0; 4];
-        sc_world::terrain_wire::write_message(&mut frame, m)?;
-        self.queue_frame(
-            frame,
-            !matches!(m, sc_world::protocol::ServerMessage::Horizon(..)),
-        )
+        self.queue(encode_server(m, self.compress_output)?)
     }
-    fn queue_frame(&mut self, mut frame: Vec<u8>, compress: bool) -> io::Result<usize> {
-        let body_len = frame.len() - 4;
-        if body_len > MAX_FRAME {
-            return Err(io::Error::other("Network send budget exceeded"));
-        }
-        frame[..4].copy_from_slice(&(body_len as u32).to_le_bytes());
-        if compress && self.compress_output && body_len >= MIN_COMPRESS_SIZE {
-            let mut prefix = vec![0; 4];
-            prefix.extend((body_len as u32).to_le_bytes());
-            let mut encoder = ZlibEncoder::new(prefix, Compression::fast());
-            encoder.write_all(&frame[4..])?;
-            let compressed = encoder.finish()?;
-            if compressed.len() + MIN_COMPRESS_SAVINGS <= frame.len() {
-                frame = compressed;
-                let header = ((frame.len() - 4) as u32 | COMPRESSED_FRAME).to_le_bytes();
-                frame[..4].copy_from_slice(&header);
-            }
-        }
+    fn queue(&mut self, frame: Vec<u8>) -> io::Result<usize> {
         let len = frame.len();
         if self.queued + len > MAX_QUEUED {
             return Err(io::Error::other("Network send budget exceeded"));
@@ -153,29 +183,8 @@ impl Wire {
         }
         Ok(())
     }
-    #[cfg(target_os = "linux")]
-    fn kernel_unsent(&self) -> usize {
-        use std::os::fd::AsRawFd;
-
-        let mut unsent: libc::c_int = 0;
-        // The live socket and integer out-parameter remain valid for this ioctl.
-        let result =
-            unsafe { libc::ioctl(self.socket.as_raw_fd(), libc::SIOCOUTQNSD as _, &mut unsent) };
-        if result == 0 && unsent > 0 {
-            unsent as usize
-        } else {
-            0
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    fn kernel_unsent(&self) -> usize {
-        0
-    }
     pub fn backlogged(&self) -> bool {
-        !self.output.is_empty() || self.kernel_unsent() >= TCP_UNSENT_LIMIT
-    }
-    pub fn terrain_backlogged(&self) -> bool {
-        !self.output.is_empty() || self.kernel_unsent() >= TCP_TERRAIN_UNSENT_LIMIT
+        !self.output.is_empty()
     }
     pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.socket.peer_addr()
@@ -220,50 +229,16 @@ impl Wire {
         let mut messages = Vec::new();
         while let Some(header) = self.input[consumed..].first_chunk::<4>() {
             let header = u32::from_le_bytes(*header);
-            let compressed = header & COMPRESSED_FRAME != 0;
-            if compressed && !self.allow_compressed_input {
-                return Err(io::Error::other("Unexpected compressed frame"));
-            }
-            let size = (header & !COMPRESSED_FRAME) as usize;
-            if size == 0 || size > MAX_FRAME {
-                return Err(io::Error::other("Invalid frame length"));
-            }
+            let (size, compressed) = header_parts(header, self.allow_compressed_input)?;
             if self.input.len() - consumed < size + 4 {
                 break;
             }
             let body = &self.input[consumed + 4..consumed + 4 + size];
-            let decoded_size = if compressed {
-                let Some(length) = body.first_chunk::<4>() else {
-                    return Err(io::Error::other("Invalid compressed frame length"));
-                };
-                let decoded_size = u32::from_le_bytes(*length) as usize;
-                if !(1..=MAX_FRAME).contains(&decoded_size) {
-                    return Err(io::Error::other("Invalid compressed frame length"));
-                }
-                decoded_size
-            } else {
-                size
-            };
+            let decoded_size = decoded_size(body, compressed)?;
             if decoded_bytes + decoded_size > MAX_QUEUED {
                 break;
             }
-            let message = if compressed {
-                let mut decoder = Decompress::new(true);
-                let mut decoded = vec![0; decoded_size + 1];
-                let compressed_body = &body[4..];
-                let status = decoder
-                    .decompress(compressed_body, &mut decoded, FlushDecompress::Finish)
-                    .map_err(io::Error::other)?;
-                if status != Status::StreamEnd
-                    || decoder.total_in() != compressed_body.len() as u64
-                    || decoder.total_out() != decoded_size as u64
-                {
-                    return Err(io::Error::other("Invalid compressed frame"));
-                }
-                decode(&decoded[..decoded_size])?
-            } else {
-                decode(body)?
-            };
+            let message = unpack(body, compressed, decoded_size, &decode)?;
             messages.push(message);
             decoded_bytes += decoded_size;
             consumed += size + 4;
@@ -434,7 +409,6 @@ mod tests {
         let (mut peer, mut sender) = pair();
         let large = "chunk".repeat(1000);
         assert!(!sender.backlogged());
-        assert!(!sender.terrain_backlogged());
         sender.compress_output();
         let large_bytes = sender.send_frame(&large).unwrap();
         let small_bytes = sender.send_frame(&18).unwrap();
