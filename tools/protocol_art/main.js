@@ -1,25 +1,28 @@
 import * as T from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { core } from './cores.js'
-import { display } from './world.js'
+import { display, stops } from './world.js'
 import { icons } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
-  tab: 0,
+  tab: 1,
   core: 1,
   field: 1,
   icon: 0,
   move: 0,
   weapon: 0,
-  distance: 2,
+  distance: 4,
+  pattern: 0,
   night: false,
   explode: false,
   paused: false,
   speed: 1,
 }
 const titles = ['机匣', '棱镜', '星门'],
-  fields = ['警戒带', '扫描幕', '星尘帘'],
+  fields = ['琥珀', '冰蓝', '紫晶'],
+  patterns = ['扫描幕', '方格墙'],
+  views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['回转', '入槽', '速射']
 const notes = [
@@ -28,9 +31,9 @@ const notes = [
   '四角锚定底座，双柱托起菱形场环。可分三层拼装。',
 ]
 const hints = [
-  '横带标明高度，斜纹滚动。远看可能像禁止通行。',
-  '细网格向上扫过，图标固定。透过幕面仍能观察目标。',
-  '光点沿竖线升起，菱形框标记能力。夜间更醒目。',
+  '金色边棱勾勒体积，远处仍有一层薄薄的透光面。',
+  '接触线沿台阶和梁柱转折，门洞保持畅通。',
+  '靠近的部分浮现协议纹样，远侧墙面保持通透。',
 ]
 const motionNotes = [
   '手跟随装填点，动作幅度大，能看清材料依次入位。',
@@ -69,25 +72,31 @@ function overview() {
         line(['铜壳机匣', '悬浮棱镜', '双柱星门'][i], i === 2 ? '3 × 3 格 · 拼装' : '1 格 · 整体') +
         `<p>${notes[i]}</p>`,
     ) +
-    title('边界效果', '同一地点、同一视角，比较透光和识别度。') +
-    grid((i) => frame('field', i, abc[i] + '　' + fields[i], crosshair) + '<div class="line"><p>' + hints[i] + '</p></div>')
+    title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
+    grid((i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>')
   )
 }
 function lab() {
-  const { core: c, field: f, icon: i, distance: d } = state
+  const { core: c, field: f, icon: i } = state
   return (
-    title('走近边界', '', seg('distance', ['远处', '接近', '近处', '已穿过'])) +
-    frame('scene', c, titles[c] + '　/　' + fields[f], crosshair + (d === 3 ? hud(i) : '')) +
+    title('走近边界', '拖动视角，滚轮缩放。', seg('pattern', patterns)) +
+    frame('scene', c, titles[c] + '　/　' + fields[f], crosshair + hud(i)) +
+    '<div class="row"><div class="segments">' +
+    stops.map((v, j) => btn('distance', v, views[j])).join('') +
+    '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
     seg('core', pairs(titles), '核心') +
-    seg('field', pairs(fields), '边界') +
+    seg('field', fields, '幕色') +
     seg('icon', pairs(labels), '图标') +
-    '</div><p class="note">' +
-    hints[f] +
-    '　' +
-    (d === 3 ? '进入后，持武器时显示上膛按钮。' : '越过边界后查看右侧按钮。') +
-    '</p>'
+    '</div>'
   )
+}
+function walk(d) {
+  state.distance = d
+  $('walk').value = -d
+  $('gap').textContent = (d < 0 ? '区内 ' : '区外 ') + Math.abs(d).toFixed(2) + ' m'
+  document.querySelector('.scene .hud').style.display = d < 0 ? 'flex' : 'none'
+  document.querySelectorAll('[data-key=distance]').forEach((b) => b.classList.toggle('on', Number(b.dataset.value) === d))
 }
 function movement() {
   return (
@@ -155,11 +164,18 @@ function renderPage() {
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab]()
   $('help').textContent = [
     'GLB 导出装配后的静态模型。',
-    '拖动画面调整观察位置。远处隐去边界。',
+    '拖动滑杆穿过边界。金线沿实体表面转折，图案随距离渐显。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
   ][state.tab]
   if (state.tab === 0) $('help').innerHTML += choices.map((i) => `　${abc[i]} ` + save('GLB', i)).join('')
+  if ($('walk')) {
+    walk(state.distance)
+    $('walk').oninput = (e) => {
+      walk(-Number(e.target.value))
+      draw()
+    }
+  }
   const input = $('seek')
   if (input) {
     input.oninput = () => {
@@ -263,6 +279,17 @@ document.onclick = (e) => {
   if (!b) return
   const { key, value, save, index } = b.dataset
   if (save) download(save, +index)
+  if (key === 'distance') {
+    walk(Number(value))
+    draw()
+    return
+  }
+  if (key === 'pattern') {
+    state.pattern = Number(value)
+    document.querySelectorAll('[data-key=pattern]').forEach((el) => el.classList.toggle('on', el === b))
+    draw()
+    return
+  }
   if (key) {
     state[key] = JSON.parse(value)
     if (key === 'tab') time = 0

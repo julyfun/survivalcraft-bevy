@@ -87,7 +87,7 @@ export function duration(state) {
   return steps[state.weapon].reduce((r, [_, d]) => r + d, 0)
 }
 export function motion(first, state) {
-  const { scene, cam, light } = stage(false),
+  const { scene, cam, light } = stage('motion'),
     i = state.move,
     kind = state.weapon,
     gun = kind === 0,
