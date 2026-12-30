@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     horizon::{COMPRESSED_LIMIT, Cover, FRAGMENT, MAX_LAYERS, Reply, Sample, Samples, solid},
+    material_audio::{CLIP_NAMES, Sound},
     protocol::lighting::Packet,
     protocol::{ChunkData, ServerMessage},
     terrain::{Chunk, pack_climate, unpack_climate},
@@ -312,11 +313,30 @@ impl Samples {
     }
 }
 
+const SOUND: u8 = 0xfc;
+const LITERAL_CLIP: u8 = u8::MAX;
+
 pub fn write_message(out: &mut Vec<u8>, m: &ServerMessage) -> io::Result<()> {
     let (tag, key, revision) = match m {
         ServerMessage::Chunk(c) => (0xff, c.key, c.revision),
         ServerMessage::ChunkLight(l) => (0xfe, l.key, l.revision),
         ServerMessage::ChunkDelta { key, revision, .. } => (0xfd, *key, *revision),
+        ServerMessage::MaterialSound(s) => {
+            out.push(SOUND);
+            out.extend(s.id.to_le_bytes());
+            out.extend(s.at.to_le_bytes());
+            let [x, y, z] = s.position;
+            for value in [s.volume, s.pitch, s.pan, x, y, z, s.minimum] {
+                out.extend(value.to_le_bytes());
+            }
+            if let Ok(i @ 0..=254) = CLIP_NAMES.binary_search(&s.name.as_str()) {
+                out.push(i as u8);
+            } else {
+                out.push(LITERAL_CLIP);
+                out.extend_from_slice(s.name.as_bytes());
+            }
+            return Ok(());
+        }
         ServerMessage::Horizon(id, reply) => {
             out.push(0xfb);
             out.extend(id.to_le_bytes());
@@ -378,6 +398,35 @@ fn check_part(rev: u64, total: u16, offset: u16, len: usize) -> io::Result<()> {
 }
 
 pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
+    if let Some(mut data) = src.strip_prefix(&[SOUND]) {
+        let id = u64::from_le_bytes(take(&mut data).map_err(io::Error::other)?);
+        let at = f64::from_le_bytes(take(&mut data).map_err(io::Error::other)?);
+        let mut values = [0.; 7];
+        for value in &mut values {
+            *value = f32::from_le_bytes(take(&mut data).map_err(io::Error::other)?);
+        }
+        if !at.is_finite() || !values.iter().all(|v| v.is_finite()) {
+            return Err(io::Error::other("Invalid sound parameters"));
+        }
+        let [volume, pitch, pan, x, y, z, minimum] = values;
+        let name = match data {
+            [LITERAL_CLIP, path @ ..] => std::str::from_utf8(path).map_err(io::Error::other)?,
+            [i] => CLIP_NAMES
+                .get(*i as usize)
+                .ok_or_else(|| io::Error::other("Unknown sound"))?,
+            _ => return Err(io::Error::other("Invalid sound frame")),
+        };
+        return Ok(ServerMessage::MaterialSound(Sound {
+            id,
+            name: name.to_owned(),
+            volume,
+            pitch,
+            pan,
+            at,
+            position: [x, y, z],
+            minimum,
+        }));
+    }
     if src.first() == Some(&0xfb) {
         src = &src[1..];
         let id = u64::from_le_bytes(take(&mut src).map_err(io::Error::other)?);
@@ -446,6 +495,55 @@ pub fn read_message(mut src: &[u8]) -> io::Result<ServerMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_sounds_preserve_clip_identity_and_listener_parameters() {
+        let mut sound = Sound {
+            id: u64::MAX,
+            name: String::new(),
+            volume: 0.05,
+            pitch: -0.15,
+            pan: 0.25,
+            at: 42.125,
+            position: [-1., 2., 3.],
+            minimum: 4.,
+        };
+        assert!(!sound.audible());
+        sound.volume = sound.volume.next_up();
+        assert!(sound.audible());
+        assert!(!CLIP_NAMES.is_empty());
+        let mut frame = Vec::new();
+        let custom = "Audio/自定义";
+        for name in CLIP_NAMES.iter().copied().chain([custom]) {
+            sound.name = name.into();
+            frame.clear();
+            write_message(&mut frame, &ServerMessage::MaterialSound(sound.clone())).unwrap();
+            assert_eq!(
+                frame.len(),
+                46 + if name == custom { name.len() } else { 0 }
+            );
+            assert!(matches!(
+                read_message(&frame), Ok(ServerMessage::MaterialSound(s)) if s == sound
+            ));
+        }
+        assert_eq!(frame[45], LITERAL_CLIP);
+        frame.truncate(46);
+        frame.push(0xff);
+        assert!(read_message(&frame).is_err());
+        frame[45] = 0;
+        assert!(read_message(&frame).is_err());
+        frame.pop();
+        assert!(read_message(&frame).is_ok());
+        for len in 0..frame.len() {
+            assert!(read_message(&frame[..len]).is_err());
+        }
+        frame[45] = CLIP_NAMES.len().try_into().unwrap();
+        assert!(read_message(&frame).is_err());
+        frame[45] = 0;
+        frame[9..17].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(read_message(&frame).is_err());
+    }
+
     #[test]
     fn cached_columns_are_canonical_and_bounded() {
         let mut samples = Samples::default();

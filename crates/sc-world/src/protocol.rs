@@ -7,7 +7,7 @@ pub mod lighting;
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 95;
+pub const VERSION: u32 = 96;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -100,27 +100,33 @@ impl ActionRay {
 pub struct Input {
     #[serde(default)]
     pub prediction_frame: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
     #[serde(default, skip_serializing_if = "ActionRay::is_view")]
     pub action_ray: ActionRay,
     pub axes: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jump: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub toggle_flight: bool,
     /// Enables the touch flight's upward bias. Regular flight follows the view angle exactly.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub view_directed_flight: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub toggle_crouch: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub toggle_mount: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dig: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_item: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aim: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aim_started: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel_aim: bool,
     #[serde(default, skip_serializing_if = "crate::riding::idle")]
     pub zoom_steps: u8,
@@ -407,18 +413,23 @@ pub struct PlayerView {
     pub lightning_strikes: u64,
 }
 
+fn is_zero(value: &f32) -> bool {
+    value.to_bits() == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerMotion {
     pub id: PlayerId,
     pub position: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flying: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_mount: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub riding: Option<crate::riding::RidingView>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub crouch: f32,
     pub health: f32,
     pub food: f32,
@@ -426,11 +437,11 @@ pub struct PlayerMotion {
     pub selected: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mining: Option<([i32; 3], f32)>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub poking: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash: Option<crate::slash::View>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub dig_time: f32,
     pub acknowledged: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -476,18 +487,19 @@ pub struct RemotePlayerView {
     pub riding: Option<u64>,
     pub id: PlayerId,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub female: bool,
     #[serde(default)]
     pub skin: String,
     pub position: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flying: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub crouch: f32,
     pub health: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub poking: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash: Option<crate::slash::View>,
@@ -536,6 +548,7 @@ pub struct MovementFrame {
     pub frame: u64,
     pub input_frame: u64,
     pub speed: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_flight: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -809,6 +822,24 @@ pub enum ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_input_omits_actions_but_requires_controls() {
+        let mut value = serde_json::to_value(Input::default()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "prediction_frame":0, "axes":[0.,0.,0.], "yaw":0., "pitch":0.,
+                "selected":0, "active":false
+            })
+        );
+        let idle: Input = serde_json::from_value(value.clone()).unwrap();
+        assert!(!idle.jump && !idle.dig && !idle.aim && idle.target.is_none());
+        value["jump"] = true.into();
+        assert!(serde_json::from_value::<Input>(value.clone()).unwrap().jump);
+        value.as_object_mut().unwrap().remove("axes");
+        assert!(serde_json::from_value::<Input>(value).is_err());
+    }
 
     #[test]
     fn piston_edit_accepts_only_configuration_fields() {

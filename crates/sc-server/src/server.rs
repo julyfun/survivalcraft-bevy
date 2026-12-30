@@ -223,6 +223,7 @@ fn send_cosmetic_events<'a>(
             return Ok(());
         }
         match message {
+            ServerMessage::MaterialSound(sound) if io.is_remote() && !sound.audible() => continue,
             ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(event)) => {
                 if fragments.len() < MAX_DEBRIS_PER_TICK {
                     fragments.push(event.clone());

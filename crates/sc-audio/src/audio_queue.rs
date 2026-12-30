@@ -59,7 +59,8 @@ impl Queue {
         for sound in std::mem::take(&mut self.sounds) {
             if game_time >= sound.at {
                 if normal_time
-                    && sound.volume * settings > 0.05 * settings
+                    && settings > 0.
+                    && sound.audible()
                     && self
                         .congestions
                         .entry(sound.name.clone())

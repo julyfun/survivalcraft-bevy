@@ -40,6 +40,20 @@ fn data() -> &'static Data {
     };
     DATA.get().unwrap_or(&EMPTY)
 }
+
+// The sorted built-in clip list is part of the game protocol. Mods use literal paths.
+pub(crate) static CLIP_NAMES: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
+    let mut names: Vec<_> = data()
+        .directories
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+});
+
 pub fn material(value: u32) -> &'static str {
     let Some(p) = data()
         .blocks
@@ -85,6 +99,10 @@ pub struct Sound {
     pub minimum: f32,
 }
 impl Sound {
+    pub fn audible(&self) -> bool {
+        self.volume > 0.05
+    }
+
     pub fn for_listeners(&self, listeners: impl Iterator<Item = Vec3>) -> Self {
         self.for_listeners_with_delay(listeners, true)
     }

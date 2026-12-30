@@ -702,6 +702,34 @@ impl Harness {
         }
         Err("Acceptance timed out".into())
     }
+    fn save_and_check_sounds(
+        &mut self,
+        owner: usize,
+        observer: usize,
+        expected: [Vec<sc_world::material_audio::Sound>; 2],
+    ) -> Result<(), String> {
+        // Saved follows the sound events on both reliable streams, including
+        // when a distant listener should have received no events at all.
+        let tick = self.runtime.core.tick();
+        let seq = self.peers[owner].send(Intent::Save)?;
+        self.wait(|h| {
+            h.peers[owner].accepted(seq) == Some(true)
+                && [owner, observer]
+                    .iter()
+                    .all(|&i| h.peers[i].saved_tick > tick)
+        })?;
+        for (i, mut sounds) in [owner, observer].into_iter().zip(expected) {
+            let peer = &self.peers[i];
+            if !peer.io.is_local() {
+                sounds.retain(|s| s.volume > 0.05);
+            }
+            require(
+                peer.material_sounds == sounds,
+                "Material sound stream differs from the expected listener events",
+            )?;
+        }
+        Ok(())
+    }
     fn add(&mut self, tcp: bool, resume: Option<String>) -> Result<usize, String> {
         let io = if tcp {
             ClientIo::connect(self.runtime.address().unwrap())?
@@ -7099,45 +7127,23 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                 yaw: 0.,
                 ..Default::default()
             }))?;
-            h.wait(|h| {
-                h.peers[owner].accepted(stop) == Some(true)
-                    && h.peers[owner].material_sounds.len() == 13
-                    && h.peers[observer].material_sounds.len() == 13
-            })?;
+            h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+            let mut wanted = [Vec::new(), Vec::new()];
             let mut expected = sc_world::material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
             for (i, &time) in times.iter().enumerate() {
                 let common = expected
                     .impact(15, target.as_vec3(), if i < 12 { 1. } else { 2. }, time)
                     .unwrap();
-                for (peer, p) in [(owner, listeners[0]), (observer, listeners[1])] {
-                    let actual = &h.peers[peer].material_sounds[i];
-                    let wanted = common.for_listeners(std::iter::once(Vec3::from_array(p)));
-                    require(
-                        *actual == wanted,
-                        "Local/QUIC sound is not source selection/volume/delay for authoritative listener",
-                    )?;
+                for (events, position) in wanted.iter_mut().zip(listeners) {
+                    events.push(common.for_listeners(std::iter::once(Vec3::from_array(position))));
                 }
             }
-            let a = h.peers[owner].material_sounds.clone();
-            let b = h.peers[observer].material_sounds.clone();
-            require(
-                a.iter()
-                    .zip(&b)
-                    .all(|(a, b)| a.name == b.name && a.pitch == b.pitch && a.id == b.id),
-                "Peers do not share server clip/pitch identity",
-            )?;
             let d =
                 sc_world::material_audio::distance(Vec3::from_array(listeners[1]), target.as_vec3());
             require(
-                b[0].volume == 0.5 * sc_world::material_audio::attenuation(d, 5., 2.),
+                wanted[1][0].volume == 0.5 * sc_world::material_audio::attenuation(d, 5., 2.),
                 "Observer attenuation is not original 3D formula",
             )?;
-            if x > 100. {
-                require(
-                    b.iter().all(|s| s.volume <= 0.05),
-                    "Far sounds should be below source audible gate",
-                )?;
-            }
             let before = h.runtime.core.simulation.material_audio().unwrap();
             require(
                 before.next == 14
@@ -7147,9 +7153,13 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
             )?;
             let pitch = before.pitch.state();
             let clips = before.clips.state();
-            h.peers[owner].saved = false;
-            let seq = h.peers[owner].send(Intent::Save)?;
-            h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
+            h.save_and_check_sounds(owner, observer, wanted)?;
+            let a = &h.peers[owner].material_sounds;
+            let b = &h.peers[observer].material_sounds;
+            require(
+                a.len() == 13 && b.len() == if x > 100. && !tcp { 0 } else { 13 },
+                "Unexpected material sound delivery count",
+            )?;
             let loaded = Core::open(
                 h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -7167,7 +7177,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                     && serde_json::from_str::<Intent>(r#"{"MaterialSound":{"name":"x"}}"#).is_err(),
                 "Client can forge material sound",
             )?;
-            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer_x":x,"normal_inputs_only":true,"sounds_each":13,"source_partial_volume":a[0].volume,"source_completion_volume":a[12].volume,"observer_first_volume":b[0].volume,"observer_distance":d,"shared_clip_and_pitch":true,"integer_cell_position":true,"original_hit_times_and_delay":true,"sound_rng_and_sequence_saved":true,"forgery_rejected":true,"post_transfer_actions":"normal Input/Save only"}));
+            reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"observer_x":x,"normal_inputs_only":true,"owner_sounds":a.len(),"observer_sounds":b.len(),"source_partial_volume":a[0].volume,"source_completion_volume":a[12].volume,"observer_first_volume":b.first().map(|s| s.volume),"observer_distance":d,"shared_clip_and_pitch":true,"integer_cell_position":true,"original_hit_times_and_delay":true,"sound_rng_and_sequence_saved":true,"forgery_rejected":true,"post_transfer_actions":"normal Input/Save only"}));
         }
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
@@ -7306,25 +7316,6 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             }
         }
         require(crossed, "Footstep normal-input route did not finish")?;
-        h.wait(|h| {
-            h.peers[owner].material_sounds.len() == wanted[0].len()
-                && h.peers[observer].material_sounds.len() == wanted[1].len()
-        })
-        .map_err(|e| {
-            format!(
-                "footstep stream wait {e}: actual {}/{} expected {}/{}",
-                h.peers[owner].material_sounds.len(),
-                h.peers[observer].material_sounds.len(),
-                wanted[0].len(),
-                wanted[1].len()
-            )
-        })?;
-        for (slot, peer) in [(0, owner), (1, observer)] {
-            require(
-                h.peers[peer].material_sounds == wanted[slot],
-                "Footstep local/QUIC stream differs in material/pitch/position/volume/delay",
-            )?;
-        }
         for name in ["Wood", "Sand", "Stone", "Water", "Squishy"] {
             require(
                 wanted[0]
@@ -7353,10 +7344,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                 ),
             "Paused footsteps advanced",
         )?;
-        h.peers[owner].saved = false;
-        let save = h.peers[owner].send(Intent::Save)?;
-        h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))
-            .map_err(|e| format!("footstep save wait: {e}"))?;
+        h.save_and_check_sounds(owner, observer, wanted)?;
         let loaded = Core::open(
             h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -7375,7 +7363,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             serde_json::from_value::<Intent>(forged).is_err(),
             "Client can forge gait phase",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"post_transfer_actions":"normal Input and acknowledged Save only","source_backed_frames":frames,"sounds_each":wanted[0].len(),"materials":["Wood","Sand","Stone","Water","Squishy"],"authoritative_body_position":true,"shared_clip_and_pitch":true,"per_listener_distance_and_delay":true,"pause_freezes_phase":true,"rng_saved":true,"reload_resets_transient_phase":true,"forged_phase_rejected":true,"next_sound":random.next}));
+        reports.push(serde_json::json!({"owner":if tcp{"QUIC"}else{"local"},"post_transfer_actions":"normal Input and acknowledged Save only","source_backed_frames":frames,"owner_sounds":h.peers[owner].material_sounds.len(),"observer_sounds":h.peers[observer].material_sounds.len(),"materials":["Wood","Sand","Stone","Water","Squishy"],"authoritative_body_position":true,"shared_clip_and_pitch":true,"per_listener_distance_and_delay":true,"pause_freezes_phase":true,"rng_saved":true,"reload_resets_transient_phase":true,"forged_phase_rejected":true,"next_sound":random.next}));
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
