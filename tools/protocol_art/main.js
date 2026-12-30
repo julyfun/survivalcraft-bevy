@@ -11,6 +11,7 @@ const state = {
   types: [0, 1, 2, 3],
   striped: 0,
   layout: 0,
+  viewpoint: 0,
   icon: 0,
   move: 0,
   weapon: 0,
@@ -93,17 +94,13 @@ function lab() {
     `<div class="rules"><div class="switches">${chips}</div>` +
     (types.length > 1 ? seg('striped', ['主色优先', '分段边棱']) : '') +
     '</div>' +
-    frame(
-      'scene',
-      c,
-      '',
-      crosshair + `<div class="applied">${status}</div>` + (types.includes(1) ? hud(i) : ''),
-    ) +
+    frame('scene', c, '', crosshair + `<div class="applied">${status}</div>` + (types.includes(1) ? hud(i) : '')) +
     '<div class="row"><div class="segments">' +
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
-    seg('layout', ['错行平铺', '成组平铺'], '排列') +
+    seg('layout', ['横向标尺', '斜向引导', '竖向分栏'], '纹样') +
+    seg('viewpoint', ['地面', '顶角'], '机位') +
     seg('core', pairs(titles), '核心') +
     seg('icon', pairs(labels), '图标') +
     '</div>'
