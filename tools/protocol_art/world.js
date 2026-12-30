@@ -189,33 +189,67 @@ function contactLines(shader, palette) {
     vec3 q=abs(fieldPos);
     float dist=max(max(q.x,q.y),q.z)-R;
     float px=clamp(fwidth(dist),.0003,.16);
-    float fine=nearDetail(fieldPos);
-    float axis=fieldPos.x+fieldPos.y+fieldPos.z;
-    float normalCoord=q.x>=q.z ? fieldPos.x : fieldPos.z;
-    if(q.y>max(q.x,q.z)) normalCoord=fieldPos.y;
-    float tangent=axis-normalCoord;
-    float key=abs(wrap(tangent,1.));
-    float tab=stroke(key,.048,px)*stroke(dist-.065,.055,px);
-    float teeth=stroke(wrap(tangent,.125),.006,px)*stroke(dist-.04,.024,px);
-    float line=stroke(dist,.009,px*1.3);
-    vec3 rim=linearToOutputTexel(vec4(boundary(fieldPos),1.)).rgb;
-    vec3 base=gl_FragColor.rgb*(1.-.36*fine*stroke(dist,.105,px));
-    base+=rim*(.24*exp(-abs(dist)*16.));
-    float outside=max(tab,teeth*.73)*fine;
-    gl_FragColor.rgb=mix(base,mix(rim,vec3(1.),.27*line),max(line,outside));
+    float core=stroke(dist,.004,px*1.25);
+    float falloff=exp(-abs(dist)*12.);
+    vec3 hue=linearToOutputTexel(vec4(boundary(fieldPos),1.)).rgb;
+    vec3 light=hue*(.27*falloff+.32*exp(-abs(dist)*48.));
+    gl_FragColor.rgb=mix(gl_FragColor.rgb+light,mix(hue,vec3(1.),.63),core);
   `,
     )
 }
-function iconAtlas(active) {
+// Compose each repeat as one monochrome graphic, in units of 400 pixels per metre.
+function decal(active, style) {
   const c = document.createElement('canvas')
-  c.width = 144 * active.length
-  c.height = 144
+  c.width = 640
+  c.height = 256
   const ctx = c.getContext('2d')
-  ctx.scale(3, 3)
-  active.forEach(({ path }) => {
-    ctx.fill(new Path2D(path), 'evenodd')
-    ctx.translate(48, 0)
-  })
+  ctx.translate(320, 128)
+  const icon = (i, x, y, size) => {
+    ctx.save()
+    ctx.translate(x - size / 2, y - size / 2)
+    ctx.scale(size / 48, size / 48)
+    ctx.fill(new Path2D(active[i].path), 'evenodd')
+    ctx.restore()
+  }
+  const n = active.length
+  if (style === 0) {
+    const x = -49 * (n - 1)
+    icon(0, x, 0, 128)
+    ctx.fillRect(x - 62, -86, 42, 8)
+    ctx.fillRect(x - 20, -86, 78 + 98 * (n - 1), 2)
+    for (let i = 1; i < n; i++) icon(i, x + 100 * i + 17, 21, 70)
+    for (let i = 0; i < 6; i++)
+      for (let j = 0; j < 9; j++) {
+        ctx.globalAlpha = (6 - i) * 0.13
+        ctx.fillRect(x - 80 - 14 * i, -54 + j * 14, 5, 5)
+      }
+  } else if (style === 1) {
+    active.forEach(({ type }, i) => {
+      const x = n === 1 || (n === 3 && i === 2) ? 0 : (i % 2) * 120 - 60
+      const y = n <= 2 ? 0 : Math.floor(i / 2) * 120 - 60
+      if (type === '限制') icon(i, x, y, 119)
+      else {
+        ctx.lineWidth = 4
+        ctx.beginPath()
+        ctx.arc(x, y, 51, 0, Math.PI * 2)
+        ctx.stroke()
+        icon(i, x, y, 74)
+      }
+    })
+  } else {
+    const half = 57 * n
+    for (const sign of [-1, 1]) {
+      const x = sign * (half + 22)
+      ctx.fillRect(x, -56, sign * 7, 112)
+      for (const y of [-56, 49]) ctx.fillRect(x, y, -sign * 24, 7)
+    }
+    active.forEach((_, i) => {
+      const x = (i - (n - 1) / 2) * 114
+      icon(i, x, 0, 78)
+      if (i < n - 1) for (const y of [-14, 7]) ctx.fillRect(x + 53, y, 8, 8)
+    })
+    if (n < 4) ctx.fillRect(half + 48, 42, 35, 8)
+  }
   return new T.CanvasTexture(c)
 }
 function screen(state) {
@@ -231,12 +265,11 @@ function screen(state) {
     side: T.DoubleSide,
     uniforms: {
       ...palette,
-      count: { value: active.length },
       time: { value: 0 },
       squares: { value: false },
       night: { value: false },
       style: { value: state.layout },
-      glyphs: { value: iconAtlas(active) },
+      glyphs: { value: decal(active, state.layout) },
     },
     vertexShader: `
       varying vec2 plane;
@@ -250,56 +283,20 @@ function screen(state) {
       ${outline}
       varying vec2 plane;
       varying vec3 world;
-      uniform float count;
       uniform sampler2D glyphs;
       uniform float time;
       uniform bool squares,night;
       uniform int style;
       uniform vec3 centers[SOLIDS],extents[SOLIDS];
 
-      float glyph(vec2 uv,float id){
-        if(!gl_FrontFacing) uv.x=-uv.x;
-        vec2 st=clamp(uv+.5,0.,1.);
-        st.x=(st.x+mod(id,count))/count;
-        return texture2D(glyphs,st).a*step(max(abs(uv.x),abs(uv.y)),.5);
-      }
-      float motif(vec2 p,vec2 px){
-        if(style==0){
-          // A narrow register of instruments, below the normal line of sight.
-          vec2 q=vec2(wrap(p.x+.75,3.),wrap(p.y-.875,3.));
-          float slot=q.x/.255+.5*count;
-          float id=clamp(floor(slot),0.,count-1.);
-          float mark=glyph(vec2((slot-id-.5)*.255,q.y)/.183,id);
-          float u=abs(q.x)-count*.1275;
-          float scale=stroke(q.y,0.,px.y)*.38;
-          float ticks=stroke(wrap(u,.125),.003,px.x)*stroke(q.y,.018,px.y);
-          float bar=stroke(u-.084,.009,px.x)*stroke(q.y,.059,px.y);
-          return max(mark,max(bar,.62*step(.12,u)*max(scale,ticks)));
-        }
-        if(style==1){
-          // Upright symbols sit in breaks in the diagonal dashes.
-          vec2 q=vec2(p.x+.375,p.y-p.x*.5);
-          float row=floor(q.y/1.5);
-          q.x+=row*.75;
-          float id=floor(q.x/1.5)+row*2.;
-          q=mod(q,1.5)-.75;
-          vec2 d=vec2(q.x,q.y+.5*q.x);
-          float mark=glyph(d/.205,id);
-          float slash=stroke(q.y,.015,px.y)*stroke(wrap(q.x,.09),.018,px.x);
-          float echoes=step(.18,abs(q.x))*step(abs(q.x),.42);
-          float guide=stroke(q.y,0.,px.y)*step(.47,abs(q.x));
-          return max(mark,max(.64*slash*echoes,.27*guide));
-        }
-        // Narrow service markings leave large, uninterrupted windows.
-        vec2 q=vec2(wrap(p.x+1.35,2.),wrap(p.y-1.45,3.));
-        float slot=-q.y/.27+.5*count;
-        float id=clamp(floor(slot),0.,count-1.);
-        float mark=glyph(vec2(q.x,(.5+id-slot)*.27)/.19,id);
-        float u=abs(q.y)-count*.135;
-        float tick=stroke(wrap(u,.125),.002,px.y)*stroke(q.x,.026,px.x);
-        float rule=stroke(q.x,.001,px.x)*.38;
-        float cap=stroke(u-.095,.022,px.y)*stroke(q.x,.022,px.x);
-        return max(mark,max(cap,step(.12,u)*max(.64*tick,rule)));
+      float motif(vec2 p){
+        vec2 pitch=style==2 ? vec2(3.) : vec2(2.4,2.);
+        vec2 origin=style==0 ? vec2(-.75,.87) : style==1 ? vec2(-1.5,1.25) : vec2(-.75,1.7);
+        vec2 q=p-origin;
+        if(style==0) q.x+=floor(q.y/pitch.y+.5)*pitch.x*.5;
+        q=mod(q+pitch*.5,pitch)-pitch*.5;
+        if(!gl_FrontFacing) q.x=-q.x;
+        return texture2D(glyphs,clamp(q/vec2(1.6,.64)+.5,0.,1.)).a;
       }
       float clearance(){
         float d=world.y;
@@ -314,49 +311,43 @@ function screen(state) {
         vec2 px=max(fwidth(p),vec2(.0001));
         vec2 rim=R-abs(p);
         float edge=min(rim.x,rim.y);
-        float along=max(rim.x,rim.y);
+        float corner=rim.x+rim.y;
         float solid=clearance();
         float gap=min(solid,edge);
         float aa=clamp(fwidth(gap),.001,.07);
         float detail=nearDetail(world);
         vec3 line=boundary(world);
-        vec3 color=mix(tones[0],vec3(1.),.38);
+        vec3 color=mix(tones[0],vec3(.73,.8,.86),.74);
         if(segments>1.) color=vec3(.69,.78,.83);
-        float alpha=night?.046:.077;
+        float alpha=night?.031:.053;
         if(squares){
           vec2 d=abs(mod(p+.0625,.125)-.0625);
           vec2 g=(1.-smoothstep(vec2(.0003),px*1.1+vec2(.0003),d))*(1.-smoothstep(.015,.056,px));
           float grid=max(g.x,g.y);
-          alpha+=detail*.102*grid;
+          alpha+=detail*.073*grid;
         }else{
           float dy=wrap(p.y-.36*time,3.);
           float sweep=exp(-abs(dy)*7.)*smoothstep(-.012,.0,dy);
           alpha+=.073*sweep+.16*stroke(dy,.001,clamp(px.y,.001,.036));
         }
-        float ink=motif(p,px)*detail*smoothstep(.16,.29,gap);
-        color=mix(color,vec3(.94,.96,.95),ink);
-        alpha=max(alpha,ink*(night?.58:.78));
-
-        // A continuous spine, a recessed stripe and registration marks at metre intervals.
-        float spine=stroke(gap,.009,aa*1.35);
-        float band=stroke(gap-.086,.05,aa);
-        float phase=wrap(p.x-p.y,1.);
-        float stripe=stroke(wrap(phase,.125),.025,aa);
-        float index=stroke(phase,.066,aa);
-        float corner=1.-smoothstep(.49,.51,along+edge);
-        float blade=stroke(gap-.166,.002,aa);
-        float cornerPin=stroke(along+edge-.57,.022,aa);
-        float hatch=band*max(stripe*.76,index);
-        float face=max(hatch,blade*.72)*detail;
-        float brace=stroke(edge-.076,.06,aa)*max(corner,cornerPin);
-        float bevel=stroke(along+edge-.335,.025,aa)*step(.11,edge);
-        face=max(face,max(brace,bevel));
-        float tint=max(.27*exp(-gap*10.),band*detail*.32);
-        color=mix(color,vec3(.017,.028,.036),band*detail);
-        color=mix(color,line,max(tint,sqrt(face)));
-        color=mix(color,mix(line,vec3(1.),.39),spine);
-        alpha=max(alpha,max(tint,max(spine*.96,face*.93)));
-        gl_FragColor=vec4(color,alpha);
+        // Fade from a near-white filament to the protocol tint, then clear glass.
+        float spine=stroke(gap,.003,aa*1.3);
+        float glow=exp(-gap*22.);
+        float veil=exp(-gap*4.2);
+        float phase=wrap(p.x-p.y,.096);
+        float hatch=stroke(phase,.013,aa)*(1.-smoothstep(.015,.05,aa));
+        float feather=exp(-gap*8.)*smoothstep(.012,.04,gap);
+        float bracket=stroke(corner-.36,.006,aa)*smoothstep(.015,.05,edge);
+        float fine=(hatch*.54*feather+stroke(gap-.072,.001,aa)*.15)*detail;
+        float energy=.32*veil+.44*glow+fine;
+        float tip=exp(-corner*3.)*.52+bracket*.54;
+        float hot=max(spine,tip);
+        color=mix(color,line,smoothstep(0.,.21,energy));
+        color=mix(color,vec3(1.),.75*hot+.2*glow);
+        alpha=max(alpha,max(.95*hot,energy*(night?.76:1.)));
+        float ink=motif(p)*detail*smoothstep(.14,.31,gap);
+        color=mix(color,vec3(.95,.97,.96),ink);
+        gl_FragColor=vec4(color,max(alpha,ink*(night?.61:.83)));
         #include <colorspace_fragment>
       }`,
   })

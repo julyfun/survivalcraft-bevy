@@ -14,8 +14,8 @@ export function protocols(icon) {
     {
       type: '限制',
       name: '禁止挖掘',
-      color: '#FF9265',
-      path: 'M24 2a22 22 0 1 0 .01 0ZM11 15A16 16 0 0 0 33 37ZM15 11A16 16 0 0 1 37 33Z',
+      color: '#FFBB59',
+      path: 'M24 2a22 22 0 1 0 .01 0ZM10 13A18 18 0 0 0 35 38ZM13 10A18 18 0 0 1 38 35ZM12 32L20 24L23 27L15 35ZM24 20L28 16L21 12Q33 11 36 26L31 19L27 23Z',
     },
     { type: '能力', name: '快速上膛', color: '#60D9FF', path: reload[icon] },
     {

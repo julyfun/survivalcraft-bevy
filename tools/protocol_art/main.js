@@ -16,7 +16,7 @@ const state = {
   move: 0,
   weapon: 0,
   distance: 3.35,
-  pattern: 1,
+  pattern: 0,
   night: false,
   explode: false,
   paused: false,
@@ -99,7 +99,7 @@ function lab() {
     stops.map((v, j) => btn('distance', v, views[j])).join('') +
     '</div><input id="walk" type="range" min="-42" max="3" step=".05" aria-label="走近边界"><div class="time" id="gap"></div></div>' +
     '<div class="wide">' +
-    seg('layout', ['横向标尺', '斜向引导', '竖向分栏'], '纹样') +
+    seg('layout', ['科技版式', '公共标识', '代码括号'], '纹样') +
     seg('viewpoint', ['地面', '顶角'], '机位') +
     seg('core', pairs(titles), '核心') +
     seg('icon', pairs(labels), '图标') +
