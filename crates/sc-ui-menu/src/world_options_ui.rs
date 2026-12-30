@@ -504,12 +504,6 @@ pub(super) fn draw(
                             },
                             Action::OpenList(Selector::Balance),
                         );
-                        button(
-                            p,
-                            "ui-option-balance-weapons",
-                            "ui-option-balance-details",
-                            Action::OpenBalanceWeapons,
-                        );
                     }
                     WorldOptionsTab::Multiplayer => {
                         button(

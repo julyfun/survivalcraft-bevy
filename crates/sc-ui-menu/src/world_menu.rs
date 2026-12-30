@@ -845,7 +845,6 @@ pub enum Action {
     ChooseJoinAccess(JoinAccess),
     ChooseBalance(Preset),
     ChooseLiveTerrain(LiveDistance),
-    OpenBalanceWeapons,
     BalanceWeaponRow(u16),
     SaveBalanceWeapon,
     CloseBalanceEdit,
@@ -3388,10 +3387,6 @@ fn activate(
             browser.options_description = Some("ui-option-balance-description");
             browser.dirty = true;
         }
-        Action::OpenBalanceWeapons if game.page == Page::WorldOptions => {
-            browser.balance_ui = default();
-            frontend::navigate_quietly(&mut game, Page::BalanceWeapons);
-        }
         Action::WorldOptionsTab(tab) if game.page == Page::WorldOptions => {
             if browser.options_tab != tab {
                 browser.options_tab = tab;
@@ -4568,7 +4563,7 @@ mod loading_tests {
 
     fn weapon_page(read_only: bool) -> App {
         let mut app = options_page(read_only);
-        action(&mut app, Action::OpenBalanceWeapons);
+        frontend::navigate_quietly(&mut app.world_mut().resource_mut::<Session>(), Page::BalanceWeapons);
         app.update();
         app
     }
