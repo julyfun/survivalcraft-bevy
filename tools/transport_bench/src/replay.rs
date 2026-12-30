@@ -78,6 +78,7 @@ struct Applied {
     latency: Vec<f64>,
     skipped: usize,
     chunks: Vec<Vec<u8>>,
+    chunks_10s: usize,
     terrain_ms: f64,
 }
 
@@ -134,6 +135,7 @@ async fn consume(mut rx: Rx, count: usize, start: Instant) -> Applied {
         if frame[0] == 0xff {
             state.chunks.push(frame);
             state.terrain_ms = start.elapsed().as_secs_f64() * 1000.;
+            state.chunks_10s += usize::from(state.terrain_ms <= 10_000.);
         } else {
             state.snapshot(&frame, start, true);
         }
@@ -141,9 +143,13 @@ async fn consume(mut rx: Rx, count: usize, start: Instant) -> Applied {
     state
 }
 
-// Replay one ordered response per input at the next available server tick.
-// Terrain follows a fixed clock regardless of input arrival or stream layout.
-pub async fn run(pipes: Pipes, trace: Trace, stride: usize) -> Value {
+// Mirror the server's global byte bucket. A chunk can exceed a tick's
+// allowance, so carry the debt forward rather than waiting for a full frame.
+fn refill(credit: f64, rate: f64, elapsed: Duration) -> f64 {
+    (credit + rate * elapsed.as_secs_f64()).min(rate / f64::from(HZ))
+}
+
+pub async fn run(pipes: Pipes, trace: Trace, stride: usize, budget: u32) -> Value {
     let Pipes {
         input: (mut up, mut incoming),
         play: (mut down, rx),
@@ -173,9 +179,15 @@ pub async fn run(pipes: Pipes, trace: Trace, stride: usize) -> Value {
         }
     };
     let server = async {
-        let (mut sent, mut i) = (0, 0);
-        while i < n || sent < n {
+        let rate = f64::from(budget);
+        let mut credit = rate / f64::from(HZ);
+        let mut last = start;
+        let (mut sent, mut terrain, mut i) = (0, 0, 0);
+        while terrain < chunks || sent < n {
             sleep_until(start + tick(i)).await;
+            let now = Instant::now();
+            credit = refill(credit, rate, now - last);
+            last = now;
             while sent < arrived.get() {
                 let frame = &trace.snapshots[sent];
                 if let Some(conn) = &dg_tx
@@ -185,14 +197,18 @@ pub async fn run(pipes: Pipes, trace: Trace, stride: usize) -> Value {
                 } else {
                     down.write_all(frame).await.unwrap();
                 }
+                credit -= frame.len() as f64;
                 sent += 1;
             }
-            if i < n && i.is_multiple_of(stride) {
+            if terrain < chunks && i.is_multiple_of(stride) && (budget == 0 || credit >= 1.) {
+                let frame = &trace.terrain[terrain];
                 bulk.as_mut()
                     .unwrap_or(&mut down)
-                    .write_all(&trace.terrain[i / stride])
+                    .write_all(frame)
                     .await
                     .unwrap();
+                credit -= frame.len() as f64;
+                terrain += 1;
             }
             i += 1;
         }
@@ -205,21 +221,23 @@ pub async fn run(pipes: Pipes, trace: Trace, stride: usize) -> Value {
                     None => consume(rx, n, start).await,
                 }
             };
-            let (state, land) = tokio::join!(player, consume(other, chunks, start));
-            assert_eq!(land.chunks.len(), chunks);
-            (state, land.terrain_ms)
+            let (play, land) = tokio::join!(player, consume(other, chunks, start));
+            Applied {
+                latency: play.latency,
+                skipped: play.skipped,
+                ..land
+            }
         } else {
-            let state = consume(rx, n + chunks, start).await;
-            assert_eq!(state.chunks.len(), chunks);
-            let end = state.terrain_ms;
-            (state, end)
+            consume(rx, n + chunks, start).await
         }
     };
-    let (max_late, (), (), (state, terrain_ms)) = tokio::join!(input, accept, server, client);
+    let (max_late, (), (), state) = tokio::join!(input, accept, server, client);
+    assert_eq!(state.chunks.len(), chunks);
     assert_eq!(state.latency.len(), n);
     json!({
         "ack_ms": state.latency, "skipped": state.skipped, "chunks": chunks,
-        "terrain_ms": terrain_ms, "duration_ms": start.elapsed().as_secs_f64()*1000.,
+        "chunks_10s": state.chunks_10s, "terrain_ms": state.terrain_ms,
+        "duration_ms": start.elapsed().as_secs_f64()*1000.,
         "input_slip_ms": max_late
     })
 }
@@ -227,6 +245,16 @@ pub async fn run(pipes: Pipes, trace: Trace, stride: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn egress_debt_survives_ticks_but_unused_credit_is_capped() {
+        let rate = 60_000.;
+        let burst = refill(0., rate, Duration::from_secs(1));
+        assert_eq!(burst, 2000.);
+        let debt = refill(burst - 5000., rate, Duration::from_millis(40));
+        assert_eq!(debt, -600.);
+        assert_eq!(refill(debt, rate, Duration::from_millis(20)), 600.);
+    }
 
     #[test]
     fn later_snapshot_confirms_missing_input_once() {

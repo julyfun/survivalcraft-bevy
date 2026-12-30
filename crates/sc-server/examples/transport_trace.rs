@@ -1,14 +1,9 @@
 //! Generate a local two-player stream with the native game encoder.
 use bevy::math::{IVec2, Vec3};
 use sc_sim::authority::{Config, Core};
-use sc_transport::wire::Wire;
+use sc_transport::wire::{encode_json, encode_server};
 use sc_world::{catalog::Catalog, protocol::*, terrain_wire};
-use std::{
-    fs::File,
-    io,
-    net::{TcpListener, TcpStream},
-    path::Path,
-};
+use std::{fs::File, io::Write, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -25,18 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let (id, _) = core.join("One".into(), None)?;
     let (other, _) = core.join("Two".into(), None)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let mut read = TcpStream::connect(listener.local_addr()?)?;
-    let mut tx = Wire::new(listener.accept()?.0)?;
     let mut file = File::create_new(std::env::args_os().nth(1).ok_or("expected output path")?)?;
-    let mut transfer = |size: usize| -> io::Result<()> {
-        use io::Read;
-        assert_eq!(
-            io::copy(&mut (&mut read).take(size as u64), &mut file)?,
-            size as u64
-        );
-        Ok(())
-    };
     let origin = Vec3::from_array(core.player(id).ok_or("missing player")?.view.position);
     let center = sc_world::terrain::key(origin.floor().as_ivec3());
     let sy = (origin.y as u16) / 16;
@@ -56,11 +40,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         };
         let intent = Intent::Input(input.clone());
-        transfer(tx.send_frame(&ClientMessage::Command {
-            sequence: seq,
-            tick,
-            intent: intent.clone(),
-        })?)?;
+        file.write_all(&encode_json(
+            &ClientMessage::Command {
+                sequence: seq,
+                tick,
+                intent: intent.clone(),
+            },
+            false,
+        )?)?;
         core.command(id, seq, tick, intent)?;
         core.command(
             other,
@@ -82,9 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         frames.push(snapshot);
     }
-    tx.compress_output();
     for frame in &frames {
-        transfer(tx.send_server(frame)?)?;
+        file.write_all(&encode_server(frame, true)?)?;
     }
     for i in 0..frames.len() as i32 {
         let k = center + IVec2::new(i % 20 - 10, i / 20 - 7);
@@ -96,11 +82,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         let data = terrain_wire::encode_chunk(&chunk);
         terrain_wire::decode_chunk(&data)?;
-        transfer(tx.send_server(&ServerMessage::Chunk(ChunkData {
-            key: k.to_array(),
-            revision: 0,
-            data,
-        }))?)?;
+        file.write_all(&encode_server(
+            &ServerMessage::Chunk(ChunkData {
+                key: k.to_array(),
+                revision: 0,
+                data,
+            }),
+            true,
+        )?)?;
     }
     Ok(())
 }

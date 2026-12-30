@@ -1,4 +1,4 @@
-//! Bounded length-prefixed JSON over TCP with optional downstream compression.
+//! Shared QUIC frame codec and the TCP directory connection.
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -23,6 +23,13 @@ const MESSAGES_PER_POLL: usize = 256;
 const COMPRESSED_FRAME: u32 = 1 << 31;
 const MIN_COMPRESS_SIZE: usize = 256;
 const MIN_COMPRESS_SAVINGS: usize = 32;
+
+pub fn encode_json(value: &impl Serialize, compress: bool) -> io::Result<Vec<u8>> {
+    let mut frame = vec![0; 4];
+    serde_json::to_writer(&mut frame, value)?;
+    encode(frame, compress)
+}
+
 pub fn encode_server(m: &sc_world::protocol::ServerMessage, compress: bool) -> io::Result<Vec<u8>> {
     let mut frame = vec![0; 4];
     sc_world::terrain_wire::write_message(&mut frame, m)?;
@@ -32,7 +39,7 @@ pub fn encode_server(m: &sc_world::protocol::ServerMessage, compress: bool) -> i
     )
 }
 
-pub(crate) fn encode(mut frame: Vec<u8>, compress: bool) -> io::Result<Vec<u8>> {
+fn encode(mut frame: Vec<u8>, compress: bool) -> io::Result<Vec<u8>> {
     let body_len = frame.len() - 4;
     if body_len > MAX_FRAME {
         return Err(io::Error::other("Network send budget exceeded"));
@@ -137,21 +144,22 @@ impl Wire {
             allow_compressed_input: false,
         })
     }
-    pub fn compress_output(&mut self) {
+    #[cfg(test)]
+    fn compress_output(&mut self) {
         self.compress_output = true;
     }
-    pub fn allow_compressed_input(&mut self) {
+    #[cfg(test)]
+    fn allow_compressed_input(&mut self) {
         self.allow_compressed_input = true;
     }
     pub fn send<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
         self.send_frame(value).map(|_| ())
     }
-    pub fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
-        let mut frame = vec![0; 4];
-        serde_json::to_writer(&mut frame, value)?;
-        self.queue(encode(frame, self.compress_output)?)
+    fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
+        self.queue(encode_json(value, self.compress_output)?)
     }
-    pub fn send_server(&mut self, m: &sc_world::protocol::ServerMessage) -> io::Result<usize> {
+    #[cfg(test)]
+    fn send_server(&mut self, m: &sc_world::protocol::ServerMessage) -> io::Result<usize> {
         self.queue(encode_server(m, self.compress_output)?)
     }
     fn queue(&mut self, frame: Vec<u8>) -> io::Result<usize> {
@@ -186,9 +194,6 @@ impl Wire {
     pub fn backlogged(&self) -> bool {
         !self.output.is_empty()
     }
-    pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
-        self.socket.peer_addr()
-    }
     pub fn traffic(&self) -> Traffic {
         Traffic {
             id: self.id,
@@ -199,7 +204,8 @@ impl Wire {
     pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
         self.receive_with(|body| Ok(serde_json::from_slice(body)?))
     }
-    pub fn receive_server(&mut self) -> io::Result<Vec<sc_world::protocol::ServerMessage>> {
+    #[cfg(test)]
+    fn receive_server(&mut self) -> io::Result<Vec<sc_world::protocol::ServerMessage>> {
         self.receive_with(sc_world::terrain_wire::read_message)
     }
     fn receive_with<T>(&mut self, decode: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<Vec<T>> {

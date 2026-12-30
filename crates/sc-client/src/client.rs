@@ -1556,7 +1556,7 @@ pub fn receive(
         client.connection_lost(&mut game, &locale, "ui-server-disconnected".into());
         return;
     }
-    let remote = io.is_remote();
+    let remote = io.has_terrain_stream();
     let started = Instant::now();
     if !remote && !messages.is_empty() {
         let deferred_terrain = messages
@@ -2947,7 +2947,7 @@ fn remote_partition_defers_terrain_without_blocking_snapshots_and_clears_on_worl
     ));
     let listener = sc_transport::transport::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let client = ClientIo::connect(listener.local_addr().unwrap()).unwrap();
-    assert!(client.is_remote());
+    assert!(client.has_terrain_stream());
 }
 
 #[cfg(test)]

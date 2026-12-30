@@ -17,14 +17,16 @@ import subprocess
 import time
 from pathlib import Path
 
-# One-way ms, independent packet loss, Mbit/s per direction, ticks per chunk.
+# One-way ms, packet loss, Mbit/s per direction, ticks per chunk, egress B/s.
 LINKS = {
-    "near": (2, 0, 20, 1),
-    "wan": (45, 0, 3, 1),
-    "loss": (45, 0.01, 3, 1),
-    "slow": (45, 0.01, 1, 1),
-    "low": (45, 0.01, 0.512, 1),
-    "paced": (45, 0.01, 0.512, 4),
+    "near": (2, 0, 20, 1, 0),
+    "wan": (45, 0, 3, 1, 0),
+    "loss": (45, 0.01, 3, 1, 0),
+    "slow": (45, 0.01, 1, 1, 0),
+    "low": (45, 0.01, 0.512, 1, 0),
+    "paced": (45, 0.01, 0.512, 4, 0),
+    "budget": (45, 0.01, 0.512, 1, 64000),
+    "reserve": (45, 0.01, 0.512, 1, 54400),
 }
 MODES = ["tcp", "single", "dual", "datagram"]
 
@@ -49,13 +51,13 @@ def usage(pid):
 
 
 def run(fd, binary, trace, mode, profile, seed):
-    delay, loss, rate, stride = LINKS[profile]
+    delay, loss, rate, stride, budget = LINKS[profile]
     rng = [random.Random(seed * 2 + i) for i in range(2)]
     available = [0., 0.]
     pending = []
-    packets = dropped = overflow = wire = 0
+    packets = dropped = overflow = wire = down_wire = 0
     started = False
-    with subprocess.Popen([binary, mode, trace, str(stride)], stdin=subprocess.PIPE,
+    with subprocess.Popen([binary, mode, trace, str(stride), str(budget)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as child:
         try:
             deadline = time.monotonic() + 60
@@ -78,7 +80,7 @@ def run(fd, binary, trace, mode, profile, seed):
                         result = json.loads(line)
                         result.update(mode=mode, profile=profile, seed=seed,
                                       packets=packets, dropped=dropped, overflow=overflow, wire=wire,
-                                      cpu_ms=(cpu-base)/1e6, rss_kib=peak)
+                                      down_wire=down_wire, cpu_ms=(cpu-base)/1e6, rss_kib=peak)
                         child.stdin.close()
                         if child.wait(timeout=3):
                             raise RuntimeError("Replay failed")
@@ -99,6 +101,8 @@ def run(fd, binary, trace, mode, profile, seed):
                 if started:
                     packets += 1
                     wire += len(packet)
+                    if direction:
+                        down_wire += len(packet)
                     if available[direction] - now > 0.12:
                         overflow += 1
                         continue

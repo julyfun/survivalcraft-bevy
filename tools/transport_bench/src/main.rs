@@ -79,6 +79,7 @@ async fn main() {
     let mode = args.next().unwrap();
     let trace = Trace::load(&std::fs::read(args.next().unwrap()).unwrap());
     let stride: usize = args.next().unwrap().parse().unwrap();
+    let budget: u32 = args.next().unwrap().parse().unwrap();
     assert!(stride > 0);
     let pipes = match mode.as_str() {
         "tcp" => tcp().await,
@@ -90,7 +91,7 @@ async fn main() {
     io::stdout().flush().unwrap();
     let mut line = String::new();
     assert_ne!(io::stdin().read_line(&mut line).unwrap(), 0);
-    let result = replay::run(pipes, trace, stride).await;
+    let result = replay::run(pipes, trace, stride, budget).await;
     println!("{result}");
     io::stdout().flush().unwrap();
     io::stdin().read_line(&mut line).unwrap();

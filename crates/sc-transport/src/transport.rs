@@ -10,9 +10,6 @@ impl Listener {
     pub fn bind(_: SocketAddr) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
-    pub fn accept(&mut self) -> std::io::Result<(ServerIo, SocketAddr)> {
-        match *self {}
-    }
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         match *self {}
     }
@@ -80,11 +77,7 @@ pub enum ServerIo {
 
 impl ServerIo {
     pub fn is_remote(&self) -> bool {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Remote(_) => true,
-            _ => false,
-        }
+        !matches!(self, Self::Local { .. })
     }
 
     pub fn compress_output(&mut self) {
@@ -158,7 +151,7 @@ impl ServerIo {
     fn send_message(&mut self, m: &ServerMessage, reliable: bool) -> Result<Option<usize>, String> {
         let (tx, echo, overflow, terrain_inflight) = match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Remote(w) => return w.send(m).map(Some),
+            Self::Remote(w) => return w.send(m, reliable).map(Some),
             Self::Local {
                 tx,
                 echo,
@@ -225,11 +218,14 @@ pub enum ClientIo {
 }
 
 impl ClientIo {
-    pub fn is_remote(&self) -> bool {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Remote(_) => true,
-            _ => false,
+    pub fn has_terrain_stream(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            matches!(self, Self::Remote(_))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
     }
 
@@ -238,7 +234,8 @@ impl ClientIo {
             Self::Local { .. } => true,
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Self::Web(socket) => socket.is_local(),
-            _ => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Remote(_) => false,
         }
     }
 

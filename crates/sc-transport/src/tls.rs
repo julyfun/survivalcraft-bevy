@@ -27,6 +27,8 @@ fn transport(server: bool) -> Arc<TransportConfig> {
     limits
         .max_concurrent_bidi_streams(u8::from(server).into())
         .max_concurrent_uni_streams(u8::from(!server).into())
+        .datagram_send_buffer_size(2048)
+        .datagram_receive_buffer_size(Some(8192))
         .send_window(256 * 1024)
         .stream_receive_window((128u32 * 1024).into())
         .receive_window((512u32 * 1024).into());

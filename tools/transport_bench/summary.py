@@ -21,10 +21,12 @@ def metrics(run):
         over_200_pct=100 * sum(d > 200 for d in delays) / len(delays),
         skipped_pct=100 * run["skipped"] / len(delays),
         chunks=run["chunks"],
+        chunks_10s=run["chunks_10s"],
         terrain_ms=run["terrain_ms"],
         cpu_ms=run["cpu_ms"],
         peak_mib=run["rss_kib"] / 1024,
         ip_kb=run["wire"] / 1000,
+        down_kb=run["down_wire"] / 1000,
     )
 
 

@@ -43,11 +43,13 @@ struct EgressBudget {
 
 impl EgressBudget {
     fn from_env() -> Self {
+        // The configured link rate is in KiB/s. We charge encoded game bytes,
+        // so leave room for QUIC headers, acknowledgements and retransmissions.
         let ceiling = std::env::var("SURVIVALCRAFT_EGRESS_KBPS")
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.)
-            .map_or(MAX_EGRESS_BPS, |kbps| kbps * 1024.);
+            .map_or(MAX_EGRESS_BPS, |kib| kib * 1024. * 0.85);
         Self::new(ceiling)
     }
 
@@ -305,6 +307,7 @@ impl SnapshotLag {
 #[derive(Default)]
 struct StateSync {
     lag: SnapshotLag,
+    alive: bool,
     bulk: BulkBudget,
     streaming: bool,
     inventory: Option<Vec<u8>>,
@@ -650,9 +653,17 @@ impl Peer {
         };
         let position = Vec3::from_array(you.position);
         let center = key(position.floor().as_ivec3());
-        let Some(bytes) = self.io.send_replaceable_counted(snapshot)? else {
+        // A lost transition would hide a death or change the client's terrain window.
+        let alive = you.health > 0.;
+        let transition = self.last_center != Some(center) || self.sync.alive != alive;
+        let bytes = if transition && self.io.is_remote() {
+            self.io.send_counted(snapshot)?
+        } else if let Some(bytes) = self.io.send_replaceable_counted(snapshot)? {
+            bytes
+        } else {
             return Ok(None);
         };
+        self.sync.alive = alive;
         // Receiving this snapshot can evict terrain even if backpressure stops
         // this tick before any terrain packets are sent.
         if self.last_center != Some(center) {
@@ -1122,6 +1133,7 @@ impl Runtime {
         if let Some(lan) = &mut self.lan {
             lan.tick(&self.core);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(listener) = &mut self.listener {
             // Leave room for handshakes, status queries and administration even when full.
             let peer_limit = self.core.simulation.connected().len() + 32;
@@ -1129,10 +1141,7 @@ impl Runtime {
                 match listener.accept() {
                     Ok((io, addr)) if self.peers.len() < peer_limit => {
                         let mut peer = Peer::new(io);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            peer.remote_ip = Some(addr.ip());
-                        }
+                        peer.remote_ip = Some(addr.ip());
                         self.peers.push(peer);
                     }
                     Ok(_) => {}

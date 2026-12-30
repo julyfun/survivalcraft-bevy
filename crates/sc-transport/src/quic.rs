@@ -10,7 +10,7 @@ use sc_world::protocol::{ClientMessage, ServerMessage};
 use std::{
     io,
     net::SocketAddr,
-    sync::{Arc, OnceLock, atomic::Ordering},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
     time::Duration,
 };
 use tokio::{
@@ -177,8 +177,8 @@ fn writer(stream: SendStream, terrain: bool) -> Outbox {
             tokio::time::sleep(Duration::from_secs(3)).await;
         };
         tokio::select! {
-            _=write_frames(stream,rx,terrain)=>{},
-            _=drain=>{},
+            _ = write_frames(stream, rx, terrain) => {},
+            _ = drain => {},
         }
     });
     Outbox {
@@ -256,6 +256,8 @@ fn take<T>(rx: &mut Inbox<T>) -> Result<Vec<T>, String> {
 }
 
 pub struct Server {
+    conn: Connection,
+    anchor: u64,
     control: Outbox,
     terrain: Option<Outbox>,
     commands: Inbox<ClientMessage>,
@@ -282,11 +284,13 @@ impl Server {
         let (queue, commands) = queue();
         tokio::spawn(async move {
             tokio::select! {
-                _=queue.tx.closed()=>{},
-                _=read_frames(rx,&queue,false,false,|bytes| Ok(serde_json::from_slice(bytes)?))=>{},
+                _ = queue.tx.closed() => {},
+                _ = read_frames(rx, &queue, false, false, |bytes| Ok(serde_json::from_slice(bytes)?)) => {},
             }
         });
         Some(Self {
+            conn,
+            anchor: 0,
             control: writer(tx, false),
             terrain,
             commands,
@@ -295,15 +299,45 @@ impl Server {
         })
     }
 
-    pub(crate) fn send(&mut self, message: &ServerMessage) -> Result<usize, String> {
+    pub(crate) fn send(
+        &mut self,
+        message: &ServerMessage,
+        reliable: bool,
+    ) -> Result<usize, String> {
         let frame = wire::encode_server(message, self.compress).map_err(|e| e.to_string())?;
         if is_terrain_message(message)
             && let Some(bulk) = &self.terrain
         {
             return bulk.send(self.sequence, frame).map(|n| n + 8);
         }
+        let snapshot = matches!(message, ServerMessage::Snapshot { .. });
+        if snapshot
+            && !reliable
+            && self.terrain.is_some()
+            && self.anchor > 0
+            && self
+                .conn
+                .max_datagram_size()
+                .is_some_and(|limit| frame.len() + 8 <= limit)
+        {
+            let packet = [self.anchor.to_le_bytes().as_slice(), &frame].concat();
+            // The path MTU can shrink after the check. Preserve the full frame on fallback.
+            if self.conn.send_datagram(packet.into()).is_ok() {
+                return Ok(frame.len() + 8);
+            }
+        }
         let bytes = self.control.send(0, frame)?;
         self.sequence += 1;
+        if snapshot {
+            self.anchor = self.sequence;
+        }
+        // A snapshot acknowledging a command must follow its result and inventory changes.
+        if matches!(
+            message,
+            ServerMessage::WorldReset { .. } | ServerMessage::Result { .. }
+        ) {
+            self.anchor = 0;
+        }
         Ok(bytes)
     }
 
@@ -321,6 +355,39 @@ impl Server {
     }
 }
 
+// The anchor is the sequence of the most recent *reliable* snapshot.
+// Only a newer tick from the same view and life can supersede it.
+#[derive(Default)]
+struct Latest {
+    key: (u64, u64),
+    message: Option<ServerMessage>,
+}
+
+impl Latest {
+    fn decode(packet: &[u8]) -> io::Result<Self> {
+        let Some((prefix, frame)) = packet.split_first_chunk::<8>() else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let anchor = u64::from_le_bytes(*prefix);
+        let Some((header, body)) = frame.split_first_chunk::<4>() else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let (size, packed) = wire::header_parts(u32::from_le_bytes(*header), true)?;
+        if size != body.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let decoded = wire::decoded_size(body, packed)?;
+        let msg = wire::unpack(body, packed, decoded, sc_world::terrain_wire::read_message)?;
+        let ServerMessage::Snapshot { tick, .. } = msg else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        Ok(Self {
+            key: (anchor, tick),
+            message: Some(msg),
+        })
+    }
+}
+
 pub struct Client {
     conn: Connection,
     id: u64,
@@ -330,6 +397,8 @@ pub struct Client {
     pending: Option<Item<ServerMessage>>,
     sequence: u64,
     reset: u64,
+    anchor: u64,
+    latest: Arc<Mutex<Latest>>,
     pub(crate) echo: EchoSlot,
 }
 
@@ -364,6 +433,9 @@ impl Client {
         let slot = echo.clone();
         let (play, control) = queue();
         let (land, terrain) = queue();
+        let latest = Arc::<Mutex<Latest>>::default();
+        let snapshots = latest.clone();
+        let realtime = conn.clone();
         tokio::spawn(async move {
             let decode = |body: &[u8]| {
                 let message = sc_world::terrain_wire::read_message(body)?;
@@ -374,9 +446,18 @@ impl Client {
                 }
                 Ok(message)
             };
-            tokio::select! {
-                _=play.tx.closed()=>{},
-                _=read_frames(rx,&play,true,false,decode)=>{},
+            let control = read_frames(rx, &play, true, false, decode);
+            tokio::pin!(control);
+            loop {
+                tokio::select! {
+                    _ = play.tx.closed() => break,
+                    _ = &mut control => break,
+                    Ok(packet) = realtime.read_datagram() => {
+                        let Ok(new) = Latest::decode(&packet) else { break };
+                        let Ok(mut slot) = snapshots.lock() else { break };
+                        if new.key > slot.key { *slot = new; }
+                    }
+                }
             }
         });
         let peer = conn.clone();
@@ -393,10 +474,10 @@ impl Client {
                 .await
             };
             tokio::select! {
-                _=land.tx.closed()=>{},
-                result=read=>{
+                _ = land.tx.closed() => {},
+                result = read => {
                     if result.is_err() {
-                        peer.close(1u32.into(),b"invalid terrain stream");
+                        peer.close(1u32.into(), b"invalid terrain stream");
                     }
                 },
             }
@@ -410,15 +491,15 @@ impl Client {
             pending: None,
             sequence: 0,
             reset: 0,
+            anchor: 0,
+            latest,
             echo,
         })
     }
 
     pub(crate) fn send(&self, message: &ClientMessage) -> Result<(), String> {
-        let mut frame = vec![0; 4];
-        serde_json::to_writer(&mut frame, message).map_err(|e| e.to_string())?;
-        self.commands
-            .send(0, wire::encode(frame, false).map_err(|e| e.to_string())?)?;
+        let frame = wire::encode_json(message, false).map_err(|e| e.to_string())?;
+        self.commands.send(0, frame)?;
         Ok(())
     }
 
@@ -441,12 +522,22 @@ impl Client {
         let mut batch = take(&mut self.control)?;
         for message in &batch {
             self.sequence += 1;
-            if matches!(
-                message,
-                ServerMessage::WorldReset { .. } | ServerMessage::Welcome { .. }
-            ) {
-                self.reset = self.sequence;
+            match message {
+                ServerMessage::WorldReset { .. } | ServerMessage::Welcome { .. } => {
+                    self.reset = self.sequence;
+                    self.anchor = 0;
+                }
+                ServerMessage::Snapshot { .. } => self.anchor = self.sequence,
+                ServerMessage::Result { .. } => self.anchor = 0,
+                _ => {}
             }
+        }
+        if let Ok(mut latest) = self.latest.lock()
+            && self.anchor != 0
+            && latest.key.0 == self.anchor
+            && let Some(msg) = latest.message.take()
+        {
+            batch.push(msg);
         }
         if bulk {
             // Never pass an earlier view change or resurrect a previous world.
@@ -515,6 +606,84 @@ mod tests {
             ServerMessage::Pong { nonce: 42 }
         ));
     }
+    #[test]
+    fn snapshots_wait_for_reliable_transitions_and_ignore_reordering() {
+        let mut listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let (mut server, mut client) = pair(&mut listener);
+        let snapshot = |tick| {
+            serde_json::from_value(serde_json::json!({"Snapshot":{
+                "game_time":0.0,"tick":tick,"elapsed":0.0,"revision":0,"others":[],
+                "you":{"id":1,"position":[0,0,0],"yaw":0,"pitch":0,"flying":false,
+                    "health":1,"food":1,"air":1,"selected":0,"acknowledged":tick}
+            }}))
+            .unwrap()
+        };
+        server.send(&snapshot(1)).unwrap();
+        server.send_replaceable(&snapshot(3)).unwrap();
+        server.send_replaceable(&snapshot(2)).unwrap();
+        wait(|| (client.latest.lock().unwrap().key == (1, 3)).then_some(()));
+        wait(|| (!client.control.is_empty()).then_some(()));
+        let batch = client.receive(false).unwrap();
+        assert!(matches!(
+            &batch[..],
+            [
+                ServerMessage::Snapshot { tick: 1, .. },
+                ServerMessage::Snapshot { tick: 3, .. }
+            ]
+        ));
+        let mut large = snapshot(4);
+        let ServerMessage::Snapshot { others, .. } = &mut large else {
+            unreachable!()
+        };
+        others.push(
+            serde_json::from_value(serde_json::json!({
+                "id":2, "name":"x".repeat(2048),"position":[0,0,0],"yaw":0,"pitch":0,
+                "flying":false,"health":1
+            }))
+            .unwrap(),
+        );
+        server.send_replaceable(&large).unwrap();
+        server.send_replaceable(&snapshot(5)).unwrap();
+        wait(|| (client.latest.lock().unwrap().key == (2, 5)).then_some(()));
+        wait(|| (!client.control.is_empty()).then_some(()));
+        let batch = client.receive(false).unwrap();
+        assert!(matches!(
+            &batch[..],
+            [
+                ServerMessage::Snapshot { tick: 4, .. },
+                ServerMessage::Snapshot { tick: 5, .. }
+            ]
+        ));
+        server
+            .send(&ServerMessage::Result {
+                sequence: 6,
+                accepted: true,
+                reason: String::new(),
+            })
+            .unwrap();
+        server.send_replaceable(&snapshot(6)).unwrap();
+        wait(|| (client.control.len() == 2).then_some(()));
+        assert!(matches!(
+            &client.receive(true).unwrap()[..],
+            [
+                ServerMessage::Result { .. },
+                ServerMessage::Snapshot { tick: 6, .. }
+            ]
+        ));
+        server
+            .send(&ServerMessage::WorldReset { tick: 0, resets: 1 })
+            .unwrap();
+        server.send_replaceable(&snapshot(0)).unwrap();
+        wait(|| (client.control.len() == 2).then_some(()));
+        assert!(matches!(
+            &client.receive(true).unwrap()[..],
+            [
+                ServerMessage::WorldReset { .. },
+                ServerMessage::Snapshot { tick: 0, .. }
+            ]
+        ));
+    }
+
     #[test]
     fn terrain_fin_does_not_discard_a_later_control_reply() {
         let mut listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();

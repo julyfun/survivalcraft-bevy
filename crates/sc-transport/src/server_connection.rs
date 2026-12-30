@@ -295,26 +295,27 @@ mod tests {
     use sc_world::protocol::{ServerMessage, VERSION};
     use std::{thread, time::Duration};
 
-    fn serve_once(reply: ServerMessage) -> (SocketAddr, thread::JoinHandle<()>) {
-        let mut listener =
-            crate::transport::Listener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = listener.local_addr().unwrap();
+    fn serve_once(
+        reply: ServerMessage,
+    ) -> std::io::Result<(SocketAddr, thread::JoinHandle<Result<(), String>>)> {
+        let mut listener = crate::transport::Listener::bind(([127, 0, 0, 1], 0).into())?;
+        let addr = listener.local_addr()?;
         let handle = thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             let mut peer = loop {
                 if let Ok((peer, _)) = listener.accept() {
                     break peer;
                 }
-                remaining_until(deadline).unwrap();
+                remaining_until(deadline)?;
                 thread::sleep(Duration::from_millis(1));
             };
-            while peer.receive().unwrap().is_empty() {
-                remaining_until(deadline).unwrap();
+            while peer.receive()?.is_empty() {
+                remaining_until(deadline)?;
                 thread::sleep(Duration::from_millis(1));
             }
-            peer.send(&reply).unwrap();
+            peer.send(&reply)
         });
-        (addr, handle)
+        Ok((addr, handle))
     }
 
     #[test]
@@ -326,22 +327,23 @@ mod tests {
             world: None,
             challenge: None,
         };
-        let (addr, h) = serve_once(ServerMessage::ServerInfo(status.clone()));
+        let (addr, h) = serve_once(ServerMessage::ServerInfo(status.clone())).unwrap();
         assert!(matches!(
             inspect_with_timeout(addr, Duration::from_secs(2)).expect("inspect incompatible"),
             Inspection::Incompatible(v) if v == other
         ));
-        h.join().expect("join incompatible server");
+        h.join().expect("join incompatible server").unwrap();
 
-        let (addr, h) = serve_once(ServerMessage::Error("Protocol version mismatch".into()));
+        let (addr, h) =
+            serve_once(ServerMessage::Error("Protocol version mismatch".into())).unwrap();
         assert!(matches!(
             inspect_with_timeout(addr, Duration::from_secs(2)).expect("inspect legacy"),
             Inspection::LegacyIncompatible
         ));
-        h.join().expect("join legacy server");
+        h.join().expect("join legacy server").unwrap();
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let (addr, h) = serve_once(ServerMessage::ServerInfo(status));
+        let (addr, h) = serve_once(ServerMessage::ServerInfo(status)).unwrap();
         let err = manage(
             addr,
             &dir.path().join("creds.json"),
@@ -352,6 +354,6 @@ mod tests {
         )
         .expect_err("manage mismatch must fail");
         assert_eq!(err, "Protocol version mismatch");
-        h.join().expect("join manage server");
+        h.join().expect("join manage server").unwrap();
     }
 }
