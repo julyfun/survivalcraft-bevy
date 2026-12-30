@@ -2,6 +2,16 @@ import * as T from 'three'
 import { box, accents, core } from './cores.js'
 import { icons } from './icons.js'
 const rand = T.MathUtils.seededRandom
+export const models = JSON.parse(document.getElementById('models').textContent)
+const texture = (data) => new T.TextureLoader().load('data:image/png;base64,' + data)
+export const atlas = texture(models.atlas)
+atlas.flipY = false
+atlas.wrapS = atlas.wrapT = T.RepeatWrapping
+atlas.colorSpace = T.SRGBColorSpace
+atlas.magFilter = T.NearestFilter
+atlas.minFilter = T.NearestMipmapLinearFilter
+const clouds = texture(models.clouds)
+clouds.wrapS = clouds.wrapT = T.RepeatWrapping
 
 export function stage(kind) {
   const scene = new T.Scene(),
@@ -9,21 +19,24 @@ export function stage(kind) {
   const day = new T.HemisphereLight(0xe9f5ff, 0xb4a077, 2),
     sun = new T.DirectionalLight(0xffeed3, 2.4)
   scene.add(day, sun)
-  sun.position.set(-6, 10, 5)
+  const field = kind !== 'motion' && kind !== 'core'
+  if (field) sun.position.set(-12, 13, -6)
+  else sun.position.set(-6, 10, 5)
   sun.castShadow = true
-  Object.assign(sun.shadow.camera, { left: -6, right: 6, bottom: -6, top: 6, near: 0.1, far: 30 })
-  sun.shadow.mapSize.set(1024, 1024)
+  Object.assign(sun.shadow.camera, { left: -19, right: 19, bottom: -19, top: 19, near: 0.1, far: 46 })
+  sun.shadow.mapSize.set(1536, 1536)
   sun.shadow.bias = -0.00025
   sun.shadow.normalBias = 0.007
   const sky = new T.Mesh(
     new T.SphereGeometry(115, 36, 16),
     new T.ShaderMaterial({
       side: T.BackSide,
-      uniforms: { zen: { value: new T.Color() }, horizon: { value: new T.Color() } },
+      uniforms: { zen: { value: new T.Color() }, horizon: { value: new T.Color() }, clouds: { value: clouds } },
       vertexShader:
-        'varying float h;void main(){h=position.y/115.; gl_Position=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);}',
-      fragmentShader: `varying float h;uniform vec3 zen,horizon;void main(){
-  gl_FragColor=vec4(mix(horizon,zen,smoothstep(-.04,.62,h)),1.);
+        'varying vec3 dir;void main(){dir=position/115.; gl_Position=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);}',
+      fragmentShader: `varying vec3 dir;uniform vec3 zen,horizon;uniform sampler2D clouds;void main(){
+  float cloud=texture2D(clouds,dir.xz/(1.2+dir.y*3.)).r;
+  gl_FragColor=vec4(mix(horizon,zen,smoothstep(-.05,.52,dir.y)*(1.-cloud*.83)),1.);
   #include <colorspace_fragment>
   }`,
     }),
@@ -38,7 +51,7 @@ export function stage(kind) {
     grid.material.transparent = true
     grid.material.opacity = 0.28
     scene.add(grid)
-  } else terrain(scene, kind !== 'motion')
+  } else terrain(scene, field)
   function light(night) {
     day.intensity = night ? 0.85 : 1.86
     sun.intensity = night ? 0.72 : 2.19
@@ -53,77 +66,95 @@ export function stage(kind) {
 function terrain(scene, field) {
   rand(448)
   const blocks = []
-  function b(x, y, z, w, h, d, c) {
-    blocks.push([x, y, z, w, h, d, c])
+  function block(x, y, z, w, h, d, tile, tint = '#ffffff') {
+    blocks.push({ x, y, z, w, h, d, tile, tint })
   }
-  const grass = ['#7eaa48', '#87ae50', '#83a64c', '#89ae52', '#7fa74c']
-  for (let x = -17; x <= 17; x++)
-    for (let z = -19; z <= 12; z++) {
+  function bank(x, h, z, w, depth, d) {
+    block(x, h - 0.5 * depth - 0.08, z, w, depth - 0.16, d, 2)
+    block(x, h - 0.08, z, w, 0.16, d, 0, '#a9d976')
+  }
+  for (let x = -21; x <= 21; x++)
+    for (let z = -24; z <= 14; z++) {
       const far = Math.max(0, Math.abs(x) - 8, Math.abs(z) - 9)
-      const y = Math.floor(far * (0.27 + 0.25 * Math.sin(x * 0.32 + z * 0.3)))
-      b(x, y - 1.22, z, 1, 2, 1, '#866244')
-      b(x, y - 0.11, z, 1, 0.22, 1, grass[Math.floor(rand() * 5)])
-      if (far > 1 && rand() < 0.052) {
-        const h = 1 + Math.floor(rand() * 3)
-        b(x, y + h / 2, z, 0.61, h, 0.61, '#654833')
-        for (let j = 0; j < 4; j++)
-          b(x, y + h + j * 0.85, z, 3.3 - j * 0.71, 1, 3.3 - j * 0.71, ['#345d37', '#497235', '#5c8c3b', '#69973e'][j])
-      } else if (far > 0.1 || Math.abs(x) > 3 || Math.abs(z) > 2) {
-        if (rand() < 0.39) {
-          const h = rand() * 0.21 + 0.11
-          b(x + 0.1, y + h * 0.5, z, 0.054, h, 0.051, '#608834')
-          b(x + 0.18, y + h * 0.3, z, 0.048, h * 0.6, 0.056, '#a4bb4a')
-          if (rand() < 0.22) b(x + 0.1, y + h, z, 0.12, 0.08, 0.12, rand() < 0.6 ? '#ffe580' : '#fffbef')
+      const h = Math.floor(far * (0.22 + 0.18 * Math.sin(x * 0.32 + z * 0.3)))
+      bank(x, h, z, 1, 2, 1)
+      if (far > 1 && rand() < 0.085 && (x > 0 || z < 10)) {
+        const height = 2 + Math.floor(rand() * 3)
+        block(x, h + height / 2, z, 0.64, height, 0.64, 20)
+        for (let j = 0; j < 4; j++) {
+          const size = 3.8 - 0.82 * j
+          block(x, h + height + j * 0.85, z, size, 1, size, 52, ['#578160', '#669654', '#78a955', '#8db75f'][j])
         }
       }
     }
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < 128; i++) {
     const a = rand() * Math.PI * 2,
-      d = 24 + rand() * 20,
-      h = 4 + Math.floor(rand() * 14)
-    b(d * Math.sin(a), h * 0.5 - 2, d * Math.cos(a), 6, h, 6, '#557962')
+      d = 35 + rand() * 18,
+      h = 3 + Math.floor(6 * (1 + Math.cos(5 * a)) + rand() * 4)
+    block(d * Math.sin(a), h * 0.5 - 2, d * Math.cos(a), 7, h, 7, 1, '#718786')
   }
-  for (let i = 0; i < 28; i++)
-    b((rand() - 0.5) * 65, 10 + rand() * 8, -18 - rand() * 32, 4 + rand() * 12, 0.38, 3 + rand() * 6, '#f4fbff')
-  for (let i = 0; i < 420; i++)
-    b(rand() * 12 - 6, 0.003, rand() * 10 - 5, 0.06 + rand() * 0.09, 0.006, 0.06, rand() < 0.5 ? '#97b85a' : '#709444')
+  block(0, -1.43, 0, 150, 0.5, 150, 189, '#5b94a8')
   if (field) {
-    b(0, -1.43, 0, 150, 0.5, 150, '#548997')
-    // A stepped bank and an open gantry cut through the front face.
     for (let [x, h] of [
       [-6, 2],
       [-5, 2],
       [-4, 1],
       [-3, 0.5],
-    ]) {
-      b(x, h / 2 - 0.1, 5, 1, h - 0.2, 4, '#946e4a')
-      b(x, h - 0.1, 5, 1, 0.2, 4, '#7ea84d')
-    }
+    ])
+      bank(x, h, 5, 1, h, 4)
     for (let x of [1.5, 4.5]) {
-      b(x, 1.5, 6, 0.6, 3, 0.8, '#56677a')
-      for (let y of [0.25, 2.75]) b(x, y, 6, 0.85, 0.5, 1, '#344454')
+      block(x, 1.5, 6, 0.6, 3, 0.8, 6, '#becbcd')
+      for (let y of [0.25, 2.75]) block(x, y, 6, 0.85, 0.5, 1, 54, '#a6afb9')
     }
-    b(3, 3.24, 6, 4.6, 0.48, 1.2, '#92a3ac')
-    b(3, 3.56, 6, 4.8, 0.16, 1.32, '#344454')
-    b(6, 0.65, 1, 3, 1.3, 2, '#8f6941')
-    scene.fog.density = 0.018
+    block(3, 3.24, 6, 4.6, 0.48, 1.2, 54)
+    block(3, 3.56, 6, 4.8, 0.16, 1.32, 6)
+    block(6, 0.65, 1, 3, 1.3, 2, 4)
+    scene.fog.density = 0.021
   }
-  const noise = Uint8Array.from({ length: 32 * 32 }, () => 182 + rand() * 73)
-  const tex = new T.DataTexture(Uint8Array.from(Array.from(noise).flatMap((p) => [p, p, p, 255])), 32, 32)
-  tex.needsUpdate = true
-  tex.magFilter = T.NearestFilter
-  tex.minFilter = T.LinearMipmapLinearFilter
-  tex.generateMipmaps = true
-  const mesh = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshLambertMaterial({ map: tex }), blocks.length)
-  if (field) mesh.material.onBeforeCompile = contactLines
-  blocks.forEach(([x, y, z, w, h, d, c], i) => {
+  const geometry = new T.BoxGeometry()
+  geometry.setAttribute(
+    'tile',
+    new T.InstancedBufferAttribute(
+      Float32Array.from(blocks, (b) => b.tile),
+      1,
+    ),
+  )
+  const material = new T.MeshLambertMaterial({ map: atlas, alphaTest: 0.45 })
+  material.onBeforeCompile = (shader) => {
+    // Map in block units so stretched boxes still have one atlas tile per metre.
+    const vars = 'varying vec3 fieldPos; varying vec2 tileUV; varying vec2 tileCell;\n'
+    shader.vertexShader =
+      vars +
+      'attribute float tile;\n' +
+      shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `
+      fieldPos=(modelMatrix*instanceMatrix*vec4(transformed,1.)).xyz;
+      tileUV=abs(normal.y)>.5 ? fieldPos.xz : vec2(abs(normal.x)>.5 ? fieldPos.z : fieldPos.x,-fieldPos.y);
+      tileCell=vec2(mod(tile,16.),floor(tile/16.));
+      #include <project_vertex>`,
+      )
+    shader.fragmentShader =
+      vars +
+      shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `
+      vec2 coords=(tileCell+fract(tileUV+.5))/16.;
+      diffuseColor *= textureGrad(map,coords,clamp(dFdx(tileUV),-.5,.5)/16.,clamp(dFdy(tileUV),-.5,.5)/16.);
+    `,
+      )
+    if (field) contactLines(shader)
+  }
+  material.customProgramCacheKey = () => (field ? 'boundary' : 'terrain')
+  const mesh = new T.InstancedMesh(geometry, material, blocks.length)
+  blocks.forEach(({ x, y, z, w, h, d, tint }, i) => {
     mesh.setMatrixAt(i, new T.Matrix4().makeScale(w, h, d).setPosition(x, y, z))
-    mesh.setColorAt(i, new T.Color(c))
+    mesh.setColorAt(i, new T.Color(tint))
   })
-  mesh.receiveShadow = true
-  mesh.castShadow = true
+  mesh.receiveShadow = mesh.castShadow = true
   scene.add(mesh)
 }
+
 function iconMap(icon) {
   const c = document.createElement('canvas')
   c.width = c.height = 128
@@ -144,49 +175,42 @@ const shell = new T.BoxGeometry(2 * radius, 2 * radius, 2 * radius)
 export const stops = [14, 6, 2, -2]
 const outline = `
   const float R = ${radius.toFixed(1)};
-  const vec3 amber = vec3(1.,.72,.035);
-  const vec3 ivory = vec3(1.,.98,.65);
   float stroke(float d, float width, float pixel) {
-    return 1.-smoothstep(width, width+pixel, abs(d));
+    return 1.-smoothstep(width,width+pixel,abs(d));
   }
 `
 function contactLines(shader) {
-  shader.vertexShader =
-    'varying vec3 fieldPos;\n' +
-    shader.vertexShader.replace(
-      '#include <project_vertex>',
-      'fieldPos = (modelMatrix * instanceMatrix * vec4(transformed,1.)).xyz;\n#include <project_vertex>',
-    )
   shader.fragmentShader =
-    'varying vec3 fieldPos;\n' +
     outline +
     shader.fragmentShader.replace(
       '#include <fog_fragment>',
-      `#include <fog_fragment>
-    vec3 q = abs(fieldPos);
-    float d = abs(max(max(q.x,q.y),q.z) - R);
-    float px = clamp(fwidth(d), .001, .15);
-    float band = stroke(d,.032,px);
-    float trim = stroke(d-.071,.006,px*.7);
-    float core = stroke(d,.009,px*.42);
-    gl_FragColor.rgb = mix(gl_FragColor.rgb,amber, .38*exp(-d*9.));
-    gl_FragColor.rgb = mix(gl_FragColor.rgb,mix(amber,ivory,core),max(band,.78*trim));
-    `,
+      `
+    #include <fog_fragment>
+    vec3 q=abs(fieldPos);
+    float dist=max(max(q.x,q.y),q.z)-R;
+    float px=clamp(fwidth(dist),.0003,.16);
+    float center=stroke(dist,.006,px*1.2);
+    float halo=exp(-abs(dist)*16.);
+    vec3 base=gl_FragColor.rgb;
+    vec3 rim=vec3(1.,.863,.54);
+    gl_FragColor.rgb=mix(base+rim*.16*halo,rim,center);
+  `,
     )
 }
 function lettering() {
   const c = document.createElement('canvas')
-  c.width = 768
-  c.height = 256
+  c.width = 1024
+  c.height = 224
   const ctx = c.getContext('2d')
   ctx.fillStyle = 'white'
-  ctx.textAlign = 'center'
-  ctx.font = '900 146px "Microsoft YaHei",sans-serif'
-  ctx.fillText('快速上膛', 384, 145)
-  ctx.fillStyle = '#22dfff'
-  ctx.font = '900 62px Arial'
-  ctx.fillText('QUICK  RELOAD', 384, 222)
-  for (const x of [100, 650]) ctx.fillRect(x, 178, 18, 44)
+  ctx.font = '500 116px "Microsoft YaHei", sans-serif'
+  ctx.letterSpacing = '16px'
+  ctx.fillText('快速上膛', 18, 148)
+  ctx.fillRect(615, 60, 3, 103)
+  ctx.font = '500 44px "Segoe UI",sans-serif'
+  ctx.letterSpacing = '8px'
+  ctx.fillText('QUICK', 685, 99)
+  ctx.fillText('RELOAD', 685, 163)
   return new T.CanvasTexture(c)
 }
 const sign = lettering()
@@ -198,7 +222,8 @@ function screen(state) {
     uniforms: {
       time: { value: 0 },
       squares: { value: false },
-      tint: { value: new T.Color(accents[state.field]) },
+      night: { value: false },
+      tint: { value: new T.Color(['#efdcb2', '#c3e2e9', '#dcd2fc'][state.field]) },
       logo: { value: logos[state.icon] },
       labelMap: { value: sign },
     },
@@ -206,71 +231,59 @@ function screen(state) {
       varying vec2 plane;
       varying vec3 world;
       void main(){
-        plane = uv-.5;
-        world = position;
-        gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.);
+        plane=uv-.5;
+        world=position;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
       }`,
     fragmentShader: `
       ${outline}
       varying vec2 plane;
       varying vec3 world;
       uniform vec3 tint;
-      uniform sampler2D logo, labelMap;
+      uniform sampler2D logo,labelMap;
       uniform float time;
-      uniform bool squares;
-      float wrap(float x, float spacing) {return mod(x+spacing*.5,spacing)-spacing*.5;}
-      float grid(vec2 p,float size,vec2 px){
-        vec2 d=abs(mod(p+size*.5,size)-size*.5);
-        vec2 lines=(1.-smoothstep(vec2(.002),vec2(.002)+px,d))*(1.-smoothstep(size*.12,size*.46,px));
-        return max(lines.x,lines.y);
+      uniform bool squares,night;
+      float wrap(float x,float s){return mod(x+s*.5,s)-s*.5;}
+      float mark(sampler2D tex,vec2 uv){
+        return texture2D(tex,clamp(uv+.5,0.,1.)).a*step(max(abs(uv.x),abs(uv.y)),.5);
       }
       void main(){
         vec2 p=plane*2.*R;
         vec2 px=max(fwidth(p),vec2(.0001));
         vec2 rim=R-abs(p);
         float edge=min(rim.x,rim.y);
-        float aa=clamp(fwidth(edge),.001,.14);
-        float joint=1.-smoothstep(.34,.38,max(rim.x,rim.y));
-        float rail=stroke(edge,.017+.027*joint,aa*1.45);
-        float trim=stroke(edge-.097,.006,aa*.65);
+        float aa=clamp(fwidth(edge),.001,.11);
+        float joint=1.-smoothstep(.20,.25,max(rim.x,rim.y));
+        float rail=stroke(edge,.003+.009*joint,aa*1.45);
         float detail=1.-smoothstep(2.3,7.5,distance(cameraPosition,world));
-        if(!gl_FrontFacing)p.x=-p.x;
+        if(!gl_FrontFacing) p.x=-p.x;
         vec3 color=tint;
-        float alpha=.086;
-        float ink=0.;
+        float alpha=night?.046:.077;
+        float ink;
         if(squares){
-          float small=grid(p,.125,px);
-          float major=grid(p,.625,px);
-          float spark=step(.966,fract(sin(dot(floor(p/.125),vec2(12.9,78.2)))*431.7));
-          alpha+=detail*(small*.128+major*.06+spark*.045);
-          color=mix(tint,vec3(.90,.98,1.),small*.75*detail);
-          vec2 uv=vec2(wrap(p.x+.5,4.),wrap(p.y-1.96,2.4));
-          vec2 letter=vec2((uv.x-.29)/2.01,uv.y/.67)+.5;
-          vec4 label=texture2D(labelMap,clamp(letter,0.,1.));
-          float mask=label.a*step(max(abs(letter.x-.5),abs(letter.y-.5)),.5);
-          vec2 badge=(uv+vec2(.89,0.))/.61;
-          float icon=texture2D(logo,badge+.5).a*step(max(abs(badge.x),abs(badge.y)),.5);
-          float dither=grid(p,.026,px);
-          ink=detail*max(icon,mask)*(.98-.34*dither);
-          color=mix(color,mix(label.rgb,vec3(1.),icon),ink);
+          vec2 d=abs(mod(p+.0625,.125)-.0625);
+          vec2 g=(1.-smoothstep(vec2(.0003),px*1.1+vec2(.0003),d))*(1.-smoothstep(.015,.056,px));
+          float grid=max(g.x,g.y);
+          alpha+=detail*.102*grid;
+          vec2 uv=vec2(wrap(p.x+.5,4.),wrap(p.y-1.88,3.));
+          float label=mark(labelMap,(uv-vec2(.14,0.))/vec2(1.26,.276));
+          float icon=mark(logo,(uv+vec2(.645,0.))/.23);
+          ink=max(icon,label);
         }else{
-          float dy=wrap(p.y-.54*time,3.);
-          float sweep=exp(-5.*abs(dy));
-          alpha+=.115*sweep+.18*stroke(dy,.005,min(.055,px.y));
-          alpha+=detail*(.11*grid(p,.5,px)+.1*grid(p,2.,px));
-          vec2 uv=vec2(wrap(p.x+1.,2.),wrap(p.y-1.18,3.));
-          float r=length(uv);
-          float icon=texture2D(logo,uv/.385+.5).a*step(r,.23);
-          float band=stroke(uv.y,.001,min(.03,px.y))*step(.29,r);
-          alpha+=detail*(.36*band+.51*stroke(r-.268,.007,min(.028,fwidth(r))));
-          ink=detail*icon;
-          color=mix(tint,vec3(1.),max(ink,.54*sweep));
+          float dy=wrap(p.y-.36*time,3.);
+          float sweep=exp(-abs(dy)*7.)*smoothstep(-.012,.0,dy);
+          alpha+=.073*sweep+.16*stroke(dy,.001,clamp(px.y,.001,.036));
+          vec2 uv=vec2(wrap(p.x+1.26,3.),wrap(p.y-1.12,3.));
+          float tick=stroke(wrap(p.x,.25),.001,px.x)*stroke(uv.y,.012,px.y);
+          alpha+=detail*step(.23,abs(uv.x))*(.17*stroke(uv.y,0.,px.y)+.32*tick);
+          ink=mark(logo,uv/.21);
         }
-        float frame=max(rail,trim*.72);
-        color=mix(color,amber,.63*exp(-edge*10.));
-        color=mix(color,mix(amber,ivory,.25+.58*joint),frame);
-        alpha=max(alpha+.26*exp(-edge*10.),max(ink,frame));
-        gl_FragColor=vec4(color,min(1.,alpha));
+        ink*=detail*(night?.74:.93);
+        color=mix(color,vec3(1.),ink);
+        alpha=max(alpha,ink);
+        float frame=max(rail,.14*exp(-edge*15.));
+        color=mix(color,vec3(1.,.795,.42),sqrt(frame));
+        gl_FragColor=vec4(color,max(alpha,frame*.94));
         #include <colorspace_fragment>
       }`,
   })
@@ -310,6 +323,7 @@ export function display(index, kind, state) {
       cam.lookAt(0, focus, 0)
     } else {
       mat.uniforms.time.value = t
+      mat.uniforms.night.value = night
       mat.uniforms.squares.value = state.pattern === 1
       const gap = wide ? distance : kind === 'field' ? stops[index] : 2.6
       const far = T.MathUtils.smoothstep(gap, 2, 15)

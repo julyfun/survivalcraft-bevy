@@ -1,8 +1,8 @@
 import * as T from 'three'
 
-import { stage } from './world.js'
+import { stage, models, atlas } from './world.js'
 import { group, box, accents } from './cores.js'
-const { avatar, weapons, atlas } = JSON.parse(document.getElementById('models').textContent)
+const { avatar, weapons } = models
 const skin = new T.DataTexture(
   Uint8Array.from(atob(avatar.pixels), (c) => c.charCodeAt(0)),
   avatar.size,
@@ -11,13 +11,7 @@ const skin = new T.DataTexture(
 skin.colorSpace = T.SRGBColorSpace
 skin.needsUpdate = true
 const fabric = new T.MeshLambertMaterial({ map: skin, side: T.DoubleSide })
-const map = new T.TextureLoader().load('data:image/png;base64,' + atlas)
-map.flipY = false
-map.wrapS = map.wrapT = T.RepeatWrapping
-map.colorSpace = T.SRGBColorSpace
-map.magFilter = T.NearestFilter
-map.minFilter = T.NearestFilter
-const equip = new T.MeshLambertMaterial({ map, side: T.DoubleSide, vertexColors: true })
+const equip = new T.MeshLambertMaterial({ map: atlas, side: T.DoubleSide, vertexColors: true })
 const V = (...a) => new T.Vector3(...a),
   mix = (a, b, f) => a.clone().lerp(b, f),
   unit = (a, b) => a.clone().sub(b).normalize()

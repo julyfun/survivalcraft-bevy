@@ -12,8 +12,8 @@ const state = {
   icon: 0,
   move: 0,
   weapon: 0,
-  distance: 4,
-  pattern: 0,
+  distance: 3.35,
+  pattern: 1,
   night: false,
   explode: false,
   paused: false,
@@ -193,7 +193,6 @@ function renderPage() {
       if (m.geometry && m.geometry.type !== 'BoxGeometry') m.geometry.dispose()
       if (m.isInstancedMesh) {
         m.geometry.dispose()
-        m.material.map.dispose()
         m.material.dispose()
         m.dispose()
       }

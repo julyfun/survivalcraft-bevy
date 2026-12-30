@@ -46,8 +46,12 @@ def models(name, wanted):
 def build():
     weapons = dict(models("draw-models24", [191, 192, 200, 212, 192 | (5 << 14)]))
     weapons.update(models("weapon-draw24", [200 | (15 << 14)]))
-    atlas = (ROOT / "assets/imported/Textures/Blocks.png").read_bytes()
-    assets = dict(avatar=avatar(), weapons=weapons, atlas=base64.b64encode(atlas).decode())
+
+    def texture(name):
+        path = ROOT / f"assets/imported/Textures/{name}.png"
+        return base64.b64encode(path.read_bytes()).decode()
+
+    assets = dict(avatar=avatar(), weapons=weapons, atlas=texture("Blocks"), clouds=texture("Clouds"))
     OUTPUT.mkdir(parents=True, exist_ok=True)
     bundle = subprocess.check_output(
         ["node", "-e", """
