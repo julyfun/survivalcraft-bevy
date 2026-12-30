@@ -189,34 +189,17 @@ function contactLines(shader, palette) {
   `,
     )
 }
-// One row per wall style. Keep all active types together even on a single face.
-function lettering(active) {
+function iconAtlas(active) {
   const c = document.createElement('canvas')
-  c.width = 400 * active.length
-  c.height = 256
+  c.width = 144 * active.length
+  c.height = 144
   const ctx = c.getContext('2d')
-  active.forEach(({ path, color, name }, i) => {
-    ctx.fillStyle = color
-    ctx.fillRect(i * 400 + 16, 116, 362, 5)
-    ctx.fillStyle = 'white'
-    ctx.font = '500 60px "Microsoft YaHei", sans-serif'
-    ctx.letterSpacing = '5px'
-    ctx.fillText(name, i * 400 + 117, 84)
-    for (const [x, y] of [
-      [i * 400 + 14, 12],
-      [c.width / 2 + (i - active.length / 2) * 128 + 16, 144],
-    ]) {
-      ctx.save()
-      ctx.translate(x, y)
-      ctx.scale(2, 2)
-      ctx.fillStyle = y < 128 ? 'white' : color
-      ctx.fill(new Path2D(path), 'evenodd')
-      ctx.restore()
-    }
+  ctx.scale(3, 3)
+  active.forEach(({ path }) => {
+    ctx.fill(new Path2D(path), 'evenodd')
+    ctx.translate(48, 0)
   })
-  const map = new T.CanvasTexture(c)
-  map.colorSpace = T.SRGBColorSpace
-  return map
+  return new T.CanvasTexture(c)
 }
 function screen(state) {
   const active = protocols(state.icon).filter((_, i) => state.types.includes(i))
@@ -235,7 +218,8 @@ function screen(state) {
       time: { value: 0 },
       squares: { value: false },
       night: { value: false },
-      labelMap: { value: lettering(active) },
+      grouped: { value: state.layout === 1 },
+      glyphs: { value: iconAtlas(active) },
     },
     vertexShader: `
       varying vec2 plane;
@@ -250,10 +234,30 @@ function screen(state) {
       varying vec2 plane;
       varying vec3 world;
       uniform float count;
-      uniform sampler2D labelMap;
+      uniform sampler2D glyphs;
       uniform float time;
-      uniform bool squares,night;
+      uniform bool squares,night,grouped;
       float wrap(float x,float s){return mod(x+s*.5,s)-s*.5;}
+      float motif(vec2 p){
+        vec2 uv;
+        float id;
+        if(grouped){
+          vec2 local=mod(p,vec2(2.,1.5))-vec2(1.,.75);
+          float slot=local.x/.25+.5*count;
+          id=clamp(floor(slot),0.,count-1.);
+          uv=vec2((slot-id-.5)*.25,local.y)/.18;
+        }else{
+          p.y-=.375;
+          float row=floor(p.y);
+          float col=p.x/1.5+.25-.5*mod(row,2.);
+          id=mod(floor(col)+row*floor(count*.5),count);
+          uv=(fract(vec2(col,p.y))-.5)*vec2(1.5,1.)/.215;
+        }
+        if(!gl_FrontFacing) uv.x=-uv.x;
+        vec2 st=clamp(uv+.5,0.,1.);
+        st.x=(st.x+id)/count;
+        return texture2D(glyphs,st).a*step(max(abs(uv.x),abs(uv.y)),.5);
+      }
       void main(){
         vec2 p=plane*2.*R;
         vec2 px=max(fwidth(p),vec2(.0001));
@@ -263,12 +267,10 @@ function screen(state) {
         float joint=1.-smoothstep(.20,.25,max(rim.x,rim.y));
         float rail=stroke(edge,.003+.009*joint,aa*1.45);
         float detail=1.-smoothstep(2.3,7.5,distance(cameraPosition,world));
-        if(!gl_FrontFacing) p.x=-p.x;
         vec3 line=boundary(world);
         vec3 color=mix(tones[0],vec3(1.),.38);
         if(segments>1.) color=vec3(.69,.78,.83);
         float alpha=night?.046:.077;
-        vec2 uv=vec2(wrap(p.x+.5,6.),wrap(p.y-1.88,3.));
         if(squares){
           vec2 d=abs(mod(p+.0625,.125)-.0625);
           vec2 g=(1.-smoothstep(vec2(.0003),px*1.1+vec2(.0003),d))*(1.-smoothstep(.015,.056,px));
@@ -278,22 +280,17 @@ function screen(state) {
           float dy=wrap(p.y-.36*time,3.);
           float sweep=exp(-abs(dy)*7.)*smoothstep(-.012,.0,dy);
           alpha+=.073*sweep+.16*stroke(dy,.001,clamp(px.y,.001,.036));
-          float tick=stroke(wrap(p.x,.25),.001,px.x)*stroke(uv.y,.012,px.y);
-          alpha+=detail*step(.15*count+.05,abs(uv.x))*(.17*stroke(uv.y,0.,px.y)+.32*tick);
         }
-        uv/=vec2(.84*count,.2688);
-        float mask=step(max(abs(uv.x),abs(uv.y)),.5);
-        vec4 mark=texture2D(labelMap,clamp(uv+.5,0.,1.)*vec2(1.,.5)+vec2(0.,squares?.5:0.));
-        float ink=mark.a*mask*detail*(night?.85:1.);
-        color=mix(color,mark.rgb,ink);
-        alpha=max(alpha,ink);
+        float ink=motif(p)*detail;
+        color=mix(color,vec3(.94,.96,.95),ink);
+        alpha=max(alpha,ink*(night?.49:.67));
         float frame=max(rail,.14*exp(-edge*15.));
         color=mix(color,line,sqrt(frame));
         gl_FragColor=vec4(color,max(alpha,frame*.94));
         #include <colorspace_fragment>
       }`,
   })
-  mat.addEventListener('dispose', () => mat.uniforms.labelMap.value.dispose())
+  mat.addEventListener('dispose', () => mat.uniforms.glyphs.value.dispose())
   return { mat, palette }
 }
 
