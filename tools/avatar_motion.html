@@ -44,6 +44,7 @@ button:enabled,select {cursor:pointer}
 }
 </style>
 <div class="viz-row choices" aria-label="动作">
+  <button class="btn" data-kind="-2">轻松慢跑</button>
   <button class="btn" data-kind="1">跑步</button>
   <button class="btn" data-kind="0">走路</button>
   <button class="btn" data-kind="13">飞行</button>
@@ -51,7 +52,6 @@ button:enabled,select {cursor:pointer}
   <span><select class="form-select" aria-label="其他动作" data-more><option value="" disabled selected>其他动作</option></select></span>
 </div>
 <div class="viz-row pages">
-  <button class="btn"></button><button class="btn"></button><button class="btn"></button><button class="btn"></button>
   <span class="picks tabular-nums" aria-live="polite"></span>
 </div>
 <div class="stage"></div>
@@ -71,7 +71,11 @@ button:enabled,select {cursor:pointer}
   <button class="btn" data-view="180">背面</button>
 </div>
 <label class="scrub text-small">循环进度<input class="form-range" type="range" min="0" max="1000" value="0"><output aria-live="off" class="tabular-nums"></output></label>
-<div class="viz-row text-small"><span class="bounds"></span><span class="text-muted">拖动旋转 · 滚轮缩放</span></div>
+<div class="viz-row text-small">
+  <span data-speed></span>
+  <span class="bounds"></span>
+  <span class="text-muted">拖动旋转 · 滚轮缩放</span>
+</div>
 <script>
 (() => {
   const root = document.getElementById('avatar-motion'),
@@ -148,6 +152,38 @@ button:enabled,select {cursor:pointer}
     ['急促碎步', .46, .29, .42, .616, .028, .127, 14, 8, .012],
     ['回望逃跑', .64, .51, .31, .573, .105, .241, 18, 19, .036],
   ]
+  // Keep R01's ground speed. Cadence determines step length, stance determines planted travel.
+  const jogStart = runs.length
+  const jogSpeed = runs[0][2] / (runs[0][3] * run)
+  // Wrist arc: radius, centre pitch, sweep, lateral offset, inward swing, lag in cycles.
+  const looseArms = [.43, 14, 36, .28, .055, .01]
+  const closeArms = [.32, 36, 32, .21, .045, -.03]
+  const openArms = [.45, 10, 53, .30, .085, .025]
+  const lowArms = [.50, 5, 27, .275, .024, .055]
+  const highArms = [.30, 55, 42, .195, .07, -.025]
+  const wideArms = [.39, 22, 41, .37, .115, .02]
+  // Foot arc: landing pitch, push-off, ankle pitch during recovery, early lift bias.
+  const rollThrough = [7, 28, 42, .54]
+  const skim = [1, 16, 25, .23]
+  const spring = [-9, 35, 46, .78]
+  const jogs = [
+    ['细步轻点', 38, .35, .611, .043, .126, 10, 8, .012, closeArms, skim],
+    ['舒展长步', 52, .31, .581, .096, .225, 16, 18, .024, openArms, rollThrough],
+    ['贴地匀跑', 44, .39, .567, .029, .112, 18, 9, .012, looseArms, skim],
+    ['轻弹慢跑', 44, .27, .608, .119, .245, 11, 11, .022, closeArms, spring],
+    ['垂手松跑', 46, .35, .602, .061, .167, 13, 12, .024, lowArms, rollThrough],
+    ['高肘收臂', 46, .35, .602, .061, .167, 13, 12, .024, highArms, rollThrough],
+    ['挺身慢跑', 45, .34, .613, .064, .183, 3, 8, .014, looseArms, rollThrough],
+    ['前倾顺跑', 45, .34, .585, .064, .183, 27, 13, .017, looseArms, rollThrough],
+    ['脚跟滚落', 44, .36, .590, .070, .150, 12, 12, .017, looseArms, [17, 20, 32, .16]],
+    ['前掌回勾', 44, .33, .595, .080, .273, 12, 12, .017, looseArms, spring],
+    ['稳肩巡航', 48, .34, .598, .054, .183, 9, 4, .006, closeArms, rollThrough],
+    ['松肩摇摆', 48, .34, .598, .069, .183, 9, 22, .047, wideArms, rollThrough],
+  ]
+  for (const [name, frames, stance, ...motion] of jogs) {
+    const seconds = frames / fps
+    runs.push([name, seconds, jogSpeed * seconds * stance, stance, ...motion])
+  }
   // Seconds, forward pitch, bob amplitude and distance per cycle.
   const flights = [
     ['直立悬停', 2.8, 4, .066, 0], ['仰身漂浮', 3.4, -24, .091, .6], ['抱膝浮游', 2.5, 12, .087, 0],
@@ -157,7 +193,10 @@ button:enabled,select {cursor:pointer}
   ]
   const catalog = new Map([[0, walks], [1, runs], [FLIGHT, flights]])
   const kinds = [...catalog.keys()]
-  const code = (g, v) => 'WRF'[kinds.indexOf(g)] + String(v + 1).padStart(2, '0')
+  const isJog = (g, v) => g === 1 && v >= jogStart
+  const code = (g, v) => isJog(g, v)
+    ? 'J' + String(v - jogStart + 1).padStart(2, '0')
+    : 'WRF'[kinds.indexOf(g)] + String(v + 1).padStart(2, '0')
   const duration = (g, v) => catalog.has(g) ? catalog.get(g)[v][1] : groups[g][4 + v]
 
   // Targets are in the torso frame, so the same strokes work through a bank or dive.
@@ -374,7 +413,8 @@ button:enabled,select {cursor:pointer}
       const run = g === 1,
         side = run && v === 2,
         crouch = !run && v === 2
-      const [, , span, stance, base, bob, lift, incline, twist, sway] = catalog.get(g)[v]
+      const [, , span, stance, base, bob, lift, incline, twist, sway, armArc, footArc] = catalog.get(g)[v]
+      const [landing, pushOff, recovery, early] = footArc ?? (run ? [4, 30, 51, .62] : [14, 23, 24, .62])
       const hurt = v === (run ? 7 : 8)
       const stiff = !run && v === 11
       const phase = (t - 0.5 * stance) * 4 * PI
@@ -401,14 +441,14 @@ button:enabled,select {cursor:pointer}
         // The foot moves backwards at ground speed on both sides of contact.
         const step = span * (0.5 + (smooth(u) - p) / stance) +
           (run && !side ? (v === 1 ? .14 : .06) * rise * sin(2 * PI * u) - .034 : 0)
-        const heel = (run ? 4 : 14) * (1 - ramp(p, 0, 0.09) + ramp(u, 0.69, 1))
-        const push = (run ? 30 : 23) * ramp(p, stance * 0.72, stance) * (1 - smooth(u))
-        toes[i] = side || stiff ? 0 : heel - push - (run ? 51 : 24) * rise * (1 + 0.37 * cos(PI * u))
+        const heel = landing * (1 - ramp(p, 0, 0.09) + ramp(u, 0.69, 1))
+        const push = pushOff * ramp(p, stance * 0.72, stance) * (1 - smooth(u))
+        toes[i] = side || stiff ? 0 : heel - push - recovery * rise * (1 + 0.37 * cos(PI * u))
         if (!run && v === 10) toes[i] -= 26
         if (!run && v === 3) toes[i] += 49 * rise
         const toe = toes[i] * rad
         const sole = 0.081 * cos(toe) + 0.071 * Math.abs(sin(toe))
-        let height = sole + lift * (hurt && i ? .4 : 1) * rise ** 2 * (1 + 0.62 * cos(PI * u))
+        let height = sole + lift * (hurt && i ? .4 : 1) * rise ** 2 * (1 + early * cos(PI * u))
         // Keep the swing knee slightly bent without pulling the pelvis down in flight.
         if (run && !side) {
           const gap = hip[1] - sqrt(0.632 ** 2 - step ** 2) - height
@@ -419,9 +459,15 @@ button:enabled,select {cursor:pointer}
           height,
           side ? k * 0.113 : step,
         ]
-        const swing = k * cos((t + (run ? 0.042 : -0.037)) * 2 * PI)
         const hand = (out, y, z) => { hands[i] = [k*out, y, z] }
-        const a = swing, b = a*a
+        if (armArc) {
+          const [radius, centre, sweep, out, cross, lag] = armArc
+          const swing = k * cos(2 * PI * (t - lag))
+          const angle = (centre + sweep * swing) * rad
+          hand(out - cross * swing, -radius * cos(angle), radius * sin(angle))
+          continue
+        }
+        const a = k * cos((t + (run ? 0.042 : -0.037)) * 2 * PI), b = a*a
         if (run) switch (v) {
           case 0: hand(.25-.087*a, -.306+.144*a+.104*b, .049+.317*a); break
           case 1: hand(.25-.087*a, -.306+.224*a+.104*b, .049+.418*a); break
@@ -943,19 +989,23 @@ button:enabled,select {cursor:pointer}
     legend = find('.bounds'),
     review = find('[data-review]'),
     more = find('[data-more]'),
-    pages = [...root.querySelectorAll('.pages button')],
+    pages = find('.pages'),
     categories = [...root.querySelectorAll('[data-kind]')],
     rate = find('[data-rate]'),
     scrub = find('input')
-  const REVIEW = -1
-  const pageNames = [
-    ['日常', '仪态', '探险', '夸张'],
-    ['基础', '爆发', '逆境', '个性'],
-    ['悬浮', '滑翔', '划动', '变向'],
-  ]
+  const REVIEW = -1, JOG = -2
+  const pageNames = new Map([
+    [JOG, ['步幅', '起伏', '摆臂', '倾角', '落脚', '转肩']],
+    [0, ['日常', '仪态', '探险', '夸张']],
+    [1, ['基础', '爆发', '逆境', '个性']],
+    [FLIGHT, ['悬浮', '滑翔', '划动', '变向']],
+  ])
+  const trio = (g, i) => g === JOG
+    ? [0, jogStart + 2*i, jogStart + 2*i + 1]
+    : [3*i, 3*i+1, 3*i+2]
   const picks = new Map()
-  const slots = new Map(kinds.map(g => [g, [0, 1, 2]]))
-  let group = 1,
+  const slots = new Map([...pageNames.keys()].map(g => [g, trio(g, 0)]))
+  let group = JOG,
     angle = 55,
     elevation = 11,
     zoom = 1,
@@ -1004,15 +1054,12 @@ button:enabled,select {cursor:pointer}
   }
   categories.forEach(b => b.onclick = () => show(+b.dataset.kind))
   review.onclick = () => show(REVIEW)
-  pages.forEach((b, i) => b.onclick = () => {
-    slots.set(group, [0, 1, 2].map(j => 3*i + j))
-    show(group)
-  })
   groups.forEach(([name], g) => {
     if (!catalog.has(g)) more.add(new Option(name, g))
   })
   more.onchange = () => show(+more.value)
   legend.textContent = '碰撞箱（宽 × 高 × 深） ' + [width, height, width].join(' × ') + ' m'
+  find('[data-speed]').textContent = '同速对比 · ' + jogSpeed.toFixed(2) + ' m/s'
   function restore(state) {
     if (!Array.isArray(state?.privateContent?.choices)) return
     picks.clear()
@@ -1020,7 +1067,7 @@ button:enabled,select {cursor:pointer}
       const v = state.privateContent.choices[i]
       if (Number.isInteger(v) && catalog.get(g)[v]) picks.set(g, v)
     })
-    if (group === REVIEW && picks.size !== kinds.length) group = 1
+    if (group === REVIEW && picks.size !== kinds.length) group = JOG
     select()
   }
   function save() {
@@ -1035,6 +1082,7 @@ button:enabled,select {cursor:pointer}
   function mark() {
     find('.picks').textContent = picks.size ? '已选  ' + summary() : ''
     review.disabled = picks.size !== kinds.length
+    review.hidden = group === JOG && review.disabled
     review.textContent = '已选对照 ' + picks.size + '/' + kinds.length
     for (const { caption, g, v } of panels) {
       const pick = caption.querySelector('button')
@@ -1053,24 +1101,34 @@ button:enabled,select {cursor:pointer}
       render()
     }
   function select() {
-    const browsing = catalog.has(group)
+    const browsing = slots.has(group)
     const studying = browsing || group === REVIEW
     review.setAttribute('aria-pressed', group === REVIEW)
     more.value = studying ? '' : group
     categories.forEach(b => b.setAttribute('aria-pressed', +b.dataset.kind === group))
     box.hidden = !studying
+    find('[data-speed]').hidden = group !== JOG
     legend.hidden = !studying || box.getAttribute('aria-pressed') !== 'true'
-    pages.forEach((b, i) => {
-      b.hidden = !browsing
-      if (!browsing) return
-      b.textContent = (3*i+1) + '–' + (3*i+3) + ' ' + pageNames[kinds.indexOf(group)][i]
-      b.setAttribute('aria-pressed', slots.get(group).every((v, j) => v === 3*i+j))
+    const summaryLabel = find('.picks')
+    pages.replaceChildren(summaryLabel)
+    pageNames.get(group)?.forEach((name, i) => {
+      const b = document.createElement('button')
+      const ids = trio(group, i)
+      if (group === JOG) ids[0] = slots.get(group)[0]
+      b.className = 'btn'
+      b.textContent = group === JOG ? name : (ids[0]+1) + '–' + (ids[2]+1) + ' ' + name
+      b.setAttribute('aria-pressed', slots.get(group).every((v, j) => v === ids[j]))
+      b.onclick = () => {
+        slots.set(group, ids)
+        show(group)
+      }
+      pages.insertBefore(b, summaryLabel)
     })
     panels.forEach((panel, i) => {
       const { caption, canvas, floor } = panel
       floor.fill(0)
-      const g = group === REVIEW ? kinds[i] : group
-      const v = group === REVIEW ? picks.get(g) : browsing ? slots.get(g)[i] : i
+      const g = group === REVIEW ? kinds[i] : group === JOG ? 1 : group
+      const v = group === REVIEW ? picks.get(g) : browsing ? slots.get(group)[i] : i
       panel.g = g
       panel.v = v
       panel.duration = duration(g, v)
@@ -1082,11 +1140,14 @@ button:enabled,select {cursor:pointer}
       const list = document.createElement('select')
       list.className = 'form-select'
       list.setAttribute('aria-label', groups[g][0] + ' ' + 'ABC'[i])
-      catalog.get(g).forEach(([name], j) => list.add(new Option(code(g, j) + ' ' + name, j)))
+      catalog.get(g).forEach(([name], j) => {
+        if (group === JOG && j !== 0 && !isJog(g, j)) return
+        list.add(new Option(code(g, j) + ' ' + name, j))
+      })
       list.value = v
       canvas.setAttribute('aria-label', list.selectedOptions[0].text)
       list.onchange = () => {
-        if (browsing) slots.get(g)[i] = +list.value
+        if (browsing) slots.get(group)[i] = +list.value
         else picks.set(g, +list.value)
         select()
         if (!browsing) save()
@@ -1132,8 +1193,9 @@ button:enabled,select {cursor:pointer}
     const ink = getComputedStyle(root).color
     panels.forEach((p, i) => {
       const { duration } = p
-      const time = playing || group === COMBO ? duration.toFixed(2) + ' s'
-        : Math.round(phases[i] * duration * fps) + ' / ' + Math.round(duration * fps) + ' 帧'
+      const time = !playing && group !== COMBO
+        ? Math.round(phases[i] * duration * fps) + ' / ' + Math.round(duration * fps) + ' 帧'
+        : group === JOG ? Math.round(120 / duration) + ' 步/分' : duration.toFixed(2) + ' s'
       if (p.time.textContent !== time) p.time.textContent = time
       const view = angle + (group === COMBO ? [0, -90, 90][i] : 0)
       if (p.buffer) draw(p, p.g, p.v, phases[i], view, elevation, zoom, ink)
