@@ -331,12 +331,17 @@ export function display(index, kind, state, active, color) {
   const { scene, cam, light } = stage(hero && state.outdoor ? 'outdoor' : kind, wall)
   const root = core(i)
   scene.add(root)
+  const fans = root.getObjectsByProperty('name', 'Fan')
+  const lamp = new T.PointLight(0xcaedff, 0.14, 1.12)
+  lamp.position.set(0, 0.87, 0.456)
+  scene.add(lamp)
   const wide = kind === 'scene'
   if (wall) scene.add(new T.Mesh(shell, wall.mat))
   const view = { turn: 0, tilt: 0, zoom: 1 }
   function run(t) {
     const { night, distance } = state
     light(night)
+    for (const fan of fans) fan.rotation.z = -t * 4
     if (hero) {
       const pitch = 0.34 + view.tilt,
         yaw = 0.52 - view.turn,

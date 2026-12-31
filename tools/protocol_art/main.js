@@ -24,15 +24,15 @@ const state = {
   paused: false,
   speed: 1,
 }
-const titles = ['横缝', '竖槽', '方框'],
+const titles = ['四卡横装', '转角玻璃', '双卡竖装'],
   patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['三发回转', '斜置双弹', '单发回转']
 const notes = [
-  '一条细灯带绕过四面，从哪个方向走近都能看见。',
-  '浅色外壳留出一条竖槽，指示灯延伸至顶面。',
-  '深色面板嵌入金属框，中央方形灯标出操作位置。',
+  '正面烟灰玻璃，四层显卡右侧集中走线。',
+  '两面玻璃，侧面可见供电线和双风扇。',
+  '显卡竖放，透过前窗能看见两组散热风扇。',
 ]
 const hints = [
   '彩色边棱勾勒体积，远处仍有一层薄薄的透光面。',
@@ -66,14 +66,14 @@ const pairs = (arr) => arr.map((v, i) => abc[i] + '　' + v)
 function overview() {
   return (
     title(
-      '核心模型',
+      '协议核心 · 显卡机柜',
       '统一比例，拖动旋转，滚轮缩放。',
       '<div class="choice">' + btn('outdoor', !state.outdoor, state.outdoor ? '返回展台' : '放入场景') + '</div>',
     ) +
     grid(
       (i) =>
         frame('core', i, abc[i] + '　' + titles[i]) +
-        line(['石墨灰', '暖白', '钛灰'][i], '1 × 1 × 1 格') +
+        line(['石墨黑机架', '银灰全景机柜', '钛灰风冷机柜'][i], '1 × 1 × 1 格') +
         `<p>${notes[i]}</p>`,
     ) +
     title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
@@ -200,7 +200,7 @@ function renderPage() {
   const colors = boundaryColors(active.map((p) => leds[state.colors[p.id]]))
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
   $('help').textContent = [
-    '导出单格模型，单位为米。',
+    'GLB 为静态机柜，保留透明玻璃。反光和风扇动画仅在预览中展示。',
     '模拟数量按当前配色比例增加协议，只增强边缘辉光。每种图标在一组中显示一次。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
