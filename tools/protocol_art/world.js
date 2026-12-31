@@ -22,10 +22,11 @@ export function stage(kind, wall) {
   if (field) sun.position.set(-12, 13, -6)
   else sun.position.set(-6, 10, 5)
   sun.castShadow = true
-  Object.assign(sun.shadow.camera, { left: -19, right: 19, bottom: -19, top: 19, near: 0.1, far: 46 })
+  const extent = kind === 'core' ? 1.5 : 19
+  Object.assign(sun.shadow.camera, { left: -extent, right: extent, bottom: -extent, top: extent, near: 0.1, far: 46 })
   sun.shadow.mapSize.set(1536, 1536)
-  sun.shadow.bias = -0.00025
-  sun.shadow.normalBias = 0.007
+  sun.shadow.bias = kind === 'core' ? -0.00004 : -0.00025
+  sun.shadow.normalBias = kind === 'core' ? 0.001 : 0.007
   const sky = new T.Mesh(
     new T.SphereGeometry(115, 36, 16),
     new T.ShaderMaterial({
@@ -332,9 +333,6 @@ export function display(index, kind, state, active, color) {
   const root = core(i)
   scene.add(root)
   const fans = root.getObjectsByProperty('name', 'Fan')
-  const lamp = new T.PointLight(0xcaedff, 0.14, 1.12)
-  lamp.position.set(0, 0.87, 0.456)
-  scene.add(lamp)
   const wide = kind === 'scene'
   if (wall) scene.add(new T.Mesh(shell, wall.mat))
   const view = { turn: 0, tilt: 0, zoom: 1 }
@@ -343,11 +341,11 @@ export function display(index, kind, state, active, color) {
     light(night)
     for (const fan of fans) fan.rotation.z = -t * 4
     if (hero) {
-      const pitch = 0.34 + view.tilt,
-        yaw = 0.52 - view.turn,
-        r = (state.outdoor ? 3.48 : 2.74) * view.zoom * Math.max(1, 1.17 / cam.aspect)
-      cam.position.set(Math.sin(yaw) * Math.cos(pitch) * r, 0.49 + Math.sin(pitch) * r, Math.cos(yaw) * Math.cos(pitch) * r)
-      cam.lookAt(0, 0.49, 0)
+      const pitch = 0.27 + view.tilt,
+        yaw = (state.rear ? (i < 3 ? 2.64 : -1.09) : i === 3 ? -0.48 : 0.49) - view.turn,
+        r = (state.outdoor ? 2.7 : i < 3 ? 2.04 : 1.54) * view.zoom * Math.max(1, 1.14 / cam.aspect)
+      cam.position.set(Math.sin(yaw) * Math.cos(pitch) * r, 0.4 + Math.sin(pitch) * r, Math.cos(yaw) * Math.cos(pitch) * r)
+      cam.lookAt(0, 0.4, 0)
     } else {
       if (wall) {
         wall.palette.ledAlpha.value = state.opacity / 100

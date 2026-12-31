@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
-import { core } from './cores.js'
+import { cabinets, core } from './cores.js'
 import { display, stops, boundaryColors } from './world.js'
 import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
 import { motion, duration, steps } from './motion.js'
@@ -8,6 +8,8 @@ const $ = (id) => document.getElementById(id)
 const state = {
   tab: 0,
   core: 0,
+  family: 0,
+  rear: false,
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
   mix: 3,
@@ -24,16 +26,11 @@ const state = {
   paused: false,
   speed: 1,
 }
-const titles = ['四卡横装', '转角玻璃', '双卡竖装'],
+const titles = cabinets.map((item) => item[1]),
   patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['三发回转', '斜置双弹', '单发回转']
-const notes = [
-  '正面烟灰玻璃，四层显卡右侧集中走线。',
-  '两面玻璃，侧面可见供电线和双风扇。',
-  '显卡竖放，透过前窗能看见两组散热风扇。',
-]
 const hints = [
   '彩色边棱勾勒体积，远处仍有一层薄薄的透光面。',
   '接触线沿台阶和梁柱转折，门洞保持畅通。',
@@ -44,7 +41,7 @@ const motionNotes = [
   '武器向侧面倾转，尽量空出准星。短距离交火时更容易跟踪目标。',
   '弹药沿光环吸入，双手留在武器上。特效最强，也更容易遮住目标。',
 ]
-const abc = 'ABC',
+const abc = 'ABCDEF',
   choices = [0, 1, 2]
 const btn = (key, value, label, cls = '') =>
   `<button class="${state[key] === value ? 'on ' : ''}${cls}" data-key="${key}" data-value="${value}">${label}</button>`
@@ -57,7 +54,6 @@ const grid = (f) =>
 const title = (s, n = '', end = '') => `<div class="bar"><h2>${s}</h2><span class="desc">${n}</span>${end}</div>`
 const frame = (type, i, caption, extra = '') =>
   `<div class="frame ${type}"><canvas data-type="${type}" data-i="${i}"></canvas>${caption && `<div class="pill">${caption}</div>`}${extra}</div>`
-const line = (h, m) => `<div class="line"><h3>${h}</h3><span class="meta">${m}</span></div>`
 const hud = (i, text = '上膛 [R]', sub = '霰弹 ×12', w = 0) =>
   `<div class="hud"><div>${text}<br><em>${sub}</em></div><div class="btn">${icons[i]}<i style="width:${w}%"></i></div></div>`
 const save = (k, i) => `<button data-save="${k}" data-index="${i}">↓ ${k}</button>`
@@ -66,16 +62,22 @@ const pairs = (arr) => arr.map((v, i) => abc[i] + '　' + v)
 function overview() {
   return (
     title(
-      '协议核心 · 显卡机柜',
-      '统一比例，拖动旋转，滚轮缩放。',
-      '<div class="choice">' + btn('outdoor', !state.outdoor, state.outdoor ? '返回展台' : '放入场景') + '</div>',
+      '协议核心 · 显卡机柜与无线网卡',
+      '一格内放置，拖动旋转，滚轮缩放。',
+      seg('family', ['机架式 A–C', '工作站 D–F']) +
+        '<div class="choice">' +
+        btn('rear', !state.rear, state.rear ? '正面' : '背面接线') +
+        btn('outdoor', !state.outdoor, state.outdoor ? '返回展台' : '放入场景') +
+        '</div>',
     ) +
-    grid(
-      (i) =>
+    grid((j) => {
+      const i = state.family * 3 + j
+      return (
         frame('core', i, abc[i] + '　' + titles[i]) +
-        line(['石墨黑机架', '银灰全景机柜', '钛灰风冷机柜'][i], '1 × 1 × 1 格') +
-        `<p>${notes[i]}</p>`,
-    ) +
+        `<div class="line"><h3>${cabinets[i][2]}</h3>${save('GLB', i)}</div>` +
+        `<p>${cabinets[i][3]}</p>`
+      )
+    }) +
     title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
     grid((i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>')
   )
@@ -205,7 +207,6 @@ function renderPage() {
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
   ][state.tab]
-  if (state.tab === 0) $('help').innerHTML += choices.map((i) => `　${abc[i]} ` + save('GLB', i)).join('')
   if ($('walk')) {
     $('opacity').oninput = (e) => {
       state.opacity = e.target.valueAsNumber
