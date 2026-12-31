@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { box, accents, core } from './cores.js'
+import { box, core } from './cores.js'
 const rand = T.MathUtils.seededRandom
 export const models = JSON.parse(document.getElementById('models').textContent)
 const texture = (data) => new T.TextureLoader().load('data:image/png;base64,' + data)
@@ -328,34 +328,21 @@ export function display(index, kind, state, active, color) {
   const i = kind === 'core' ? index : state.core
   const hero = kind === 'core'
   const wall = hero || !active.length ? null : screen(state, active, color)
-  const { scene, cam, light } = stage(kind, wall)
-  const { root, parts, spin } = core(i)
+  const { scene, cam, light } = stage(hero && state.outdoor ? 'outdoor' : kind, wall)
+  const root = core(i)
   scene.add(root)
-  const scale = i === 2 ? 2.5 : 1
   const wide = kind === 'scene'
   if (wall) scene.add(new T.Mesh(shell, wall.mat))
-  const lamp = new T.PointLight(accents[i], 1, scale * 2.3)
-  scene.add(lamp)
   const view = { turn: 0, tilt: 0, zoom: 1 }
   function run(t) {
-    const { night, explode, distance } = state
+    const { night, distance } = state
     light(night)
-    const exp = hero && explode ? 1 : 0
-    const a = (i === 1 ? 0.323 : 0.56) + view.turn + 0.065 * Math.sin(t * 0.9),
-      d = scale * (hero ? 2.53 : 1)
-    root.rotation.y = hero ? a : -0.21
-    for (const [g, y] of parts) g.position.y = y * exp * scale * 0.82
-    spin.rotation.y = i === 1 ? t * 0.89 : 0.24 * Math.sin(t)
-    if (i > 0) spin.position.y = (i === 1 ? 0.527 : 1.18) + 0.018 * scale * Math.sin(t * 2) + exp * 0.325 * scale
-    lamp.position.copy(root.position)
-    lamp.position.y += i === 0 ? 1.17 : spin.position.y
-    lamp.intensity = (night ? 1.1 : 0.38) * scale * (0.92 + 0.12 * Math.sin(t * 2.3))
     if (hero) {
-      const pitch = (i === 1 ? 0.2 : 0.31) + view.tilt,
-        focus = scale * (0.404 + exp * 0.35),
-        r = d * (1 + exp * 0.42) * view.zoom * Math.max(1, 1.17 / cam.aspect)
-      cam.position.set(0, focus + Math.sin(pitch) * r, Math.cos(pitch) * r)
-      cam.lookAt(0, focus, 0)
+      const pitch = 0.34 + view.tilt,
+        yaw = 0.52 - view.turn,
+        r = (state.outdoor ? 3.48 : 2.74) * view.zoom * Math.max(1, 1.17 / cam.aspect)
+      cam.position.set(Math.sin(yaw) * Math.cos(pitch) * r, 0.49 + Math.sin(pitch) * r, Math.cos(yaw) * Math.cos(pitch) * r)
+      cam.lookAt(0, 0.49, 0)
     } else {
       if (wall) {
         wall.palette.ledAlpha.value = state.opacity / 100

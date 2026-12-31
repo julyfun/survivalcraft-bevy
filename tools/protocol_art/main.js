@@ -6,8 +6,8 @@ import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
-  tab: 1,
-  core: 1,
+  tab: 0,
+  core: 0,
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
   mix: 3,
@@ -20,19 +20,19 @@ const state = {
   distance: 3.35,
   pattern: 1,
   night: false,
-  explode: false,
+  outdoor: false,
   paused: false,
   speed: 1,
 }
-const titles = ['机匣', '棱镜', '星门'],
+const titles = ['横缝', '竖槽', '方框'],
   patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['三发回转', '斜置双弹', '单发回转']
 const notes = [
-  '镶铜护角包住散热栅，顶部亮起表示工作中。',
-  '白色支架保护悬浮内芯，中心留空，四面可见。',
-  '四角锚定底座，双柱托起菱形场环。可分三层拼装。',
+  '一条细灯带绕过四面，从哪个方向走近都能看见。',
+  '浅色外壳留出一条竖槽，指示灯延伸至顶面。',
+  '深色面板嵌入金属框，中央方形灯标出操作位置。',
 ]
 const hints = [
   '彩色边棱勾勒体积，远处仍有一层薄薄的透光面。',
@@ -67,13 +67,13 @@ function overview() {
   return (
     title(
       '核心模型',
-      '拖动旋转，滚轮缩放。三款分别按自身尺寸构图。',
-      '<div class="choice">' + btn('explode', !state.explode, state.explode ? '合上外壳' : '拆件预览') + '</div>',
+      '统一比例，拖动旋转，滚轮缩放。',
+      '<div class="choice">' + btn('outdoor', !state.outdoor, state.outdoor ? '返回展台' : '放入场景') + '</div>',
     ) +
     grid(
       (i) =>
         frame('core', i, abc[i] + '　' + titles[i]) +
-        line(['铜壳机匣', '悬浮棱镜', '双柱星门'][i], i === 2 ? '3 × 3 格 · 拼装' : '1 格 · 整体') +
+        line(['石墨灰', '暖白', '钛灰'][i], '1 × 1 × 1 格') +
         `<p>${notes[i]}</p>`,
     ) +
     title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
@@ -200,7 +200,7 @@ function renderPage() {
   const colors = boundaryColors(active.map((p) => leds[state.colors[p.id]]))
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
   $('help').textContent = [
-    'GLB 导出装配后的静态模型。',
+    '导出单格模型，单位为米。',
     '模拟数量按当前配色比例增加协议，只增强边缘辉光。每种图标在一组中显示一次。',
     '空格播放或暂停，R 重播。拖动第三视角调整机位。',
     'SVG 为透明底单色矢量图。',
@@ -319,7 +319,7 @@ function pause() {
   status()
 }
 async function download(k, i) {
-  const data = k === 'SVG' ? icons[i] : await new GLTFExporter().parseAsync(core(i).root, { binary: true })
+  const data = k === 'SVG' ? icons[i] : await new GLTFExporter().parseAsync(core(i), { binary: true })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([data], { type: k === 'SVG' ? 'image/svg+xml' : 'model/gltf-binary' }))
   a.download = (k === 'SVG' ? 'reload-' : 'core-') + abc[i] + '.' + k.toLowerCase()
