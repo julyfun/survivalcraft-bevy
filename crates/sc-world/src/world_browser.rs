@@ -29,11 +29,18 @@ pub enum PlayerOption {
     Mechanics,
     FriendlyFire,
     ShareMap,
+    VillageProtocols,
 }
 impl PlayerOption {
-    pub const ALL: [Self; 4] = [Self::Respawn, Self::Mechanics, Self::FriendlyFire, Self::ShareMap];
+    pub const ALL: [Self; 5] = [
+        Self::Respawn,
+        Self::Mechanics,
+        Self::FriendlyFire,
+        Self::ShareMap,
+        Self::VillageProtocols,
+    ];
     pub fn available(self, form: &Settings) -> bool {
-        matches!(self, Self::FriendlyFire | Self::ShareMap) || form.mode == 0
+        !matches!(self, Self::Respawn | Self::Mechanics) || form.mode == 0
     }
     pub fn value(self, form: &Settings) -> bool {
         match self {
@@ -41,6 +48,7 @@ impl PlayerOption {
             Self::Mechanics => form.mechanics,
             Self::FriendlyFire => form.friendly_fire,
             Self::ShareMap => form.share_map,
+            Self::VillageProtocols => form.debug_village_protocols,
         }
     }
     pub fn toggle(self, form: &mut Settings) -> bool {
@@ -52,6 +60,7 @@ impl PlayerOption {
             Self::Mechanics => &mut form.mechanics,
             Self::FriendlyFire => &mut form.friendly_fire,
             Self::ShareMap => &mut form.share_map,
+            Self::VillageProtocols => &mut form.debug_village_protocols,
         };
         *value = !*value;
         true
@@ -163,6 +172,8 @@ pub struct Settings {
     pub friendly_fire: bool,
     #[serde(rename = "ShareMap", default)]
     pub share_map: bool,
+    #[serde(rename = "DebugVillageProtocols", default)]
+    pub debug_village_protocols: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::extensions::Capabilities,
     #[serde(rename = "JoinAccess", default, skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
@@ -220,6 +231,7 @@ impl Default for Settings {
             supernatural: true,
             friendly_fire: true,
             share_map: false,
+            debug_village_protocols: false,
             extensions: crate::extensions::defaults(),
             join_access: crate::server_management::JoinAccess::Allowed,
             max_players: crate::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
@@ -252,6 +264,7 @@ impl Settings {
             supernatural: rules.supernatural,
             friendly_fire: rules.friendly_fire,
             share_map: rules.share_map,
+            debug_village_protocols: rules.debug_village_protocols,
             seasons: rules.changing_seasons,
             year_days: rules.year_days,
             year: rules.year,
@@ -289,6 +302,7 @@ impl Settings {
             supernatural: self.supernatural,
             friendly_fire: self.friendly_fire,
             share_map: self.share_map,
+            debug_village_protocols: self.debug_village_protocols,
             changing_seasons: self.seasons,
             year_days: self.year_days,
             year: self.year,
@@ -456,6 +470,7 @@ impl Settings {
             && self.supernatural == other.supernatural
             && self.friendly_fire == other.friendly_fire
             && self.share_map == other.share_map
+            && self.debug_village_protocols == other.debug_village_protocols
             && self.extensions == other.extensions
             && self.join_access == other.join_access
             && self.max_players == other.max_players

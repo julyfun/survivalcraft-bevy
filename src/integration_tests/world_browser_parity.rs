@@ -232,6 +232,7 @@ fn original_world_forms_options_and_live_save_contract() -> Result<(), Box<dyn s
     assert!(full.remove("Balance"));
     assert!(full.remove("LiveTerrain"));
     assert!(full.remove("ShareMap"));
+    assert!(full.remove("DebugVillageProtocols"));
     assert_eq!(
         full,
         source.full_save_fields.iter().map(String::as_str).collect()

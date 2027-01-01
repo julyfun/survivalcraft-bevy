@@ -16,10 +16,13 @@ pub(super) fn value_key(option: PlayerOption, form: &Settings) -> &'static str {
     match (option, option.value(form)) {
         (PlayerOption::Respawn, false) => "ui-option-not-allowed",
         (PlayerOption::FriendlyFire, false) => "ui-option-disallowed",
-        (PlayerOption::Mechanics, true) => "ui-option-enabled",
-        (PlayerOption::Mechanics, false) => "ui-option-disabled",
-        (PlayerOption::ShareMap, false) => "ui-option-disabled",
-        (PlayerOption::ShareMap, true) => "ui-option-enabled",
+        (PlayerOption::Mechanics | PlayerOption::ShareMap | PlayerOption::VillageProtocols, on) => {
+            if on {
+                "ui-option-enabled"
+            } else {
+                "ui-option-disabled"
+            }
+        }
         (_, true) => "ui-option-allowed",
     }
 }
@@ -29,6 +32,7 @@ fn label_key(option: PlayerOption) -> &'static str {
         PlayerOption::Mechanics => "ui-option-mechanics",
         PlayerOption::FriendlyFire => "ui-option-friendly-fire",
         PlayerOption::ShareMap => "ui-option-share-map",
+        PlayerOption::VillageProtocols => "ui-option-village-protocols",
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -162,6 +166,7 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
         PlayerOption::Mechanics => "ui-option-mechanics-description",
         PlayerOption::FriendlyFire => "ui-option-friendly-fire-description",
         PlayerOption::ShareMap => "ui-option-share-map-description",
+        PlayerOption::VillageProtocols => "ui-option-village-protocols-description",
     }
 }
 
@@ -475,6 +480,7 @@ pub(super) fn draw(
                         );
                         player_option(p, PlayerOption::FriendlyFire);
                         player_option(p, PlayerOption::ShareMap);
+                        player_option(p, PlayerOption::VillageProtocols);
                     }
                     WorldOptionsTab::Multiplayer => {
                         button(

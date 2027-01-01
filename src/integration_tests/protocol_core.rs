@@ -8,11 +8,15 @@ use sc_world::{
 use std::path::Path;
 
 fn world(dir: &Path) -> Core {
+    terrain_world(dir, true)
+}
+
+fn terrain_world(dir: &Path, flat: bool) -> Core {
     Core::open(
         Config {
             natural_spawning: false,
             seed: 42,
-            flat: true,
+            flat,
             survival: true,
             save: dir.join("world.server.json"),
             source: None,
@@ -39,6 +43,75 @@ fn input(selected: u8) -> Intent {
 }
 
 #[test]
+fn village_protocols_follow_world_rules_and_enable_quick_reload() {
+    use bevy::math::{IVec2, Vec3};
+    use sc_world::{generation::settlement, world_browser::PlayerOption};
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = terrain_world(dir.path(), false);
+    let (id, token) = core.join("Alice".into(), None).unwrap();
+    let site = settlement::site(core.simulation.terrain().geography(), 42, IVec2::new(1, 2));
+    assert!(site.accepted());
+    let eye = [
+        site.x as f32 + 3.5,
+        site.y as f32 + 5.,
+        site.z as f32 + 0.5,
+    ];
+    core.local_chunk(IVec2::new(site.x, site.z) >> 4);
+    core.configure_player(id, |p| {
+        p.view.position = eye;
+        p.body = None;
+        let bag = &mut p.view.inventory;
+        *bag = Default::default();
+        for (i, v) in [212, 109, 205, 214].into_iter().enumerate() {
+            assert!(bag.add_slot(i, v, 1));
+        }
+    });
+    assert!(snapshot(&core, id).cabinets.is_empty());
+    let mut form = sc_world::world_browser::Settings::from_rules(&core.rules(), "42".into());
+    assert!(PlayerOption::VillageProtocols.toggle(&mut form));
+    core.simulation
+        .set_world_rules(Some(form.rules().unwrap()))
+        .unwrap();
+    let space = snapshot(&core, id).cabinets[0];
+    assert!(space.village && space.covers(eye.into()));
+    assert_eq!((space.cell[0], space.cell[2]), (site.x, site.z));
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let edge = space.center() + axis * space.half();
+        assert!(space.covers(edge - axis * 0.1));
+        assert!(!space.covers(edge + axis * 0.1));
+    }
+    assert!(!space.accessible(id, eye.into()));
+    core.command(id, 1, 0, input(0)).unwrap();
+    core.command(
+        id,
+        2,
+        0,
+        Intent::ProtocolCore(Action::Reload {
+            slot: 0,
+            weapon: 212,
+        }),
+    )
+    .unwrap();
+    for _ in 0..protocol_core::RELOAD_TICKS {
+        core.step();
+    }
+    assert_eq!(
+        instruction(core.player(id).unwrap().view.inventory.slot(0).value),
+        Instruction::Ready
+    );
+    core.save().unwrap();
+    drop(core);
+    let mut core = terrain_world(dir.path(), false);
+    let (id, _) = core.join("Alice".into(), Some(&token)).unwrap();
+    assert_eq!(snapshot(&core, id).cabinets, [space]);
+    assert!(PlayerOption::VillageProtocols.toggle(&mut form));
+    core.simulation
+        .set_world_rules(Some(form.rules().unwrap()))
+        .unwrap();
+    assert!(snapshot(&core, id).cabinets.is_empty());
+}
+
+#[test]
 fn cabinet_save_and_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = world(dir.path());
@@ -53,16 +126,26 @@ fn cabinet_save_and_permissions() {
     assert!(core.command(other, 1, 1, toggle.clone()).is_err());
     core.command(owner, 3, 1, toggle).unwrap();
     assert!(!snapshot(&core, other).cabinets[0].enabled);
-    for (seq, axis, size) in [(4, 3, 10), (5, 0, 9), (6, 1, 34), (7, 0, 10)] {
+    for (seq, axis, size) in [
+        (4, 3, 16),
+        (5, 0, 8),
+        (6, 1, 48),
+        (7, 0, 2048),
+        (8, 0, 1024),
+    ] {
         let result = core.command(
             owner,
             seq,
             1,
             Intent::ProtocolCore(Action::Resize(cabinet.cell, axis, size)),
         );
-        assert_eq!(result.is_ok(), seq == 7);
+        assert_eq!(result.is_ok(), seq == 8);
     }
-    assert_eq!(snapshot(&core, other).cabinets[0].size, [10, 8, 16]);
+    core.configure_player(other, |p| {
+        p.view.position[0] += 500.;
+        p.body = None;
+    });
+    assert_eq!(snapshot(&core, other).cabinets[0].size, [1024, 16, 16]);
     core.save().unwrap();
     drop(core);
     let mut core = world(dir.path());
@@ -70,7 +153,7 @@ fn cabinet_save_and_permissions() {
     let loaded = snapshot(&core, id).cabinets[0];
     assert_eq!(loaded.cell, cabinet.cell);
     assert!(!loaded.enabled);
-    assert_eq!(loaded.size, [10, 8, 16]);
+    assert_eq!(loaded.size, [1024, 16, 16]);
     core.command(
         id,
         core.player(id).unwrap().view.acknowledged + 1,
@@ -103,8 +186,14 @@ fn shared_range_changes_cancel_loading_without_charging_materials() {
     assert!(core.command(alice, 3, 2, reload.clone()).is_err());
     core.command(bob, 2, 2, Intent::ProtocolCore(Action::Enable(cell, true)))
         .unwrap();
+    core.command(bob, 3, 2, Intent::ProtocolCore(Action::Resize(cell, 2, 32)))
+        .unwrap();
+    core.configure_player(alice, |p| {
+        p.view.position[2] = cell[2] as f32 + 12.;
+        p.body = None;
+    });
     core.command(alice, 4, 2, reload.clone()).unwrap();
-    core.command(bob, 3, 2, Intent::ProtocolCore(Action::Resize(cell, 2, 4)))
+    core.command(bob, 4, 2, Intent::ProtocolCore(Action::Resize(cell, 2, 16)))
         .unwrap();
     core.step();
     assert!(snapshot(&core, alice).loading.is_empty());

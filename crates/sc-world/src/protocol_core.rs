@@ -12,15 +12,15 @@ pub const CABINET: u32 = 3 | (0x15c01 << 14);
 pub fn is_cabinet(value: u32) -> bool {
     value & !0x3c00 == CABINET
 }
-pub const MIN_SIZE: u8 = 4;
-pub const MAX_SIZE: u8 = 32;
+pub const MIN_SIZE: u16 = 16;
+pub const MAX_SIZE: u16 = 1024;
 pub const RELOAD_TICKS: u64 = 10;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Action {
     Place,
     Remove([i32; 3]),
     Enable([i32; 3], bool),
-    Resize([i32; 3], u8, u8),
+    Resize([i32; 3], u8, u16),
     Reload { slot: u8, weapon: u32 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,7 +28,9 @@ pub struct Cabinet {
     pub cell: [i32; 3],
     pub owner: PlayerId,
     pub enabled: bool,
-    pub size: [u8; 3],
+    pub size: [u16; 3],
+    #[serde(default)]
+    pub village: bool,
 }
 impl Cabinet {
     pub fn origin(self) -> Vec3 {
@@ -44,7 +46,9 @@ impl Cabinet {
         self.enabled && (eye - self.center()).abs().cmplt(self.half()).all()
     }
     pub fn accessible(self, id: PlayerId, eye: Vec3) -> bool {
-        (self.owner == id || self.owner == 0) && eye.distance(self.origin() + Vec3::Y * 0.5) <= 4.5
+        !self.village
+            && (self.owner == id || self.owner == 0)
+            && eye.distance(self.origin() + Vec3::Y * 0.5) <= 4.5
     }
 }
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]

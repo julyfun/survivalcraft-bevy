@@ -121,13 +121,18 @@ fn protocol_core_uses_edit_and_hud_back_before_pausing() {
     let cell = IVec3::new(2, 65, 0);
     let mut client = world.resource_mut::<sc_client::client::Client>();
     client.connected = true;
-    client.protocols.cabinets.push(sc_world::protocol_core::Cabinet {
-        cell: cell.to_array(),
-        owner: 0,
-        enabled: true,
-        size: [16, 8, 16],
-    });
-    world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
+    client
+        .protocols
+        .cabinets
+        .push(sc_world::protocol_core::Cabinet {
+            cell: cell.to_array(),
+            owner: 0,
+            enabled: true,
+            size: [16; 3],
+            village: false,
+        });
+    world
+        .insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
     let mut terrain = sc_world::terrain::Terrain::new(42, true);
     terrain.ensure(IVec2::ZERO);
     terrain.edit(cell, sc_world::protocol_core::CABINET);

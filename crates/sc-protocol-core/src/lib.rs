@@ -318,7 +318,7 @@ fn hud(
                         .protocols
                         .cabinets
                         .iter()
-                        .any(|c| c.owner == client.id || c.owner == 0) =>
+                        .any(|c| !c.village && (c.owner == client.id || c.owner == 0)) =>
             {
                 format!("{} (B)", text("protocol-place"))
             }
@@ -352,7 +352,8 @@ fn reload_button_requires_a_held_musket_and_an_active_zone() {
         cell: [0, 126, 0],
         owner: 0,
         enabled: true,
-        size: [8; 3],
+        size: [16; 3],
+        village: false,
     });
     for value in [0, 3, 124, 191, 200, 212, 212 | (3 << 14)] {
         game.inventory.slots[0] = sc_world::inventory::Slot {

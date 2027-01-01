@@ -94,7 +94,7 @@ enum Pending {
 }
 
 fn slide(event: On<ValueChange<f32>>, mut commands: Commands) {
-    let value = (event.value / 2.).round() * 2.;
+    let value = event.value.round();
     commands
         .entity(event.source)
         .insert((SliderValue(value), Pending::Editing));
@@ -164,9 +164,9 @@ fn build(commands: &mut Commands, assets: &AssetServer, c: Cabinet) {
                                     track_click: TrackClick::Snap,
                                     ..default()
                                 },
-                                SliderRange::new(MIN_SIZE.into(), MAX_SIZE.into()),
-                                SliderStep(2.),
-                                SliderValue(c.size[axis as usize].into()),
+                                SliderRange::new(MIN_SIZE.ilog2() as f32, MAX_SIZE.ilog2() as f32),
+                                SliderStep(1.),
+                                SliderValue(c.size[axis as usize].max(MIN_SIZE).ilog2() as f32),
                                 rect(90., y, 207., 50.),
                             ))
                             .observe(slide)
@@ -309,10 +309,11 @@ fn sync(
         });
     }
     for (id, axis, v, drag, pressed, pending) in &sliders {
-        let size = c.size[axis.0 as usize];
+        let size = c.size[axis.0 as usize].max(MIN_SIZE);
+        let diameter = 1u16 << v.0 as u32;
         match pending {
             Some(Pending::Editing) if !pressed && !drag.dragging => {
-                let request = Action::Resize(c.cell, axis.0, v.0 as u8);
+                let request = Action::Resize(c.cell, axis.0, diameter);
                 if let Some(seq) = client.queue_tracked(Intent::ProtocolCore(request)) {
                     client.forget_tracked(seq);
                     commands.entity(id).insert(Pending::Sent(seq));
@@ -323,15 +324,15 @@ fn sync(
             Some(Pending::Sent(seq)) if client.snapshot_acknowledged >= *seq => {
                 commands.entity(id).remove::<Pending>();
             }
-            None if size != v.0 as u8 => {
-                commands.entity(id).insert(SliderValue(f32::from(size)));
+            None if size.ilog2() != v.0 as u32 => {
+                commands.entity(id).insert(SliderValue(size.ilog2() as f32));
             }
             _ => {}
         }
         if v.is_changed() {
             for (a, mut label) in &mut labels {
                 if a.0 == axis.0 {
-                    label.0 = format!("{} m", v.0);
+                    label.0 = format!("{diameter} m");
                 }
             }
         }

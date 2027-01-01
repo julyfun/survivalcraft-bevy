@@ -48,7 +48,7 @@ impl Material for Boundary {
 }
 
 #[derive(Component)]
-struct Model([i32; 3]);
+struct Model([i32; 3], bool);
 
 pub fn install(app: &mut App) {
     app.world_mut()
@@ -78,7 +78,10 @@ fn sync(
 ) {
     let cabinets = &client.protocols.cabinets;
     for (entity, model) in &models {
-        if !cabinets.iter().any(|c| c.cell == model.0) {
+        if !cabinets
+            .iter()
+            .any(|c| c.cell == model.0 && c.village == model.1)
+        {
             commands.entity(entity).despawn();
         }
     }
@@ -88,7 +91,10 @@ fn sync(
         } else {
             Visibility::Hidden
         };
-        if let Some((id, _)) = models.iter().find(|(_, model)| model.0 == cabinet.cell) {
+        if let Some((id, _)) = models
+            .iter()
+            .find(|(_, m)| m.0 == cabinet.cell && m.1 == cabinet.village)
+        {
             for (parent, mut wall, mut t, material) in &mut walls {
                 if parent.parent() == id {
                     wall.set_if_neq(visibility);
@@ -103,25 +109,27 @@ fn sync(
             }
             continue;
         }
-        commands
-            .spawn((
-                WorldScoped,
-                Model(cabinet.cell),
-                WorldAssetRoot(
-                    assets.load(GltfAssetLabel::Scene(0).from_asset("protocol/core.glb")),
-                ),
-                Transform::from_translation(cabinet.origin()),
-            ))
-            .with_child((
-                Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
-                MeshMaterial3d(mats.add(Boundary {
-                    center: cabinet.center().extend(0.),
-                    half: cabinet.half().extend(0.),
-                    glyph: super::glyph(&assets),
-                })),
-                Transform::from_translation(cabinet.center() - cabinet.origin())
-                    .with_scale(2. * cabinet.half()),
-                visibility,
+        let mut model = commands.spawn((
+            WorldScoped,
+            Model(cabinet.cell, cabinet.village),
+            Transform::from_translation(cabinet.origin()),
+            Visibility::Inherited,
+        ));
+        if !cabinet.village {
+            model.insert(WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("protocol/core.glb")),
             ));
+        }
+        model.with_child((
+            Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
+            MeshMaterial3d(mats.add(Boundary {
+                center: cabinet.center().extend(0.),
+                half: cabinet.half().extend(0.),
+                glyph: super::glyph(&assets),
+            })),
+            Transform::from_translation(cabinet.center() - cabinet.origin())
+                .with_scale(2. * cabinet.half()),
+            visibility,
+        ));
     }
 }

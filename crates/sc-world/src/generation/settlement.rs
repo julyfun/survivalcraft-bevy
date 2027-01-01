@@ -313,6 +313,7 @@ fn plan(seed: u32, center: IVec2, ground: &mut dyn FnMut(IVec2) -> u32) -> Vec<P
 struct Village {
     patches: HashMap<IVec2, Patch>,
     homes: Vec<House>,
+    plaza: Option<IVec3>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -419,6 +420,9 @@ fn survey(geo: &Geography, seed: u32, center: IVec2) -> Village {
             });
         }
         piece.build(&mut sample, |pos, ground, floor, cells| {
+            if pos == MID {
+                result.plaza = Some(IVec3::new(center.x, floor + 1, center.y));
+            }
             let k = (origin + pos) >> 4;
             result.patches.entry(k).or_default().columns.push(Column {
                 pos: pos & IVec2::splat(15),
@@ -475,10 +479,39 @@ fn survey(geo: &Geography, seed: u32, center: IVec2) -> Village {
     result
 }
 
+fn region_at(k: IVec2) -> IVec2 {
+    (k - IVec2::splat(ORIGIN / 16)).div_euclid(IVec2::splat(REGION))
+}
+
 fn center_for(seed: u32, k: IVec2) -> Option<IVec2> {
-    let region = (k - IVec2::splat(ORIGIN / 16)).div_euclid(IVec2::splat(REGION));
-    let site = candidate(seed, region);
+    let site = candidate(seed, region_at(k));
     ((k - site).abs().max_element() <= SEPARATION / 2).then_some(site * 16 + IVec2::splat(8))
+}
+
+/// Reuse the generated plaza floor, even if the well has since been edited.
+pub fn plazas(
+    terrain: &crate::terrain::Terrain,
+    pos: IVec2,
+    radius: i32,
+) -> impl Iterator<Item = IVec3> {
+    let lo = region_at((pos - IVec2::splat(radius)) >> 4);
+    let hi = region_at((pos + IVec2::splat(radius)) >> 4);
+    (lo.x..=hi.x).flat_map(move |x| {
+        (lo.y..=hi.y).filter_map(move |z| {
+            if terrain.flat || terrain.source.is_some() || terrain.replica {
+                return None;
+            }
+            let center = candidate(terrain.seed, ivec2(x, z)) * 16 + IVec2::splat(8);
+            if (pos - center).abs().max_element() > radius {
+                return None;
+            }
+            let geo = terrain.geography();
+            let entry = geo.settlements.get(terrain.seed, center);
+            entry
+                .get_or_init(|| survey(geo, terrain.seed, center))
+                .plaza
+        })
+    })
 }
 
 pub fn housing(terrain: &crate::terrain::Terrain, k: IVec2) -> Option<(IVec2, Vec<House>)> {

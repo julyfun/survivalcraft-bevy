@@ -7,7 +7,7 @@ use crate::{
         placement,
     },
 };
-use bevy::math::{IVec3, Vec3};
+use bevy::math::{IVec3, Vec3, Vec3Swizzles};
 use sc_world::{
     protocol::PlayerId,
     protocol_core::{self, Action, CABINET, Cabinet, RELOAD_TICKS, View},
@@ -15,6 +15,9 @@ use sc_world::{
     world_rules::Mode,
 };
 use std::collections::BTreeMap;
+
+// Full extents along X, Y and Z. Every generated plaza gets this zone when enabled.
+const VILLAGE_SIZE: [u16; 3] = [128, 32, 128];
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -82,15 +85,47 @@ impl Core {
         })?
     }
 
+    fn protocol_spaces(&self, eye: Vec3) -> impl Iterator<Item = Cabinet> {
+        let villages = self
+            .simulation
+            .world_rules()
+            .is_some_and(|r| r.debug_village_protocols);
+        let radius = i32::from(VILLAGE_SIZE[0].max(VILLAGE_SIZE[2])) / 2 + 32;
+        let plazas = villages.then(|| {
+            sc_world::generation::settlement::plazas(
+                self.simulation.terrain(),
+                eye.xz().floor().as_ivec2(),
+                radius,
+            )
+        });
+        self.protocols
+            .cabinets
+            .iter()
+            .copied()
+            .chain(plazas.into_iter().flatten().map(|p| Cabinet {
+                cell: p.to_array(),
+                owner: 0,
+                enabled: true,
+                size: VILLAGE_SIZE,
+                village: true,
+            }))
+    }
+
+    fn can_reload_at(&self, eye: Vec3) -> bool {
+        self.protocol_spaces(eye).any(|c| c.covers(eye))
+    }
+
     pub(crate) fn protocol_view(&self, eye: Vec3) -> View {
         let near = |p: Vec3| p.distance_squared(eye) <= 128. * 128.;
         View {
             cabinets: self
-                .protocols
-                .cabinets
-                .iter()
-                .copied()
-                .filter(|c| near(c.center()))
+                .protocol_spaces(eye)
+                .filter(|c| {
+                    ((eye - c.center()).abs() - c.half())
+                        .max(Vec3::ZERO)
+                        .length_squared()
+                        <= 128. * 128.
+                })
                 .collect(),
             loading: self
                 .protocols
@@ -128,7 +163,8 @@ impl Core {
             cell: cell.to_array(),
             owner,
             enabled: true,
-            size: [16, 8, 16],
+            size: [protocol_core::MIN_SIZE; 3],
+            village: false,
         });
         self.simulation.request_save(true);
         Ok(())
@@ -169,7 +205,7 @@ impl Core {
                 }
                 if let Action::Resize(_, axis, size) = action {
                     if !(protocol_core::MIN_SIZE..=protocol_core::MAX_SIZE).contains(&size)
-                        || size % 2 != 0
+                        || !size.is_power_of_two()
                     {
                         return Err("Invalid cabinet dimension".into());
                     }
@@ -189,7 +225,7 @@ impl Core {
                 self.simulation.request_save(true);
             }
             Action::Reload { slot, weapon } => {
-                if !self.protocols.cabinets.iter().any(|c| c.covers(eye))
+                if !self.can_reload_at(eye)
                     || self.protocols.loading.contains_key(&id)
                     || p.input.selected != slot
                     || slot >= p.view.inventory.visible
@@ -247,11 +283,7 @@ impl Core {
             || p.sleep_blocked()
             || p.weapon.binding.is_some()
             || p.crossbow_drag.is_some()
-            || !self
-                .protocols
-                .cabinets
-                .iter()
-                .any(|c| c.covers(p.view.position.into()))
+            || !self.can_reload_at(p.view.position.into())
         {
             return false;
         }
