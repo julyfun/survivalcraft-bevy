@@ -17,8 +17,7 @@ use sc_ui_hud::{edit_ui, messages_ui, player_input, survival_hud, ui};
 use sc_world::{
     protocol::Intent,
     protocol_core::{self, Action, Cabinet},
-    weapon_editor::{self, Instruction},
-    world_rules::Mode,
+    weapon_editor::Instruction,
 };
 
 pub const LOCALES: (&str, &str) = (
@@ -57,54 +56,29 @@ struct Controls {
     hint: f32,
 }
 
-#[derive(Component, Clone, Copy, PartialEq)]
-enum Control {
-    Reload,
-    Hint,
-    Pack,
-}
+#[derive(Component)]
+struct ReloadButton;
 
-fn nearest(client: &Client) -> Option<Cabinet> {
-    let eye = client.avatar?.eye;
-    client
-        .protocols
-        .cabinets
-        .iter()
-        .copied()
-        .filter(|c| c.accessible(client.id, eye))
-        .min_by_key(|c| {
-            (
-                c.owner != client.id,
-                (eye.distance_squared(c.origin()) * 100.) as i32,
-            )
-        })
-}
-fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Controls) {
-    if game.map_open || !survival_hud::available(game) || (kind == Control::Pack && !game.playing) {
+#[derive(Component)]
+struct ReloadHint;
+
+fn reload(game: &Session, client: &mut Client, controls: &mut Controls) {
+    if game.map_open
+        || !survival_hud::available(game)
+        || !client.reload_key(game)
+        || client.protocols.progress(client.id).is_some()
+    {
         return;
     }
-    let action = match kind {
-        Control::Pack => match nearest(client) {
-            Some(c) if c.owner == client.id => Action::Remove(c.cell),
-            _ => Action::Place,
-        },
-        Control::Hint => return,
-        Control::Reload => {
-            if !client.reload_key(game) || client.protocols.progress(client.id).is_some() {
-                return;
-            }
-            let held = game.inventory.slot(game.selected);
-            if protocol_core::plan(&game.inventory, held).is_err() {
-                controls.hint = 1.2;
-                return;
-            }
-            Action::Reload {
-                slot: game.selected as u8,
-                weapon: held.value,
-            }
-        }
-    };
-    client.queue(Intent::ProtocolCore(action));
+    let held = game.inventory.slot(game.selected);
+    if protocol_core::plan(&game.inventory, held).is_err() {
+        controls.hint = 1.2;
+        return;
+    }
+    client.queue(Intent::ProtocolCore(Action::Reload {
+        slot: game.selected as u8,
+        weapon: held.value,
+    }));
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -127,7 +101,7 @@ impl Dialogs<'_> {
 fn keyboard(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     game: Res<Session>,
-    mut client: ResMut<Client>,
+    client: Res<Client>,
     mut controls: ResMut<Controls>,
     dialogs: Dialogs,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
@@ -142,10 +116,6 @@ fn keyboard(
         return;
     }
     controls.reload = client.reload_key(&game) && keys.clear_just_pressed(KeyCode::KeyR);
-    if game.playing && game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB)
-    {
-        act(Control::Pack, &game, &mut client, &mut controls);
-    }
 }
 
 // Consume the key before mount, resolve the selected weapon after hotbar input.
@@ -156,11 +126,11 @@ fn dispatch(
     editor: Res<edit_ui::State>,
 ) {
     if std::mem::take(&mut controls.reload) && !editor.blocks() {
-        act(Control::Reload, &game, &mut client, &mut controls);
+        reload(&game, &mut client, &mut controls);
     }
 }
 
-fn hide(mut buttons: Query<&mut Node, With<Control>>) {
+fn hide(mut buttons: Query<&mut Node, With<ReloadButton>>) {
     for mut node in &mut buttons {
         node.reborrow()
             .map_unchanged(|n| &mut n.display)
@@ -169,18 +139,14 @@ fn hide(mut buttons: Query<&mut Node, With<Control>>) {
 }
 
 fn click(
-    event: On<Activate>,
-    buttons: Query<&Control>,
+    _: On<Activate>,
     game: Res<Session>,
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
     dialogs: Dialogs,
 ) {
-    if dialogs.blocks() {
-        return;
-    }
-    if let Ok(&kind) = buttons.get(event.entity) {
-        act(kind, &game, &mut client, &mut controls)
+    if !dialogs.blocks() {
+        reload(&game, &mut client, &mut controls);
     }
 }
 
@@ -207,139 +173,87 @@ fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
 ) {
-    let reload = survival_hud::right_button(
+    survival_hud::right_button(
         &mut commands,
         event.entity,
         &assets,
         survival_hud::ControlLabel::Fixed("protocol-reload", "protocol-touch"),
         reload_icon(&assets),
     )
-    .insert(Control::Reload)
+    .insert(ReloadButton)
     .observe(click)
-    .id();
-    let caption = || (ui::label("", 13.), TextOutline::with_shadow());
-    commands
-        .spawn((
-            Control::Hint,
-            ChildOf(reload),
-            Pickable::IGNORE,
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(30.),
-                right: px(68.),
-                display: Display::None,
-                ..default()
-            },
-        ))
-        .with_child(caption());
-    commands
-        .spawn((
-            Control::Pack,
-            ChildOf(event.entity),
-            Button,
-            Node {
-                display: Display::None,
-                padding: UiRect::all(px(4.)),
-                ..default()
-            },
-        ))
-        .observe(click)
-        .with_child(caption());
+    .with_child((
+        ReloadHint,
+        ui::label("", 13.),
+        TextOutline::with_shadow(),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(30.),
+            right: px(68.),
+            display: Display::None,
+            ..default()
+        },
+    ));
 }
 
 fn show_reload_button(game: &Session, client: &Client) -> bool {
     game.held().is_some_and(|v| v & 1023 == 212) && client.reload_key(game)
 }
 
-type Buttons<'w, 's> = Query<
+type HintText<'w, 's> = Single<
     'w,
     's,
-    (
-        &'static Control,
-        &'static mut Node,
-        &'static Children,
-        Option<&'static mut survival_hud::PanelChecked>,
-    ),
+    (&'static mut Node, &'static mut Text),
+    (With<ReloadHint>, Without<ReloadButton>),
 >;
+
 #[allow(clippy::too_many_arguments)]
 fn hud(
     game: Res<Session>,
     client: Res<Client>,
     mut controls: ResMut<Controls>,
     locale: Res<I18n>,
-    mut buttons: Buttons,
-    mut labels: Query<&mut Text>,
+    mut button: Single<(&mut Node, &mut survival_hud::PanelChecked), With<ReloadButton>>,
+    mut hint: HintText,
     time: Res<Time>,
     editor: Res<edit_ui::State>,
 ) {
-    let show = !editor.blocks() && !game.map_open && survival_hud::available(&game);
-    let pack = show && game.playing && game.rules.mode != Mode::Adventure;
-    let near = nearest(&client);
-    let text = |k| locale.text(k);
-    let loading = client.protocols.progress(client.id).is_some();
-    let held = game.inventory.slot(game.selected);
-    let show_reload = show && show_reload_button(&game, &client);
     controls.hint = (controls.hint - time.delta_secs()).max(0.);
-    for (kind, mut node, children, checked) in &mut buttons {
-        let caption = match kind {
-            Control::Reload if show_reload => {
-                if let Some(mut checked) = checked {
-                    checked
-                        .reborrow()
-                        .map_unchanged(|c| &mut c.0)
-                        .set_if_neq(loading);
-                }
-                String::new()
-            }
-            Control::Hint
-                if show_reload
-                    && controls.hint > 0.
-                    && !loading
-                    && let Err(step) = protocol_core::plan(&game.inventory, held)
-                    && step != Instruction::Ready =>
-            {
-                let hint = match step {
-                    Instruction::Ready => "protocol-weapon",
-                    Instruction::LoadArrow => "ui-shot-load-arrow",
-                    Instruction::LoadBolt | Instruction::Pull => "ui-shot-load-bolt",
-                    Instruction::LoadPowder => "ui-shot-load-powder",
-                    Instruction::LoadWad => "protocol-wad",
-                    Instruction::LoadBullet => "protocol-bullet",
-                };
-                text(hint)
-            }
-            Control::Pack if pack && near.is_some_and(|c| c.owner == client.id) => {
-                format!("{} (B)", text("protocol-remove"))
-            }
-            Control::Pack
-                if pack
-                    && weapon_editor::supported(held.value)
-                    && !client
-                        .protocols
-                        .cabinets
-                        .iter()
-                        .any(|c| !c.village && (c.owner == client.id || c.owner == 0)) =>
-            {
-                format!("{} (B)", text("protocol-place"))
-            }
-            _ => {
-                node.reborrow()
-                    .map_unchanged(|n| &mut n.display)
-                    .set_if_neq(Display::None);
-                continue;
-            }
-        };
-        node.reborrow()
-            .map_unchanged(|n| &mut n.display)
-            .set_if_neq(Display::Flex);
-        if !caption.is_empty() {
-            for &child in children {
-                if let Ok(mut label) = labels.get_mut(child) {
-                    sc_i18n::native_fonts::set_text(&mut label, &caption)
-                }
-            }
+    let show = !editor.blocks()
+        && !game.map_open
+        && survival_hud::available(&game)
+        && show_reload_button(&game, &client);
+    button
+        .0
+        .reborrow()
+        .map_unchanged(|n| &mut n.display)
+        .set_if_neq(if show { Display::Flex } else { Display::None });
+    let loading = client.protocols.progress(client.id).is_some();
+    button
+        .1
+        .reborrow()
+        .map_unchanged(|c| &mut c.0)
+        .set_if_neq(loading);
+    let message = if show && controls.hint > 0. && !loading {
+        match protocol_core::plan(&game.inventory, game.inventory.slot(game.selected)) {
+            Err(Instruction::LoadPowder) => Some("ui-shot-load-powder"),
+            Err(Instruction::LoadWad) => Some("protocol-wad"),
+            Err(Instruction::LoadBullet) => Some("protocol-bullet"),
+            _ => None,
         }
-    }
+    } else {
+        None
+    };
+    let display = if let Some(key) = message {
+        sc_i18n::native_fonts::set_text(&mut hint.1, &locale.text(key));
+        Display::Flex
+    } else {
+        Display::None
+    };
+    hint.0
+        .reborrow()
+        .map_unchanged(|n| &mut n.display)
+        .set_if_neq(display);
 }
 
 #[test]

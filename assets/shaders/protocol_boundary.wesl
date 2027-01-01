@@ -34,8 +34,8 @@ fn fragment(input: VertexOutput) -> FragmentOutput {
     let glow = exp(-dst*9.);
     let sharp = 1.-smoothstep(0.006,0.02+fwidth(dst),dst);
     let color = mix(vec3<f32>(0.05,0.50,0.68),vec3<f32>(0.65,0.85,0.92),max(icon,0.25*sharp));
-    let alpha = 0.014 + fade*line*0.055 + near*0.008 + icon*0.27 + 0.08*glow + sharp*0.32;
+    let alpha = 0.028 + fade*line*0.15 + near*0.018 + icon*0.42 + 0.12*glow + sharp*0.46;
     var out: FragmentOutput;
-    out.color=vec4<f32>(color,min(0.5,alpha));
+    out.color=vec4<f32>(color,min(0.65,alpha));
     return out;
 }
