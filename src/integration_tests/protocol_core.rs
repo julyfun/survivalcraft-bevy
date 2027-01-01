@@ -138,7 +138,7 @@ fn reload_uses_first_compatible_hotbar_then_backpack_stack() {
 }
 
 #[test]
-fn staged_load_and_cancellation() {
+fn quick_load_and_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = world(dir.path());
     core.start_protocol_range().unwrap();
@@ -146,7 +146,6 @@ fn staged_load_and_cancellation() {
     let bag = core.player(id).unwrap().view.inventory;
     let partial = bag.slot(3);
     let load = protocol_core::plan(bag, partial).unwrap();
-    assert_eq!(load.ticks, 20);
     assert_eq!(load.sources.len(), 2);
     let mut missing = bag.clone();
     let wad = missing.slots.iter().position(|s| s.value == 205).unwrap();
@@ -181,9 +180,12 @@ fn staged_load_and_cancellation() {
     assert_eq!(clicks(&core), 0);
     core.command(id, 4, 9, input(3)).unwrap();
     core.command(id, 5, 9, reload).unwrap();
-    for _ in 0..20 {
+    for _ in 1..protocol_core::RELOAD_TICKS {
         core.step()
     }
+    assert_eq!(clicks(&core), 0);
+    assert_eq!(core.player(id).unwrap().view.inventory.slot(3), partial);
+    core.step();
     let bag = core.player(id).unwrap().view.inventory;
     assert_eq!(bag.count(205), 23);
     assert_eq!(bag.count(109), 24);

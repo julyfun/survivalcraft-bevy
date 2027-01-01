@@ -10,7 +10,7 @@ use crate::{
 use bevy::math::{IVec3, Vec3};
 use sc_world::{
     protocol::PlayerId,
-    protocol_core::{self, Action, CABINET, Cabinet, View},
+    protocol_core::{self, Action, CABINET, Cabinet, RELOAD_TICKS, View},
     terrain::key,
     world_rules::Mode,
 };
@@ -33,7 +33,6 @@ pub(crate) struct Reload {
     slot: usize,
     weapon: u32,
     start: u64,
-    duration: u64,
 }
 
 impl Core {
@@ -99,7 +98,7 @@ impl Core {
                     self.player(**id)
                         .is_some_and(|p| near(p.view.position.into()))
                 })
-                .map(|(&id, r)| (id, (self.tick() - r.start) as f32 / r.duration as f32))
+                .map(|(&id, r)| (id, (self.tick() - r.start) as f32 / RELOAD_TICKS as f32))
                 .collect(),
         }
     }
@@ -200,7 +199,7 @@ impl Core {
                 if held.value != weapon {
                     return Err("Weapon changed".into());
                 }
-                let load = protocol_core::plan(p.view.inventory, held)
+                protocol_core::plan(p.view.inventory, held)
                     .map_err(|_| "Missing ammunition")?;
                 self.protocols.loading.insert(
                     id,
@@ -208,7 +207,6 @@ impl Core {
                         slot,
                         weapon,
                         start: self.tick(),
-                        duration: load.ticks,
                     },
                 );
             }
@@ -255,7 +253,7 @@ impl Core {
         {
             return false;
         }
-        if self.tick() - r.start < r.duration {
+        if self.tick() - r.start < RELOAD_TICKS {
             return true;
         }
         // Nothing is reserved. Recheck every ingredient before committing the transaction.

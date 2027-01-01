@@ -44,8 +44,7 @@ def models(name, wanted):
 
 
 def build():
-    weapons = dict(models("draw-models24", [191, 192, 200, 212, 192 | (5 << 14)]))
-    weapons.update(models("weapon-draw24", [200 | (15 << 14)]))
+    weapons = dict(models("draw-models24", [191, 200, 212]))
 
     def texture(name):
         path = ROOT / f"assets/imported/Textures/{name}.png"

@@ -36,9 +36,9 @@ const carries = [
   ['贴肩前指', '枪口起伏小，便于跟踪，步伐的力度感较弱。'],
 ]
 const loads = [
-  ['侧翻压入', '横置后分段压入，左侧占用较多。'],
-  ['立起回落', '枪口抬高，装填点清楚，容易遮挡准星。'],
-  ['近身短推', '向内收枪再送回，动作紧凑，手部细节较密。'],
+  ['侧转快拉', '向内一拧，拉回后弹正。枪身横移较多。'],
+  ['短促上挑', '枪口上挑后压回，短暂靠近准星。'],
+  ['直线短拉', '贴着瞄准线短拉，侧面动作较小。'],
 ]
 const abc = 'ABC',
   choices = [0, 1, 2]
@@ -128,7 +128,6 @@ function walk(d) {
 }
 function movement() {
   const variants = state.running ? carries : loads
-  const other = ['正向装填', '横置装填', '小幅倾斜']
   return (
     title(
       '持枪动作',
@@ -140,12 +139,12 @@ function movement() {
         '<div class="line"><h3><b style="color:var(--tone)">' +
         abc[i] +
         '　</b>' +
-        (state.running || !state.weapon ? variants[i][0] : other[i]) +
+        variants[i][0] +
         '</h3></div>' +
         frame('motion', i, '第一人称', crosshair) +
         frame('motion', i + 3, '第三人称') +
         '<p>' +
-        (state.running || !state.weapon ? variants[i][1] : '') +
+        variants[i][1] +
         '</p>',
     ) +
     '<div class="row"><button id="restart">重播</button><input id="seek" aria-label="动作时间" type="range" min="0" max="1000"><div class="time" id="clock"></div>' +
@@ -175,8 +174,8 @@ function symbols() {
         ['可装填', '进行中', '缺料'][i],
         hud(
           state.icon,
-          ['上膛 [R]', '压棉塞', '缺少棉团'][i],
-          ['霰弹 ×12', '0.62 / 1.40 s', '上膛 [R]'][i],
+          ['上膛 [R]', '上膛中', '缺少棉团'][i],
+          ['霰弹 ×12', '0.15 / 0.33 s', '上膛 [R]'][i],
           i === 1 ? 44 : 0,
         ),
       ),

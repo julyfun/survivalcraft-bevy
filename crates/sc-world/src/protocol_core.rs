@@ -14,6 +14,7 @@ pub fn is_cabinet(value: u32) -> bool {
 }
 pub const MIN_SIZE: u8 = 4;
 pub const MAX_SIZE: u8 = 32;
+pub const RELOAD_TICKS: u64 = 10;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Action {
     Place,
@@ -64,7 +65,6 @@ impl View {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Load {
     pub loaded: u32,
-    pub ticks: u64,
     pub sources: Vec<usize>,
 }
 
@@ -72,14 +72,13 @@ pub struct Load {
 pub fn plan(inventory: &Inventory, mut weapon: Slot) -> Result<Load, Instruction> {
     use Instruction::*;
     let mut sources = Vec::new();
-    let mut ticks = 0;
+    let original = weapon.value;
     loop {
         let step = weapon_editor::instruction(weapon.value);
         match step {
-            Ready if ticks > 0 => {
+            Ready if weapon.value != original => {
                 return Ok(Load {
                     loaded: weapon.value,
-                    ticks,
                     sources,
                 });
             }
@@ -90,7 +89,6 @@ pub fn plan(inventory: &Inventory, mut weapon: Slot) -> Result<Load, Instruction
                     weapon_editor::CrossbowAction::Pull(15),
                 )
                 .map_err(|_| Pull)?;
-                ticks += 18;
             }
             _ => {
                 let (index, value) = (0..usize::from(inventory.visible))
@@ -106,7 +104,6 @@ pub fn plan(inventory: &Inventory, mut weapon: Slot) -> Result<Load, Instruction
                     .ok_or(step)?;
                 weapon.value = value;
                 sources.push(index);
-                ticks += if step == LoadArrow { 12 } else { 10 };
             }
         }
     }

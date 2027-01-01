@@ -2831,14 +2831,10 @@ pub fn avatars(
         if let Some(target) = targets.get_mut(&id)
             && (id != client.id || local.is_some())
         {
-            let pose = crate::bridge::reload_pose(target.held, progress);
-            target.aim_hand = 1.25 * pose.turn - 0.13 * pose.press;
-            target.hand_offset = [-0.14 * pose.turn, 0.08 * pose.turn, -0.12 * pose.push];
-            target.hand_rotation = [
-                -0.97 * pose.turn,
-                0.52 * pose.turn,
-                -0.43 * pose.turn + 0.16 * pose.press,
-            ];
+            let (turn, pull) = crate::bridge::reload_pose(progress);
+            target.aim_hand = 0.82 * turn;
+            target.hand_offset = [-0.07 * turn, 0.04 * turn, 0.11 * pull];
+            target.hand_rotation = [-0.68 * turn, 0.27 * turn, -0.42 * turn];
         }
     }
     for target in targets.values_mut() {

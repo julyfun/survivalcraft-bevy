@@ -508,17 +508,13 @@ fn gun_carry(client: &Client, bob: Transform, dt: f32) -> Transform {
         ))
 }
 
-fn reload_motion(pose: &sc_client::bridge::ReloadPose) -> Transform {
-    Transform::from_xyz(
-        -0.28 * pose.turn,
-        0.09 * pose.turn - 0.046 * pose.press,
-        0.04 * pose.turn - 0.12 * pose.push,
-    )
-    .with_rotation(Quat::from_euler(
+fn reload_motion(progress: f32) -> Transform {
+    let (turn, pull) = sc_client::bridge::reload_pose(progress);
+    Transform::from_xyz(-0.12 * turn, 0.05 * turn, 0.14 * pull).with_rotation(Quat::from_euler(
         EulerRot::YXZ,
-        1.12 * pose.turn,
-        -0.22 * pose.turn - 0.086 * pose.press,
-        -0.48 * pose.turn + 0.18 * pose.press,
+        0.32 * turn,
+        -0.12 * pull,
+        -0.45 * turn,
     ))
 }
 
@@ -708,11 +704,9 @@ pub fn update(
         let blend = (10. * dt).clamp(0., 1.);
         aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
-        let reload = client.reload_progress(&game).map(|t| sc_client::bridge::reload_pose(v, t));
-        let gun = v & 1023 == 212;
-        let bob = if let Some(pose) = &reload {
-            reload_motion(pose)
-        } else if gun && aim.is_none() {
+        let bob = if let Some(t) = client.reload_progress(&game) {
+            reload_motion(t)
+        } else if v & 1023 == 212 && aim.is_none() {
             gun_carry(&client, bob, dt)
         } else {
             bob
@@ -746,14 +740,6 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
-        if gun && let Some(pose) = reload {
-            // Follow the muzzle in the baked first-person mesh, including aim recovery.
-            let muzzle = local.transform_point(Vec3::new(0.6, -0.08, -1.));
-            let grip = muzzle + Vec3::new(-0.21, -0.19, 0.07) * (1. - pose.press);
-            let rest = Vec3::new(-0.51, -0.7, -0.34);
-            *hand.0 = lag * forearm(rest.lerp(grip, pose.turn), Vec3::new(-0.53, -0.67, -0.1));
-            *hand.1 = Visibility::Visible;
-        }
         *held.1 = lag * local;
     } else {
         *held.2 = Visibility::Hidden;
