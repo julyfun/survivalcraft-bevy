@@ -3,7 +3,7 @@ mod shadow;
 
 use sc_client::{
     Session,
-    client::{AvatarAngles, AvatarPose, Client, PlayerAvatar},
+    client::{AvatarAngles, AvatarPose, Client, Gait, PlayerAvatar},
 };
 use crate::{air_fog_view::Uniform, item_lighting::ModelLight};
 use sc_world::clothing;
@@ -1059,18 +1059,37 @@ fn leg_pose(
     fold: f32,
     reach: f32,
     lift: f32,
+    gait: Gait,
 ) -> [Transform; 2] {
     let origin = PELVIS + Vec3::X * (side * LEG_X);
     let air = a.vertical.abs();
-    let swing = side * a.leg * (1. - a.seated) * (1. - air);
-    let split = side * 0.38 * a.vertical;
-    let standing = Quat::from_rotation_x(-swing * a.travel.y + 0.75 * a.seated + split)
-        * Quat::from_rotation_z(side * ((a.leg * a.travel.x).max(0.) * 0.56 + 0.5 * a.seated));
     let knee = origin.with_y(KNEE);
+    let (wave, beat) = a.phase.sin_cos();
     let recovery = (side * (a.phase + 0.4).cos()).max(0.);
-    let support = (-side * a.phase.cos()).max(0.);
-    let flex = (0.18 + 0.49 * a.stride) * recovery * a.stride + 0.36 * support * a.stride.powi(2);
-    let flex = flex.lerp(0.35, air) * (1. - a.seated) * (1. - fold);
+    let support = (-side * beat).max(0.);
+    // Land with a straighter leg, then flex the knee as the hips pass the foot.
+    let compression = support * support * (1. - 0.72 * side * wave);
+    let flex = a.stride
+        * (gait.sample([0.40, 0.44, 0.67, 0.83]) * recovery
+            + gait.sample([0.073, 0.12, 0.44, 0.48]) * compression);
+    let flex = flex
+        .lerp(0.35, air)
+        .lerp(0.15 + 0.055 * side * beat, a.flight)
+        * (1. - a.seated)
+        * (1. - fold);
+
+    // While planted, the sole must travel backwards by the distance covered by the hips.
+    let contact = gait.contact(support) * a.stride * (1. - air);
+    let reach_z = side * wave.asin() * gait.length() / std::f32::consts::TAU;
+    let planted = (reach_z / (PELVIS.y * flex.cos())).clamp(-1., 1.).asin();
+    let swing = (side * wave * gait.swing()).lerp(planted, contact)
+        * a.stride
+        * (1. - a.seated)
+        * (1. - air);
+    let pitch = -swing * a.travel.y + 0.75 * a.seated + side * 0.38 * a.vertical;
+    let spread = swing * a.travel.x + side * 0.5 * a.seated - hip.x * contact / PELVIS.y;
+    let standing = Quat::from_rotation_x(pitch.lerp(0.14 * side + 0.04 * wave - 0.09, a.flight))
+        * Quat::from_rotation_z(spread.lerp(side * 0.09, a.flight));
     let swing = standing.slerp(Quat::IDENTITY, fold);
     let upper_swing = swing * Quat::from_rotation_x(flex);
     let lower_swing = swing * Quat::from_rotation_x(-flex);
@@ -1141,19 +1160,30 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
     use std::f32::consts::{PI, TAU};
     let fold = sc_world::locomotion::crouch_weight(a.crouch);
     let motion = a.stride * fold;
-    let shift = a.phase.cos() * a.stride;
+    let gait = Gait::at(a.speed);
+    let (wave, beat) = a.phase.sin_cos();
+    let shift = beat * a.stride;
     let bounce = shift * shift;
-    let run = a.stride.powi(2) * (1. - fold);
-    let lift = (0.04 * a.phase.sin().powi(2) - 0.022) * run;
+    let ground = a.stride * (1. - fold);
+    let lift = (gait.sample([0.008, -0.004, 0.04, 0.079]) * wave * wave
+        - gait.sample([0.004, 0.009, 0.022, 0.034]))
+        * ground;
     let hip =
         sc_world::slash::hip(fold) + Vec3::new((-0.018f32).lerp(0.028, fold) * shift, lift, 0.);
     let slash = a.slash;
     let work = a.dig * (1. - slash.weight);
-    let lean = 0.14 * run * a.travel.y - 0.18 * work * (1. - fold);
-    // Drive shoulders and arms from the same instantaneous stride as the legs.
-    let cycle = a.leg * a.travel.y * (1. - a.vertical.abs());
+    let flight = a.flight * (1. - a.aim_weight) * (1. - slash.weight);
+    let fly = |hover: f32, cruise: f32, glide: f32| {
+        let t = (a.speed / 8.).min(2.);
+        hover.lerp(cruise, t.min(1.)).lerp(glide, (t - 1.).max(0.))
+    };
+    let tilt = flight * (fly(0.06, 0.54, 1.14) + 0.025 * beat);
+    let lean =
+        gait.sample([0.028, 0.052, 0.14, 0.30]) * ground * a.travel.y - 0.18 * work * (1. - fold);
+    let cycle = gait.swing() * wave * a.stride * a.travel.y * (1. - a.vertical.abs());
     let aim = if stock.is_some() { a.aim_weight } else { 0. };
-    let twist = Quat::from_rotation_y((0.17 * cycle + 0.24 * work).lerp(-0.82, aim))
+    let turn = gait.sample([0.17, 0.25, 0.17, 0.25]) * cycle + 0.032 * flight * wave;
+    let twist = Quat::from_rotation_y((turn + 0.24 * work).lerp(-0.82, aim))
         .slerp(Quat::from_rotation_y(slash.turn), slash.weight);
     let body = joint(
         PELVIS,
@@ -1167,7 +1197,7 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
         neck,
         body.transform_point(neck),
         Quat::from_rotation_y(a.head.x + nod * shift)
-            * Quat::from_rotation_x(a.head.y + nod * bounce),
+            * Quat::from_rotation_x(a.head.y + nod * bounce + 0.68 * tilt),
         Vec3::ONE,
     );
     let wrist = Vec3::NEG_Y * WRIST;
@@ -1195,7 +1225,7 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
             } else {
                 2. * step * step * (3. - 2. * step) - 1.
             } * a.stride;
-            let legs = leg_pose(a, hip, side, fold, reach, lift);
+            let legs = leg_pose(a, hip, side, fold, reach, lift, gait);
             if let Some((_, weapon)) = gun {
                 let anchor = if side < 0. {
                     Vec3::new(0., -0.09, (-0.44f32).lerp(-0.15, aim))
@@ -1211,13 +1241,16 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
             } else {
                 target
             };
-            let swing = free * (1. - fold) * (1. - work);
+            let swing = free * (1. - work);
             let pump = side * cycle;
-            let bend = swing * run * (1. - a.vertical.abs());
-            let pitch =
-                hand.x - 13f32.to_radians() * reach * fold + 0.75 * swing * pump - 0.38 * bend;
+            let bend = swing * ground * (1. - a.vertical.abs());
+            let pitch = hand.x - 13f32.to_radians() * reach * fold
+                + gait.sample([0.75, 0.97, 0.75, 1.05]) * swing * pump * (1. - fold)
+                - gait.sample([0.077, 0.105, 0.38, 0.43]) * bend
+                + (fly(-0.06, -0.50, -0.27) + 0.05 * side * wave) * flight * swing;
             let yaw = hand.y + side * 0.16 * bend;
-            let rotation = twist * Quat::from_euler(EulerRot::YXZ, yaw, pitch, hand.z);
+            let roll = hand.z + side * (fly(0.23, 0.32, 1.12) + 0.05 * beat) * flight * swing;
+            let rotation = twist * Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
             let strike = if side > 0. {
                 Quat::from_rotation_y(slash.yaw) * Quat::from_rotation_x(PI * 0.5 + slash.pitch)
             } else {
@@ -1231,7 +1264,11 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
                 Vec3::new(1., arm_scale(fold), 1.),
             );
             let elbow = mirrored(ELBOW, side);
-            let flex = bend * (1.15 + 0.35 * pump) * (1. - slash.weight);
+            let flex = (bend
+                * (gait.sample([0.233, 0.32, 1.15, 1.29])
+                    + gait.sample([0.07, 0.07, 0.35, 0.35]) * pump)
+                + flight * swing * (0.29 + 0.07 * beat))
+                * (1. - slash.weight);
             let forearm = joint(
                 elbow,
                 arm.transform_point(elbow),
@@ -1251,14 +1288,28 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
             Vec3::ONE,
         )
     };
-    move |bone| match bone {
-        Bone::Body => body,
-        Bone::Head => head,
-        Bone::Arm(i) => limbs[i].0[0],
-        Bone::Forearm(i) => limbs[i].0[1],
-        Bone::Thigh(i) => limbs[i].1[0],
-        Bone::Shin(i) => limbs[i].1[1],
-        Bone::Grip => grip,
+    // Compensate the height of the planted boot without moving the player or camera.
+    let shin = limbs[usize::from(beat < 0.)].1[1];
+    let boot = Vec3::new(LEG_X * -beat.signum(), 0., PELVIS.z);
+    let sole_y = shin.transform_point(boot).y - 0.09 * (shin.rotation * Vec3::Z).y.abs();
+    let plant = gait.contact(beat.abs()) * ground * (1. - a.vertical.abs()) * (1. - a.seated);
+    let offset = Vec3::new(0., 0.045 * flight * wave - sole_y * plant, 0.2 * tilt.sin());
+    let root = joint(
+        PELVIS,
+        PELVIS + offset,
+        Quat::from_euler(EulerRot::XYZ, -tilt, 0., 0.035 * flight * wave),
+        Vec3::ONE,
+    );
+    move |bone| {
+        root * match bone {
+            Bone::Body => body,
+            Bone::Head => head,
+            Bone::Arm(i) => limbs[i].0[0],
+            Bone::Forearm(i) => limbs[i].0[1],
+            Bone::Thigh(i) => limbs[i].1[0],
+            Bone::Shin(i) => limbs[i].1[1],
+            Bone::Grip => grip,
+        }
     }
 }
 
@@ -1357,11 +1408,61 @@ mod tests {
     use sc_world::catalog::InHand;
 
     #[test]
+    fn planted_boot_counters_forward_motion_through_all_four_gaits() {
+        use std::f32::consts::{PI, TAU};
+        for speed in [0.8, 1.7, 2.45, 3.1, 4.6, 20.] {
+            let gait = Gait::at(speed);
+            for i in 0..2 {
+                let side = if i == 0 { -1. } else { 1. };
+                let boot = Vec3::new(side * LEG_X, 0., PELVIS.z);
+                for frame in -30..=30 {
+                    let t = frame as f32 * 0.04;
+                    if gait.contact(t.cos()) < 1. {
+                        continue;
+                    }
+                    let angles = AvatarAngles {
+                        speed,
+                        stride: 1.,
+                        phase: t + PI * i as f32,
+                        travel: Vec2::NEG_Y,
+                        ..default()
+                    };
+                    let pose = rig_pose(&angles, None);
+                    let shin = pose(Bone::Shin(i));
+                    let center = shin.transform_point(boot) - Vec3::Z * t * gait.length() / TAU;
+                    let bottom = center.y - 0.09 * (shin.rotation * Vec3::Z).y.abs();
+                    assert!(bottom.abs() < 0.001, "speed {speed}, height {bottom}");
+                    assert!(
+                        center.xz().distance(boot.xz()) < 0.006,
+                        "speed {speed}, {center:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn avatar_flight_blends_hover_cruise_and_glide() {
+        for (speed, tilt) in [(0., 0.06), (4., 0.30), (8., 0.54), (16., 1.14), (20., 1.14)] {
+            let a = AvatarAngles {
+                speed,
+                flight: 1.,
+                phase: std::f32::consts::FRAC_PI_2,
+                arm_swing: Vec2::ONE,
+                ..default()
+            };
+            let pose = rig_pose(&a, None);
+            let spine = pose(Bone::Body).rotation * Vec3::Y;
+            assert!(((-spine.z).atan2(spine.y) - tilt).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn running_keeps_elbows_connected_and_swings_opposite_the_legs() {
         for side in [-1., 1.] {
             let angles = AvatarAngles {
                 phase: side * std::f32::consts::FRAC_PI_2,
-                leg: side * 0.62,
+                speed: 3.1,
                 stride: 1.,
                 arm_swing: Vec2::ONE,
                 travel: Vec2::NEG_Y,

@@ -2525,6 +2525,39 @@ impl Client {
 #[derive(Component)]
 pub struct PlayerAvatar(pub PlayerId);
 
+/// Weights for relaxed walk, long walk, run and sprint, in increasing speed order.
+#[derive(Clone, Copy)]
+pub struct Gait(Vec4);
+
+impl Gait {
+    pub fn at(speed: f32) -> Self {
+        let blend = |lo: f32, hi: f32| ((speed - lo) / (hi - lo)).clamp(0., 1.);
+        let long = blend(1.05, 1.65);
+        let run = blend(1.8, 3.05);
+        let sprint = blend(3.2, 4.6);
+        Self(Vec4::new(1. - long, long - run, run - sprint, sprint))
+    }
+
+    pub fn sample(self, values: [f32; 4]) -> f32 {
+        self.0.dot(Vec4::from_array(values))
+    }
+
+    pub fn swing(self) -> f32 {
+        self.sample([0.249, 0.37, 0.62, 0.80])
+    }
+
+    pub fn contact(self, support: f32) -> f32 {
+        let start = self.sample([0., 0.13, 0.56, 0.68]);
+        let t = ((support - start) / 0.28).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    /// Ground distance between successive contacts of the same foot.
+    pub fn length(self) -> f32 {
+        self.sample([0.94, 1.36, 2.17, 2.8])
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct AvatarAngles {
     // Head yaw/pitch and model-space hand rotations. The hand bind maps local +Y to -Z.
@@ -2533,7 +2566,8 @@ pub struct AvatarAngles {
     pub hand2: Vec3,
     pub arm_swing: Vec2,
     pub aim_weight: f32,
-    pub leg: f32,
+    pub speed: f32,
+    pub flight: f32,
     pub travel: Vec2,
     pub slash: sc_world::slash::Pose,
     pub vertical: f32,
@@ -2567,25 +2601,36 @@ impl AvatarAngles {
         }
     }
 
-    fn world(target: AvatarTarget, t: f32, phase: f32, stride: f32, poke: f32, travel: Vec2) -> Self {
+    fn world(
+        target: AvatarTarget,
+        t: f32,
+        phase: f32,
+        speed: f32,
+        poke: f32,
+        travel: Vec2,
+    ) -> Self {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
         if target.dead {
             return Self::default();
         }
-        let spread = 0.15 * if target.flying { 4. } else { 1. };
+        let spread = 0.15;
         let aim = target.aim_hand;
         let weight = (aim / 1.4).clamp(0., 1.);
         let pitch = target.pitch * weight;
         let raise = if target.held != 0 { 0.3 } else { 0. };
         let crouch = target.ground_crouch();
         let fold = locomotion::crouch_weight(crouch);
-        let swing = phase.sin() * stride;
+        let flight = f32::from(target.flying && target.mount.is_none());
+        let stride = f32::from(target.on_foot()) * (speed / 0.45f32.lerp(0.65, fold)).min(1.);
         let gun = target.held & 1023 == 212;
         let arm = |idle: f32, spread: f32, side: f32| {
             let (pitch, spread) = if gun {
                 (0., 0.)
             } else {
-                (idle * (1. - stride), spread.lerp(0.08, stride))
+                (
+                    idle * (1. - stride - flight),
+                    spread.lerp(0.08, stride) * (1. - flight),
+                )
             };
             Vec3::new(
                 pitch.lerp(62f32.to_radians() * (1. - weight), fold),
@@ -2604,7 +2649,7 @@ impl AvatarAngles {
         hand2.x += raise
             + FRAC_PI_2 * crate::bridge::poke_amount(poke)
             + (aim + 0.7 * pitch).clamp(-1.4, 2.2);
-        let free = (1. - weight) * f32::from(target.on_foot());
+        let free = (1. - weight) * f32::from(target.mount.is_none());
         let arm_swing = if gun {
             Vec2::ZERO
         } else {
@@ -2620,7 +2665,8 @@ impl AvatarAngles {
             hand2,
             arm_swing,
             aim_weight: weight,
-            leg: (0.5 + 0.12 * stride) * swing,
+            speed,
+            flight,
             vertical: 0.,
             dig: crate::bridge::poke_amount(poke),
             travel,
@@ -2657,6 +2703,8 @@ impl AvatarAngles {
             hand2: self.hand2.lerp(target.hand2, blend),
             arm_swing: self.arm_swing.lerp(target.arm_swing, blend),
             aim_weight: self.aim_weight.lerp(target.aim_weight, blend),
+            flight: self.flight.lerp(target.flight, blend),
+            stride: self.stride.lerp(target.stride, blend),
             vertical: self.vertical.lerp(target.vertical, blend),
             dig: self.dig.lerp(target.dig, blend),
             seated: self.seated.lerp(target.seated, blend),
@@ -2673,6 +2721,7 @@ fn avatar_time(game_time: f64, id: PlayerId) -> f32 {
 #[derive(Component)]
 pub struct AvatarPose {
     feet: Vec3,
+    pending_step: f32,
     yaw: Quat,
     fall: f32,
     poking: crate::bridge::PokePhase,
@@ -2687,6 +2736,7 @@ impl AvatarPose {
     fn new(target: AvatarTarget, t: f32) -> Self {
         Self {
             feet: target.feet(),
+            pending_step: 0.,
             yaw: Quat::from_rotation_y(target.yaw),
             fall: 0.,
             poking: crate::bridge::PokePhase::new(target.poking),
@@ -2698,7 +2748,14 @@ impl AvatarPose {
         }
     }
 
-    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32, drive: Option<Vec3>) -> Transform {
+    fn advance(
+        &mut self,
+        target: AvatarTarget,
+        dt: f32,
+        t: f32,
+        drive: Option<Vec3>,
+        scale: f32,
+    ) -> Transform {
         use std::f32::consts::TAU;
 
         self.poking.advance(target.poking, dt);
@@ -2718,15 +2775,22 @@ impl AvatarPose {
         } else {
             previous.lerp(next, blend)
         };
-        let step = if !teleported && target.on_foot() {
-            drive.map_or(self.feet - previous, |v| v * dt).with_y(0.)
-        } else {
+        let anchored = teleported || target.dead || target.mount.is_some();
+        let mut step = if anchored {
             Vec3::ZERO
+        } else {
+            drive.map_or(self.feet - previous, |v| v * dt)
         };
+        if !target.flying {
+            step.y = 0.;
+        }
         let distance = step.length();
         let speed = distance / dt.max(0.001);
+        // Blend the stride shape without delaying the distance clock.
+        let pose_speed = self.angles.speed.lerp(speed, blend);
         let facing = Quat::from_rotation_y(target.yaw);
-        if teleported || !target.on_foot() {
+        let moving = step.xz().length() > 0.15 * dt;
+        if anchored || (target.flying && !moving) {
             self.yaw = self.yaw.slerp(facing, blend);
         } else if let Some(swing) = target.slash {
             self.yaw = self
@@ -2734,28 +2798,40 @@ impl AvatarPose {
                 .rotate_towards(Quat::from_rotation_y(swing.yaw), 24. * dt);
         } else if target.aim_hand > 0. || target.poking > 0. {
             self.yaw = self.yaw.rotate_towards(facing, 16. * dt);
-        } else if speed > 0.15 {
+        } else if moving {
             let heading = (-step.x).atan2(-step.z);
             self.yaw = self
                 .yaw
                 .rotate_towards(Quat::from_rotation_y(heading), 11. * dt);
         }
         let fold = locomotion::crouch_weight(target.ground_crouch());
-        // Lengthen the stride as a walk becomes a run.
-        let cycles = (distance * 0.48).min((0.78 + 0.18 * speed).min(1.85) * dt);
-        let crouched = (distance / 0.42).min(1.54 * dt);
-        let phase = (self.angles.phase + TAU * cycles.lerp(crouched, fold)).rem_euclid(TAU);
-        let stride = self
-            .angles
-            .stride
-            .lerp((speed / 5f32.lerp(0.65, fold)).min(1.), blend);
+        let cycles = if anchored || dt == 0. {
+            self.pending_step = 0.;
+            0.
+        } else if target.flying {
+            self.pending_step = 0.;
+            0.46 * dt
+        } else {
+            let length = Gait::at(pose_speed).length().lerp(0.42, fold) * scale;
+            let limit = 20. * dt / (Gait::at(20.).length() * scale);
+            let steps = distance / length + if distance > 0. { self.pending_step } else { 0. };
+            // Interpolated network positions alternate short and long frames. Carry at
+            // most one frame of excess so a steady sprint does not lose ground.
+            self.pending_step = if drive.is_none() {
+                (steps - limit).clamp(0., limit)
+            } else {
+                0.
+            };
+            steps.min(limit)
+        };
+        let phase = (self.angles.phase + TAU * cycles).rem_euclid(TAU);
         self.fall = if target.dead {
             (self.fall + dt * 3.).min(1.)
         } else {
             0.
         };
         let step = (self.yaw.inverse() * step).xz();
-        let travel = if distance > 0. {
+        let travel = if step != Vec2::ZERO {
             self.angles.travel.lerp(step.normalize_or_zero(), blend)
         } else {
             self.angles.travel
@@ -2764,7 +2840,8 @@ impl AvatarPose {
             yaw: self.yaw.to_euler(EulerRot::YXZ).0,
             ..target
         };
-        let mut angles = AvatarAngles::world(facing, t, phase, stride, self.poking.value(), travel);
+        let mut angles = AvatarAngles::world(facing, t, phase, speed, self.poking.value(), travel);
+        angles.speed = pose_speed;
         if target.on_foot() && !teleported && dt > 0. {
             angles.vertical = ((self.feet.y - previous.y) / (4. * dt)).clamp(-1., 1.);
             let free = (1. - fold) * (1. - (target.aim_hand / 1.4).clamp(0., 1.));
@@ -2868,7 +2945,13 @@ pub fn avatars(
                     (target.feet() - pose.feet) / dt.max(0.001)
                 }
             });
-            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0), drive);
+            let next = pose.advance(
+                target,
+                dt,
+                avatar_time(game.game_time, id.0),
+                drive,
+                transform.scale.z,
+            );
             if target.rowing != 0 && !target.dead {
                 pose.angles.row(target.rowing, game.game_time);
             }
@@ -2941,7 +3024,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
         .iter(app.world())
         .find(|(id, _, _)| id.0 == 2)
         .unwrap();
-    assert!(gait.angles.leg.abs() > 0.1);
+    assert!(gait.angles.stride > 0.1);
     assert!((gait.yaw * Vec3::NEG_Z).x > 0.);
     for _ in 0..10 {
         app.update();
@@ -3036,11 +3119,76 @@ fn slow_gun_carry_keeps_arms_still_and_legs_moving() {
     };
     let idle = pose(0., 0.);
     let walk = pose(1.5, 0.4);
-    assert_ne!(idle.leg, walk.leg);
+    assert_ne!(idle.stride, walk.stride);
     assert_eq!(idle.hand1, walk.hand1);
     assert_eq!(idle.hand2, walk.hand2);
     assert_eq!(walk.arm_swing, Vec2::ZERO);
     assert_eq!(pose(1.5, 1.).arm_swing, Vec2::ZERO);
+}
+
+#[test]
+fn avatar_cadence_tracks_distance_in_each_gait_and_caps_at_twenty() {
+    use std::f32::consts::TAU;
+    let target = AvatarTarget::from(&armed_peer());
+    let rate = |speed: f32, scale| {
+        let mut pose = AvatarPose::new(target, 0.);
+        pose.angles.speed = speed;
+        let dt = 1. / 60.;
+        pose.advance(target, dt, 0., Some(Vec3::NEG_Z * speed), scale);
+        pose.angles.phase / (TAU * dt)
+    };
+    for (slow, fast) in [(0.6, 1.), (1.65, 1.8), (3.05, 3.2), (5., 20.)] {
+        assert!((rate(slow, 1.) / slow - rate(fast, 1.) / fast).abs() < 1e-5);
+    }
+    for speed in 1..=200 {
+        let v = speed as f32 * 0.1;
+        assert!(rate(v, 1.) > rate(v - 0.1, 1.));
+    }
+    assert_eq!(rate(20., 1.), rate(25., 1.));
+    assert!((rate(3.1, 0.92) * 0.92 - rate(3.1, 1.)).abs() < 1e-5);
+}
+
+#[test]
+fn avatar_remote_sprint_preserves_distance_between_snapshots() {
+    use std::f32::consts::TAU;
+    let mut target = AvatarTarget::from(&armed_peer());
+    let mut pose = AvatarPose::new(target, 0.);
+    let dt = 1. / 60.;
+    let mut cycles = 0.;
+    for frame in 0..180 {
+        if frame % 2 == 0 {
+            target.eye.z -= 20. / 30.;
+        }
+        let before = pose.angles.phase;
+        pose.advance(target, dt, 0., None, 1.);
+        if frame >= 120 {
+            let step = (pose.angles.phase - before).rem_euclid(TAU) / TAU;
+            assert!(step <= 20. * dt / 2.8 + 1e-5);
+            cycles += step;
+        }
+    }
+    assert!((cycles * 2.8 - 20.).abs() < 0.001);
+}
+
+#[test]
+fn avatar_flight_counts_vertical_speed_and_stops_stepping() {
+    let mut target = AvatarTarget::from(&armed_peer());
+    target.flying = true;
+    target.aim_hand = 0.;
+    target.poking = 0.;
+    let mut pose = AvatarPose::new(target, 0.);
+    target.yaw = 1.;
+    for v in [Vec3::ZERO, Vec3::Y * 8., Vec3::NEG_Z * 16.] {
+        for _ in 0..60 {
+            pose.advance(target, 1. / 60., 0., Some(v), 1.);
+        }
+        assert!((pose.angles.speed - v.length()).abs() < 0.001);
+        assert_eq!(pose.angles.stride, 0.);
+        assert_eq!(pose.angles.flight, 1.);
+        if v.xz() == Vec2::ZERO {
+            assert!(pose.yaw.angle_between(Quat::from_rotation_y(target.yaw)) < 0.002);
+        }
+    }
 }
 
 #[test]
@@ -3053,18 +3201,19 @@ fn avatar_turns_with_travel_and_keeps_idle_heading() {
         let mut target = AvatarTarget::from(&remote);
         let mut pose = AvatarPose::new(target, 0.);
         target.yaw = 2.;
-        pose.advance(target, dt, 0., Some(Vec3::ZERO));
+        pose.advance(target, dt, 0., Some(Vec3::ZERO), 1.);
         assert_eq!(pose.yaw, Quat::IDENTITY);
+        pose.angles.speed = 5.;
         for direction in [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
             for _ in 0..fps / 2 {
                 let old = pose.yaw;
-                pose.advance(target, dt, 0., Some(direction * 5.));
+                pose.advance(target, dt, 0., Some(direction * 5.), 1.);
                 assert!(old.angle_between(pose.yaw) <= 11. * dt + 1e-4);
             }
             assert!((pose.yaw * Vec3::NEG_Z).abs_diff_eq(direction, 1e-4));
         }
         let cycles = pose.angles.phase / std::f32::consts::TAU;
-        assert!((cycles - 0.36).abs() < 0.001);
+        assert!((cycles - (10. / Gait::at(5.).length()).fract()).abs() < 0.001);
     }
 }
 
@@ -3079,7 +3228,7 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     assert!(rest.hand2.x > 1. && rest.hand1.x > 1. && rest.hand1.y < 0.);
 
     remote.health = 0.;
-    pose.advance(AvatarTarget::from(&remote), 0.1, 0., None);
+    pose.advance(AvatarTarget::from(&remote), 0.1, 0., None, 1.);
     assert_eq!(pose.held(), 0);
     assert_eq!(pose.angles.head, Vec2::ZERO);
     assert_eq!(pose.angles.hand1, Vec3::ZERO);
