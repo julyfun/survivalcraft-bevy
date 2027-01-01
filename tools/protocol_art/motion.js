@@ -168,12 +168,6 @@ export function motion(first, state, i) {
     person.body.updateMatrixWorld()
     person.head.position.copy(person.body.localToWorld(V(0, 0.62, 0)))
 
-    for (const side of [-1, 1]) {
-      if (running) leg(person, side, p, rise)
-      const endpoint = side === 1 ? right : left,
-        sh = person.body.localToWorld(V(side * 0.236, 0.481, 0))
-      arm(person[side === 1 ? 'arm1' : 'arm0'], side, endpoint, sh)
-    }
     if (first) {
       cam.position.set(0, 1.505 + 0.6 * rise, 0.197)
       cam.lookAt(view.turn, 1.122 + view.tilt + 0.6 * rise, -0.94)
@@ -185,6 +179,14 @@ export function motion(first, state, i) {
       cam.position.set(Math.sin(az) * r * Math.cos(h), 0.88 + Math.sin(h) * r, -0.18 - Math.cos(az) * r * Math.cos(h))
       cam.lookAt(0, 0.91, -0.18)
       cam.fov = 45
+    }
+    for (const side of [-1, 1]) {
+      if (running) leg(person, side, p, rise)
+      // Keep the first-person sleeve roots behind the camera while the hands follow the grips.
+      const shoulder = first
+        ? cam.localToWorld(V(side * 0.39, -0.32, 0.13))
+        : person.body.localToWorld(V(side * 0.236, 0.481, 0))
+      arm(person[side === 1 ? 'arm1' : 'arm0'], side, side === 1 ? right : left, shoulder)
     }
   }
   return { scene, cam, view, run }
