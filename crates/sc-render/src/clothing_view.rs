@@ -1067,11 +1067,12 @@ fn leg_pose(
     let (wave, beat) = a.phase.sin_cos();
     let recovery = (side * (a.phase + 0.4).cos()).max(0.);
     let support = (-side * beat).max(0.);
-    // Land with a straighter leg, then flex the knee as the hips pass the foot.
-    let compression = support * support * (1. - 0.72 * side * wave);
+    // Release knee compression before toe-off so sole correction doesn't pull
+    // the hips down a second time as the leg extends.
+    let compression = support.powi(4) * (1. - 0.84 * side * wave);
     let flex = a.stride
         * (gait.sample([0.40, 0.44, 0.67, 0.83]) * recovery
-            + gait.sample([0.073, 0.12, 0.44, 0.48]) * compression);
+            + gait.sample([0.073, 0.12, 0.36, 0.42]) * compression);
     let flex = flex
         .lerp(0.35, air)
         .lerp(0.15 + 0.055 * side * beat, a.flight)
@@ -1165,8 +1166,8 @@ fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Tran
     let shift = beat * a.stride;
     let bounce = shift * shift;
     let ground = a.stride * (1. - fold);
-    let lift = (gait.sample([0.008, -0.004, 0.04, 0.079]) * wave * wave
-        - gait.sample([0.004, 0.009, 0.022, 0.034]))
+    let lift = (gait.sample([0.008, -0.004, 0.024, 0.032]) * wave * wave
+        - gait.sample([0.004, 0.009, 0.015, 0.027]))
         * ground;
     let hip =
         sc_world::slash::hip(fold) + Vec3::new((-0.018f32).lerp(0.028, fold) * shift, lift, 0.);
@@ -1406,6 +1407,28 @@ fn capture(
 mod tests {
     use super::*;
     use sc_world::catalog::InHand;
+
+    #[test]
+    fn running_hips_stay_level_through_support_and_toe_off() {
+        use std::f32::consts::TAU;
+        for speed in [3.1, 3.9, 4.6] {
+            let heights = (0..360).map(|frame| {
+                let angles = AvatarAngles {
+                    speed,
+                    stride: 1.,
+                    phase: frame as f32 * TAU / 360.,
+                    travel: Vec2::NEG_Y,
+                    ..default()
+                };
+                rig_pose(&angles, None)(Bone::Body)
+                    .transform_point(PELVIS)
+                    .y
+            });
+            let low = heights.clone().fold(f32::INFINITY, f32::min);
+            let high = heights.fold(f32::NEG_INFINITY, f32::max);
+            assert!(high - low < 0.045, "speed {speed}: {low}..{high}");
+        }
+    }
 
     #[test]
     fn planted_boot_counters_forward_motion_through_all_four_gaits() {

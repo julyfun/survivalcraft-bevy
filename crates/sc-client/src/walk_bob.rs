@@ -118,11 +118,13 @@ pub fn apply(
         return;
     }
     if let Some(motion) = client.prediction.walk_motion(dt) {
+        let run =
+            crate::bridge::run_weight((motion.velocity - motion.standing_velocity).xz().length());
         if animate {
             bob.advance(motion);
         }
         if !external && !scoped {
-            bob.offset = 2. * bob.height;
+            bob.offset = 2f32.lerp(0.8, run) * bob.height;
             transform.translation.y += bob.offset;
         }
     }
