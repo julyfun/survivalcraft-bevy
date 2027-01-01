@@ -57,12 +57,13 @@ impl Core {
                 visible: sc_world::hotbar::MIN_VISIBLE,
                 ..Default::default()
             };
-            for (i, value) in [212, 200, 191, 212 | (1 << 14)].into_iter().enumerate() {
+            for (i, value) in [212, 200, 191, 212 | (1 << 14), 124, 3].into_iter().enumerate() {
                 if !bag.add_slot(i, value, 1) {
-                    return Err("Invalid range weapon".into());
+                    return Err("Invalid range item".into());
                 }
             }
-            for value in [
+            // Leave the last hotbar slot free for bare hands.
+            let supplies = [
                 109,
                 205,
                 214,
@@ -71,8 +72,9 @@ impl Core {
                 192 | (6 << 14),
                 192,
                 192 | (1 << 14),
-            ] {
-                if bag.add(value, 24) != 0 {
+            ];
+            for (i, value) in supplies.into_iter().enumerate() {
+                if !bag.add_slot(sc_world::inventory::HOT_SLOTS + i, value, 24) {
                     return Err("Range supplies exceed inventory capacity".into());
                 }
             }

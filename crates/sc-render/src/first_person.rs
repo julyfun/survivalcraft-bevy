@@ -82,6 +82,8 @@ pub struct FirstPersonCamera;
 #[derive(Component)]
 pub struct Hand;
 #[derive(Component)]
+pub struct SupportHand;
+#[derive(Component)]
 pub struct Held {
     needle: Option<Entity>,
 }
@@ -129,14 +131,14 @@ fn spawn_camera_attachments(
         Transform::IDENTITY,
         RenderLayers::layer(LAYER),
     ));
-    commands.spawn((
+    let arm = || (
         ChildOf(camera),
-        Hand,
-        overlay_mesh(hand_mesh),
-        MeshMaterial3d(hand_material),
+        overlay_mesh(hand_mesh.clone()),
+        MeshMaterial3d(hand_material.clone()),
         Transform::default(),
-        Visibility::Visible,
-    ));
+    );
+    commands.spawn((arm(), Hand, Visibility::Visible));
+    commands.spawn((arm(), SupportHand, Visibility::Hidden));
     commands.spawn((
         ChildOf(camera),
         Held { needle: None },
@@ -459,7 +461,7 @@ fn machete_pose(
     // Grip near the pommel of the shared [-0.40, -0.23] handle so some wood
     // remains visible between the block hand and the blade.
     let handle = resting - Vec3::Y * 0.38;
-    let rest = Vec3::new(0.405, -0.355, -0.69);
+    let rest = Vec3::new(0.39, -0.35, -0.58);
     let cut = Vec3::new(
         0.055 - 0.285 * slash.yaw.sin(),
         -0.265 + 0.21 * slash.pitch,
@@ -480,17 +482,29 @@ fn machete_pose(
         .with_rotation(rotation)
         .with_scale(Vec3::splat(SCALE));
 
-    (blade, forearm(grip, Vec3::new(0.48, -0.63, -0.12)))
+    (blade, forearm(grip, Vec3::new(0.48, -0.63, -0.12), 0.073))
 }
 
-fn forearm(grip: Vec3, elbow: Vec3) -> Transform {
-    const RADIUS: f32 = 0.073;
+fn forearm(grip: Vec3, elbow: Vec3, radius: f32) -> Transform {
     let arm = grip - elbow;
     let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, arm.normalize());
-    let width = (RADIUS * 2.) / 7.874;
-    Transform::from_translation(elbow - rotation * (Vec3::X * RADIUS))
+    let width = (radius * 2.) / 7.874;
+    Transform::from_translation(elbow - rotation * (Vec3::X * radius))
         .with_rotation(rotation)
-        .with_scale(Vec3::new(width, width, (arm.length() + RADIUS) / 27.559))
+        .with_scale(Vec3::new(width, width, (arm.length() + radius) / 27.559))
+}
+
+// Both stocks share the same local axes before the first-person pose is baked.
+fn stock_arms(model: &crate::draw_models::Model, held: Transform) -> (Transform, Transform) {
+    let [pitch, yaw, roll] = model.first_person_rotation.map(f32::to_radians);
+    let stock = held * Transform::from_translation(model.first_person_offset.into())
+        .with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll));
+    let trigger = stock.transform_point(Vec3::new(0., -0.045, 0.16));
+    let support = stock.transform_point(Vec3::new(-0.02, -0.035, -0.14));
+    (
+        forearm(trigger, Vec3::new(0.48, -0.55, -0.12), 0.055),
+        forearm(support, Vec3::new(-0.26, -0.56, -0.14), 0.055),
+    )
 }
 
 fn gun_carry(client: &Client, bob: Transform, dt: f32) -> Transform {
@@ -580,8 +594,8 @@ pub fn update(
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut previous: Local<Option<(Entity, u32, u8, u32)>>,
-    camera: Single<(&Transform, &Player), (Without<Hand>, Without<Held>)>,
-    mut hand: Single<(&mut Transform, &mut Visibility), With<Hand>>,
+    camera: Single<(&Transform, &Player), (Without<Hand>, Without<SupportHand>, Without<Held>)>,
+    mut arms: Query<(&mut Transform, &mut Visibility, Has<Hand>), Or<(With<Hand>, With<SupportHand>)>>,
     mut held: Single<
         (
             Entity,
@@ -591,7 +605,7 @@ pub fn update(
             &mut MeshMaterial3d<crate::air_fog_view::FogMaterial>,
             &mut Held,
         ),
-        Without<Hand>,
+        (Without<Hand>, Without<SupportHand>),
     >,
     mut overlay: ResMut<MiningOverlay>,
 ) {
@@ -639,23 +653,23 @@ pub fn update(
     }).unwrap_or_default();
     let lag = aim_pose.look_lag(camera.rotation, show_model && !loading, dt);
     let bob = bobbing(player, &client);
-    if show_model && (loading || value.is_none()) {
-        *hand.1 = Visibility::Visible;
+    let mut support = None;
+    let mut hand = if show_model && (loading || value.is_none()) {
         let offset = bob.translation + Vec3::new(-0.1, 0.2, -0.05) * amount;
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_4 * amount);
         let rest = Transform::from_translation(Vec3::new(0.25, -0.3, -0.05) + offset)
             .with_rotation(rotation * Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.8))
             .with_scale(Vec3::splat(0.01));
         let fist = Vec3::new(0.07 - 0.28 * slash.yaw.sin(), -0.16 + 0.2 * slash.pitch, -0.63);
-        let punch = forearm(bob.transform_point(fist), Vec3::new(0.36, -0.48, -0.08));
-        *hand.0 = lag * Transform {
+        let punch = forearm(bob.transform_point(fist), Vec3::new(0.36, -0.48, -0.08), 0.073);
+        Some(lag * Transform {
             translation: rest.translation.lerp(punch.translation, slash.weight),
             rotation: rest.rotation.slerp(punch.rotation, slash.weight),
             scale: rest.scale.lerp(punch.scale, slash.weight),
-        };
+        })
     } else {
-        *hand.1 = Visibility::Hidden;
-    }
+        None
+    };
     if let Some(v) = value.filter(|_| show_model) {
         let baked = crate::draw_models::model(v);
         let key = baked.map_or(v, |m| m.value);
@@ -715,8 +729,7 @@ pub fn update(
         let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
         let local = if let Some(model) = baked.filter(|_| sc_world::slash::machete(v)) {
             let (blade, arm) = machete_pose(model.first_person_offset.into(), bob, slash);
-            *hand.1 = Visibility::Visible;
-            *hand.0 = lag * arm;
+            hand = Some(lag * arm);
             blade
         } else if let Some(model) = baked {
             baked_held_transform(
@@ -741,8 +754,21 @@ pub fn update(
                 .with_scale(Vec3::splat(0.22))
         };
         *held.1 = lag * local;
+        if let Some(model) = baked.filter(|_| matches!(v & 1023, 200 | 212)) {
+            let (right, left) = stock_arms(model, *held.1);
+            hand = Some(right);
+            support = Some(left);
+        }
     } else {
         *held.2 = Visibility::Hidden;
+    }
+    for (mut transform, mut visibility, primary) in &mut arms {
+        if let Some(pose) = if primary { hand } else { support } {
+            *transform = pose;
+            *visibility = Visibility::Visible;
+        } else {
+            *visibility = Visibility::Hidden;
+        }
     }
     if let Some((cell, progress)) = game
         .mining
@@ -924,6 +950,38 @@ mod overlay_camera_tests {
         assert!(!cam.is_active);
     }
 
+    fn assert_held(arm: Transform, grip: Vec3) {
+        let point = arm.compute_affine().inverse().transform_point3(grip);
+        assert!(point.x > 0. && point.x < 7.874 && point.y.abs() < 3.937, "{point:?}");
+        assert!(point.z > -27.559 && point.z < 0., "{point:?}");
+    }
+
+    #[test]
+    fn both_hands_follow_the_stock_through_reload_and_aim() {
+        for (id, aim) in [(200, Vec3::new(-0.44, 0.3, 0.2)), (212, Vec3::new(-0.42, 0.3, 0.16))] {
+            let model = crate::draw_models::model(id).unwrap();
+            let rest = model.first_person_offset.into();
+            for (offset, rotation, motion) in [
+                (Vec3::ZERO, Vec3::ZERO, Transform::IDENTITY),
+                (Vec3::ZERO, Vec3::ZERO, reload_motion(0.4)),
+                (aim, Vec3::new(-0.7, 0., 0.), Transform::IDENTITY),
+            ] {
+                let held = baked_held_transform(
+                    rest,
+                    model.first_person_rotation,
+                    offset,
+                    rotation,
+                    motion.rotation,
+                    motion.translation,
+                );
+                let (right, left) = stock_arms(model, held);
+                // Points on the grip and forestock in the baked first-person meshes.
+                assert_held(right, held.transform_point(Vec3::new(0.6, -0.61, -0.48)));
+                assert_held(left, held.transform_point(Vec3::new(0.6, -0.41, -0.715)));
+            }
+        }
+    }
+
     #[test]
     fn machete_handle_stays_in_the_hand_throughout_the_cut() {
         let moves = sc_world::slash::Moves::bundled();
@@ -940,12 +998,7 @@ mod overlay_camera_tests {
                 (0..=40).map(move |i| clip.pose(clip.duration * i as f32 / 40.))
             }) {
                 let (blade, arm) = machete_pose(resting, Transform::IDENTITY, pose);
-                let point = arm
-                    .compute_affine()
-                    .inverse()
-                    .transform_point3(blade.transform_point(handle));
-                assert!(point.x > 0. && point.x < 7.874 && point.y.abs() < 3.937);
-                assert!(point.z > -27.559 && point.z < 0.);
+                assert_held(arm, blade.transform_point(handle));
             }
         }
     }
