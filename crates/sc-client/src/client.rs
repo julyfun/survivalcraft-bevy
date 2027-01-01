@@ -101,6 +101,7 @@ pub struct Client {
     pub dig_pressed: bool,
     pub can_mount: bool,
     pub protocols: sc_world::protocol_core::View,
+    reload_ahead: f32,
     pub riding: Option<sc_world::riding::RidingView>,
     pub compass_target: [f32; 2],
     pub aim: Option<sc_world::weapon_aim::View>,
@@ -289,6 +290,7 @@ impl Client {
             dig_pressed: false,
             can_mount: false,
             protocols: Default::default(),
+            reload_ahead: 0.,
             riding: None,
             compass_target: [0.; 2],
             aim: None,
@@ -1866,7 +1868,7 @@ pub fn receive(
                 if tick < client.tick {
                     continue;
                 }
-                client.tick = tick;
+                client.apply_protocols(tick, protocols);
                 let snap_camera = client.reset_view || (game.health <= 0. && you.health > 0.);
                 if let Some(frame) = movement {
                     let seed = sc_world::movement_prediction::Seed::from_frame(
@@ -1898,7 +1900,6 @@ pub fn receive(
                 game.elapsed = elapsed;
                 game.game_time = game_time;
                 client.snapshot_selected = you.selected;
-                client.protocols = protocols;
                 client.avatar = Some(AvatarTarget::from(&you));
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
@@ -2449,16 +2450,40 @@ impl Client {
         }
     }
 
-    pub fn in_protocol_zone(&self) -> bool {
-        self.avatar
-            .is_some_and(|p| self.protocols.cabinets.iter().any(|c| c.covers(p.eye)))
+    pub fn reload_key(&self, game: &Session) -> bool {
+        game.held().is_some_and(sc_world::weapon_editor::supported)
+            && self.avatar.is_some_and(|p| {
+                self.protocols.cabinets.iter().any(|c| c.covers(p.eye))
+            })
+    }
+
+    fn apply_protocols(&mut self, tick: u64, protocols: sc_world::protocol_core::View) {
+        self.reload_ahead -= (tick - self.tick) as f32;
+        self.tick = tick;
+        self.protocols = protocols;
+    }
+
+    // All reloads in a snapshot share one clock. Bound extrapolation if snapshots stall.
+    fn advance_reloads(&mut self, dt: f32) {
+        self.reload_ahead = if self.protocols.loading.is_empty() {
+            0.
+        } else {
+            (self.reload_ahead + dt / DT).clamp(0., 2.)
+        };
+    }
+
+    fn reload_phase(&self, progress: f32) -> f32 {
+        (progress + self.reload_ahead / sc_world::protocol_core::RELOAD_TICKS as f32).min(1.)
     }
 
     pub fn reload_progress(&self, game: &Session) -> Option<f32> {
-        self.protocols.progress(self.id).filter(|_| {
-            usize::from(self.snapshot_selected) == game.selected
-                && game.held().is_some_and(sc_world::weapon_editor::supported)
-        })
+        self.protocols
+            .progress(self.id)
+            .filter(|_| {
+                usize::from(self.snapshot_selected) == game.selected
+                    && game.held().is_some_and(sc_world::weapon_editor::supported)
+            })
+            .map(|progress| self.reload_phase(progress))
     }
 
     pub fn active_scope(&self, game: &Session) -> Option<sc_world::weapon_aim::ScopeView> {
@@ -2916,11 +2941,13 @@ pub fn avatars(
         }
         targets.insert(client.id, own);
     }
+    client.advance_reloads(dt);
     for &(id, progress) in &client.protocols.loading {
         if let Some(target) = targets.get_mut(&id)
             && (id != client.id || local.is_some())
+            && sc_world::weapon_editor::supported(target.held)
         {
-            let (turn, pull) = crate::bridge::reload_pose(progress);
+            let (turn, pull) = crate::bridge::reload_pose(client.reload_phase(progress));
             target.aim_hand = 0.82 * turn;
             target.hand_offset = [-0.07 * turn, 0.04 * turn, 0.11 * pull];
             target.hand_rotation = [-0.68 * turn, 0.27 * turn, -0.42 * turn];
@@ -3124,6 +3151,38 @@ fn slow_gun_carry_keeps_arms_still_and_legs_moving() {
     assert_eq!(idle.hand2, walk.hand2);
     assert_eq!(walk.arm_swing, Vec2::ZERO);
     assert_eq!(pose(1.5, 1.).arm_swing, Vec2::ZERO);
+}
+
+#[test]
+fn reload_interpolates_between_snapshots_and_stops_on_cancel() {
+    let mut game = Session::from_welcome(&Welcome::menu());
+    let mut client = Client::dormant();
+    game.inventory.slots[0] = sc_world::inventory::Slot {
+        value: 212,
+        count: 1,
+    };
+    for frames in [2, 4, 8] {
+        for tick in 0..10 {
+            let view = sc_world::protocol_core::View {
+                loading: vec![(client.id, tick as f32 / 10.)],
+                ..default()
+            };
+            client.apply_protocols(client.tick + u64::from(tick > 0), view);
+            for frame in 1..=frames {
+                client.advance_reloads(DT / frames as f32);
+                let expected = (tick * frames + frame) as f32 / (10 * frames) as f32;
+                assert!((client.reload_progress(&game).unwrap() - expected).abs() < 1e-5);
+            }
+        }
+        client.protocols.loading.clear();
+        client.advance_reloads(DT);
+        assert_eq!(client.reload_progress(&game), None);
+    }
+    client.protocols.loading.push((client.id, 0.3));
+    client.advance_reloads(1.);
+    assert_eq!(client.reload_progress(&game), Some(0.5));
+    game.selected = 1;
+    assert_eq!(client.reload_progress(&game), None);
 }
 
 #[test]

@@ -553,7 +553,7 @@ pub fn update(
     let touch =
         options.is_some_and(|options| options.controls == sc_client::options::Controls::Touch);
     let reload_key = matches!(mode, Action::Mount { .. })
-        && client.as_deref().is_some_and(Client::in_protocol_zone);
+        && client.as_deref().is_some_and(|c| c.reload_key(&game));
     for (kind, mut label) in &mut labels {
         let key = kind.key(
             touch || (reload_key && matches!(kind, ControlLabel::Action)),

@@ -522,14 +522,12 @@ fn gun_carry(client: &Client, bob: Transform, dt: f32) -> Transform {
         ))
 }
 
-fn reload_motion(progress: f32) -> Transform {
+fn reload_motion(carry: Transform, progress: f32) -> Transform {
     let (turn, pull) = sc_client::bridge::reload_pose(progress);
-    Transform::from_xyz(-0.12 * turn, 0.05 * turn, 0.14 * pull).with_rotation(Quat::from_euler(
-        EulerRot::YXZ,
-        0.32 * turn,
-        -0.12 * pull,
-        -0.45 * turn,
-    ))
+    let offset = Vec3::new(-0.12 * turn, 0.05 * turn, 0.14 * pull);
+    let rotation = Quat::from_euler(EulerRot::YXZ, 0.32 * turn, -0.12 * pull, -0.45 * turn);
+    Transform::from_translation(carry.translation * (1. - turn) + offset)
+        .with_rotation(carry.rotation.slerp(Quat::IDENTITY, turn) * rotation)
 }
 
 fn baked_held_transform(
@@ -718,13 +716,14 @@ pub fn update(
         let blend = (10. * dt).clamp(0., 1.);
         aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
-        let bob = if let Some(t) = client.reload_progress(&game) {
-            reload_motion(t)
-        } else if v & 1023 == 212 && aim.is_none() {
+        let bob = if v & 1023 == 212 && aim.is_none() {
             gun_carry(&client, bob, dt)
         } else {
             bob
         };
+        let bob = client
+            .reload_progress(&game)
+            .map_or(bob, |t| reload_motion(bob, t));
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_2 * amount);
         let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
         let local = if let Some(model) = baked.filter(|_| sc_world::slash::machete(v)) {
@@ -957,13 +956,24 @@ mod overlay_camera_tests {
     }
 
     #[test]
+    fn reload_starts_and_ends_in_the_current_carry_pose() {
+        let carry = Transform::from_xyz(-0.14, -0.06, -0.09)
+            .with_rotation(Quat::from_euler(EulerRot::YXZ, 0.63, -0.49, -0.12));
+        for t in [0., 1.] {
+            let pose = reload_motion(carry, t);
+            assert!(pose.translation.abs_diff_eq(carry.translation, 1e-6));
+            assert!(pose.rotation.abs_diff_eq(carry.rotation, 1e-6));
+        }
+    }
+
+    #[test]
     fn both_hands_follow_the_stock_through_reload_and_aim() {
         for (id, aim) in [(200, Vec3::new(-0.44, 0.3, 0.2)), (212, Vec3::new(-0.42, 0.3, 0.16))] {
             let model = crate::draw_models::model(id).unwrap();
             let rest = model.first_person_offset.into();
             for (offset, rotation, motion) in [
                 (Vec3::ZERO, Vec3::ZERO, Transform::IDENTITY),
-                (Vec3::ZERO, Vec3::ZERO, reload_motion(0.4)),
+                (Vec3::ZERO, Vec3::ZERO, reload_motion(Transform::IDENTITY, 0.4)),
                 (aim, Vec3::new(-0.7, 0., 0.), Transform::IDENTITY),
             ] {
                 let held = baked_held_transform(

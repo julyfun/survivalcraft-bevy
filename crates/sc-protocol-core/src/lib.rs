@@ -90,7 +90,7 @@ fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Contro
         },
         Control::Hint => return,
         Control::Reload => {
-            if !client.in_protocol_zone() || client.protocols.progress(client.id).is_some() {
+            if !client.reload_key(game) || client.protocols.progress(client.id).is_some() {
                 return;
             }
             let held = game.inventory.slot(game.selected);
@@ -141,7 +141,7 @@ fn keyboard(
     {
         return;
     }
-    controls.reload = client.in_protocol_zone() && keys.clear_just_pressed(KeyCode::KeyR);
+    controls.reload = client.reload_key(&game) && keys.clear_just_pressed(KeyCode::KeyR);
     if game.playing && game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB)
     {
         act(Control::Pack, &game, &mut client, &mut controls);
@@ -247,6 +247,10 @@ fn setup(
         .with_child(caption());
 }
 
+fn show_reload_button(game: &Session, client: &Client) -> bool {
+    game.held().is_some_and(|v| v & 1023 == 212) && client.reload_key(game)
+}
+
 type Buttons<'w, 's> = Query<
     'w,
     's,
@@ -272,27 +276,27 @@ fn hud(
     let pack = show && game.playing && game.rules.mode != Mode::Adventure;
     let near = nearest(&client);
     let text = |k| locale.text(k);
-    let loading = client.reload_progress(&game);
+    let loading = client.protocols.progress(client.id).is_some();
     let held = game.inventory.slot(game.selected);
-    let in_zone = show && client.in_protocol_zone();
+    let show_reload = show && show_reload_button(&game, &client);
     controls.hint = (controls.hint - time.delta_secs()).max(0.);
     for (kind, mut node, children, checked) in &mut buttons {
         let caption = match kind {
-            Control::Reload if in_zone => {
+            Control::Reload if show_reload => {
                 if let Some(mut checked) = checked {
                     checked
                         .reborrow()
                         .map_unchanged(|c| &mut c.0)
-                        .set_if_neq(loading.is_some());
+                        .set_if_neq(loading);
                 }
                 String::new()
             }
             Control::Hint
-                if in_zone
+                if show_reload
                     && controls.hint > 0.
-                    && loading.is_none()
+                    && !loading
                     && let Err(step) = protocol_core::plan(&game.inventory, held)
-                    && !(step == Instruction::Ready && weapon_editor::supported(held.value)) =>
+                    && step != Instruction::Ready =>
             {
                 let hint = match step {
                     Instruction::Ready => "protocol-weapon",
@@ -336,4 +340,27 @@ fn hud(
             }
         }
     }
+}
+
+#[test]
+fn reload_button_requires_a_held_musket_and_an_active_zone() {
+    let welcome = sc_client::client::Welcome::menu();
+    let mut game = Session::from_welcome(&welcome);
+    let mut client = Client::dormant();
+    client.avatar = Some((&welcome.you).into());
+    client.protocols.cabinets.push(Cabinet {
+        cell: [0, 126, 0],
+        owner: 0,
+        enabled: true,
+        size: [8; 3],
+    });
+    for value in [0, 3, 124, 191, 200, 212, 212 | (3 << 14)] {
+        game.inventory.slots[0] = sc_world::inventory::Slot {
+            value,
+            count: u32::from(value != 0),
+        };
+        assert_eq!(show_reload_button(&game, &client), value & 1023 == 212);
+    }
+    client.protocols.cabinets[0].enabled = false;
+    assert!(!show_reload_button(&game, &client));
 }
