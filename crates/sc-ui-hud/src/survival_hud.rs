@@ -61,6 +61,12 @@ pub enum Panel {
     Action,
 }
 #[derive(Component)]
+pub struct RightPanel;
+
+#[derive(Component)]
+pub struct PanelChecked(pub bool);
+
+#[derive(Component)]
 pub struct InventoryIcon(pub Panel);
 #[derive(Component)]
 pub struct VitalHalf {
@@ -128,21 +134,135 @@ pub fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl 
     )
 }
 
-pub fn panel_node(right: bool, top: f32) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: if right { Val::Auto } else { Val::Px(0.) },
-        right: if right { Val::Px(0.) } else { Val::Auto },
-        top: Val::Px(top),
-        width: Val::Px(64.),
-        height: Val::Px(64.),
-        display: Display::None,
-        ..default()
+fn column(commands: &mut Commands, right: bool) -> Entity {
+    commands
+        .spawn((
+            sc_client::bridge::WorldScoped,
+            Node {
+                position_type: PositionType::Absolute,
+                left: if right { Val::Auto } else { px(0.) },
+                right: if right { px(0.) } else { Val::Auto },
+                top: px(8.),
+                flex_direction: FlexDirection::Column,
+                align_items: if right {
+                    AlignItems::End
+                } else {
+                    AlignItems::Start
+                },
+                row_gap: px(6.),
+                ..default()
+            },
+            Pickable::IGNORE,
+            ZIndex(30),
+        ))
+        .id()
+}
+
+fn panel_button<'a>(
+    commands: &'a mut Commands,
+    parent: Entity,
+    right: bool,
+    label: Option<ControlLabel>,
+) -> EntityCommands<'a> {
+    let mut button = commands.spawn((
+        ChildOf(parent),
+        Button,
+        Node {
+            width: px(64.),
+            height: px(64.),
+            display: Display::None,
+            ..default()
+        },
+    ));
+    if let Some(label) = label {
+        button.with_child(control_label(
+            label,
+            if right { Justify::Right } else { Justify::Left },
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(16.),
+                left: if right { Val::Auto } else { px(72.) },
+                right: if right { px(72.) } else { Val::Auto },
+                width: px(240.),
+                ..default()
+            },
+        ));
     }
+    button
+}
+
+fn atlas_icon(atlas: &Handle<Image>, panel: Panel) -> impl Bundle {
+    (
+        InventoryIcon(panel),
+        ImageNode::new(atlas.clone()).with_mode(NodeImageMode::Stretch),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100.),
+            height: percent(100.),
+            ..default()
+        },
+        Pickable::IGNORE,
+    )
+}
+
+// Build both states as complete sprites. Separate UI strips can overlap at fractional scales.
+fn panel_frames(atlas: &Image) -> Option<Image> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+    let mut pixels = Vec::with_capacity(128 * 64 * 4);
+    let data = atlas.data.as_deref()?;
+    for pressed in [false, true] {
+        let origin = icon_rect(Panel::More, pressed, Action::Crouch)
+            .min
+            .as_uvec2();
+        for y in 0..64 {
+            // The edge is straight through the three dots.
+            let row = if (27..37).contains(&y) { 26 } else { y };
+            let start = (((origin.y + row) * atlas.width() + origin.x) * 4) as usize;
+            pixels.extend_from_slice(data.get(start..start + 64 * 4)?);
+        }
+    }
+    Some(Image::new(
+        Extent3d {
+            width: 64,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        atlas.texture_descriptor.format,
+        default(),
+    ))
+}
+
+pub fn right_button<'a>(
+    commands: &'a mut Commands,
+    parent: Entity,
+    assets: &AssetServer,
+    label: ControlLabel,
+    glyph: ImageNode,
+) -> EntityCommands<'a> {
+    let atlas = assets.load("imported/Atlases/AtlasTexture.png");
+    let mut button = panel_button(commands, parent, true, Some(label));
+    button
+        .insert(PanelChecked(false))
+        .with_child(atlas_icon(&atlas, Panel::More))
+        .with_child((
+            glyph,
+            Node {
+                width: px(56.),
+                height: px(56.),
+                margin: UiRect::all(px(4.)),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+    button
 }
 
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let atlas = assets.load("imported/Atlases/AtlasTexture.png");
+    let left = column(&mut commands, false);
+    let right = column(&mut commands, true);
     for panel in [
         Panel::Back,
         Panel::SelfView,
@@ -151,18 +271,33 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         Panel::Flight,
         Panel::Action,
     ] {
-        let right = matches!(panel, Panel::More | Panel::Flight | Panel::Action);
-        let mut button = commands.spawn((
-            sc_client::bridge::WorldScoped,
-            panel,
-            Button,
-            panel_node(right, match panel {
-                Panel::Back | Panel::More => 8.,
-                Panel::SelfView | Panel::Flight => 78.,
-                _ => 148.,
-            }),
-            ZIndex(30),
-        ));
+        let label = match panel {
+            Panel::Back => Some(ControlLabel::Fixed("ui-hud-escape", "ui-touch-hud-escape")),
+            Panel::SelfView => Some(ControlLabel::Fixed(
+                "ui-self-view-entry",
+                "ui-touch-self-view-entry",
+            )),
+            Panel::Inventory => Some(ControlLabel::Fixed(
+                "ui-inventory-entry",
+                "ui-touch-inventory-entry",
+            )),
+            Panel::Flight => Some(ControlLabel::Fixed(
+                "ui-action-flight",
+                "ui-touch-action-flight",
+            )),
+            Panel::Action => Some(ControlLabel::Action),
+            Panel::More => None,
+        };
+        let parent = if matches!(panel, Panel::More | Panel::Flight | Panel::Action) {
+            right
+        } else {
+            left
+        };
+        let mut button = panel_button(&mut commands, parent, parent == right, label);
+        button
+            .insert(panel)
+            .with_child(atlas_icon(&atlas, panel))
+            .observe(activate);
         match panel {
             Panel::SelfView => {
                 button.insert(SelfViewButton);
@@ -181,51 +316,8 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             }
             Panel::Back => {}
         }
-        button
-            .with_children(|p| {
-                p.spawn((
-                    InventoryIcon(panel),
-                    ImageNode {
-                        image: atlas.clone(),
-                        rect: Some(icon_rect(panel, false, Action::Crouch)),
-                        ..default()
-                    },
-                    Node {
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ));
-                let label = match panel {
-                    Panel::Back => ControlLabel::Fixed("ui-hud-escape", "ui-touch-hud-escape"),
-                    Panel::SelfView => {
-                        ControlLabel::Fixed("ui-self-view-entry", "ui-touch-self-view-entry")
-                    }
-                    Panel::Inventory => {
-                        ControlLabel::Fixed("ui-inventory-entry", "ui-touch-inventory-entry")
-                    }
-                    Panel::Flight => {
-                        ControlLabel::Fixed("ui-action-flight", "ui-touch-action-flight")
-                    }
-                    Panel::Action => ControlLabel::Action,
-                    Panel::More => return,
-                };
-                p.spawn(control_label(
-                    label,
-                    if right { Justify::Right } else { Justify::Left },
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: Val::Px(16.),
-                        left: if right { Val::Auto } else { Val::Px(72.) },
-                        right: if right { Val::Px(72.) } else { Val::Auto },
-                        width: Val::Px(240.),
-                        ..default()
-                    },
-                ));
-            })
-            .observe(activate);
     }
+    commands.entity(right).insert(RightPanel);
     // Original centered StackPanel: health, temperature, level, food. Margins
     // belong to each widget; the complete measured row is centered together.
     let row = commands
@@ -420,8 +512,11 @@ type VitalRows<'w, 's> =
 )]
 pub fn update(
     game: Res<Session>,
-    mut buttons: Query<(&Panel, &mut Node, Has<bevy::ui::Pressed>)>,
-    mut images: Query<(&InventoryIcon, &mut ImageNode), Without<VitalHalf>>,
+    mut buttons: Query<(&Panel, &mut Node)>,
+    states: Query<(Has<bevy::ui::Pressed>, Option<&PanelChecked>), With<Button>>,
+    mut images: Query<(&ChildOf, &InventoryIcon, &mut ImageNode)>,
+    mut textures: ResMut<Assets<Image>>,
+    mut frames: Local<Option<Handle<Image>>>,
     mut bars: Query<(&VitalHalf, &mut Node), Without<Panel>>,
     mut labels: Query<(&ControlLabel, &mut sc_i18n::i18n::Localized)>,
     mut row: VitalRows,
@@ -457,19 +552,18 @@ pub fn update(
     let mode = action(editor.is_some_and(|s| s.editable), client.as_deref());
     let touch =
         options.is_some_and(|options| options.controls == sc_client::options::Controls::Touch);
+    let reload_key = matches!(mode, Action::Mount { .. })
+        && client.as_deref().is_some_and(Client::in_protocol_zone);
     for (kind, mut label) in &mut labels {
-        let key = kind.key(touch, mode);
+        let key = kind.key(
+            touch || (reload_key && matches!(kind, ControlLabel::Action)),
+            mode,
+        );
         if label.0 != key {
             label.0 = key;
         }
     }
-    for (panel, mut node, pressed) in &mut buttons {
-        if matches!(panel, Panel::Action) {
-            let top = 78. + if creative { 70. } else { 0. };
-            node.reborrow()
-                .map_unchanged(|node| &mut node.top)
-                .set_if_neq(Val::Px(top));
-        }
+    for (panel, mut node) in &mut buttons {
         let show = match panel {
             Panel::More => crate::time_controls::more_visible(&game),
             Panel::Flight => show_hud && creative,
@@ -478,27 +572,44 @@ pub fn update(
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(if show { Display::Flex } else { Display::None });
-        for (icon, mut image) in &mut images {
-            if icon.0 == *panel {
-                let checked = match panel {
-                    Panel::SelfView => ui_page == Page::Craft && game.clothing_open,
-                    Panel::Inventory => ui_page == Page::Craft && !game.clothing_open,
-                    Panel::More => more.as_deref().is_some_and(|more| more.open),
-                    Panel::Flight => flying,
-                    Panel::Action => match mode {
-                        Action::Edit => false,
-                        Action::Mount { mounted } => mounted,
-                        Action::Crouch => crouching,
-                    },
-                    Panel::Back => false,
+    }
+    for (parent, icon, mut image) in &mut images {
+        let Ok((pressed, custom)) = states.get(parent.parent()) else {
+            continue;
+        };
+        let checked = match icon.0 {
+            Panel::SelfView => ui_page == Page::Craft && game.clothing_open,
+            Panel::Inventory => ui_page == Page::Craft && !game.clothing_open,
+            Panel::More => more.as_deref().is_some_and(|menu| menu.open),
+            Panel::Flight => flying,
+            Panel::Action => match mode {
+                Action::Edit => false,
+                Action::Mount { mounted } => mounted,
+                Action::Crouch => crouching,
+            },
+            Panel::Back => false,
+        };
+        let rect = if let Some(custom) = custom {
+            let handle = if let Some(handle) = frames.as_ref() {
+                handle
+            } else {
+                let Some(sprites) = textures.get(&image.image).and_then(panel_frames) else {
+                    continue;
                 };
-                let rect = icon_rect(*panel, pressed || checked, mode);
-                image
-                    .reborrow()
-                    .map_unchanged(|image| &mut image.rect)
-                    .set_if_neq(Some(rect));
+                frames.insert(textures.add(sprites))
+            };
+            if image.image != *handle {
+                image.image = handle.clone();
             }
-        }
+            let top = if pressed || custom.0 { 64. } else { 0. };
+            Rect::new(0., top, 64., top + 64.)
+        } else {
+            icon_rect(icon.0, pressed || checked, mode)
+        };
+        image
+            .reborrow()
+            .map_unchanged(|image| &mut image.rect)
+            .set_if_neq(Some(rect));
     }
     for (half, mut node) in &mut bars {
         let value = if half.food { game.food } else { game.health };

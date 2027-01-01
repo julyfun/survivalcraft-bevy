@@ -101,6 +101,7 @@ fn gameplay_controls_follow_the_inventory_hud() {
     world.insert_resource(options);
     world.insert_resource(sc_ui_hud::ui_layout::Settings::new(1.));
     world.insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap());
+    world.init_resource::<Assets<Image>>();
     let hud = world.spawn((sc_ui_hud::ui::Hud, Visibility::Hidden)).id();
     let buttons = [
         survival_hud::Panel::Action,

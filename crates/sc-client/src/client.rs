@@ -2449,6 +2449,11 @@ impl Client {
         }
     }
 
+    pub fn in_protocol_zone(&self) -> bool {
+        self.avatar
+            .is_some_and(|p| self.protocols.cabinets.iter().any(|c| c.covers(p.eye)))
+    }
+
     pub fn reload_progress(&self, game: &Session) -> Option<f32> {
         self.protocols.progress(self.id).filter(|_| {
             usize::from(self.snapshot_selected) == game.selected

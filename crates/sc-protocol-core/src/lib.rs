@@ -30,7 +30,7 @@ pub fn client(app: &mut App) {
     scene::install(app);
     panel::install(app);
     app.init_resource::<Controls>()
-        .add_systems(Startup, setup)
+        .add_observer(setup)
         .add_systems(Update, hide.run_if(not(world_active)))
         .add_systems(
             Update,
@@ -45,7 +45,7 @@ pub fn client(app: &mut App) {
                 dispatch
                     .after(player_input::move_player)
                     .before(sc_client::client::send_input),
-                hud.after(dispatch),
+                hud.after(dispatch).before(survival_hud::update),
             )
                 .run_if(world_active),
         );
@@ -79,13 +79,8 @@ fn nearest(client: &Client) -> Option<Cabinet> {
             )
         })
 }
-fn active(client: &Client) -> bool {
-    client
-        .avatar
-        .is_some_and(|p| client.protocols.cabinets.iter().any(|c| c.covers(p.eye)))
-}
 fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Controls) {
-    if !game.playing || game.map_open || !survival_hud::available(game) {
+    if game.map_open || !survival_hud::available(game) || (kind == Control::Pack && !game.playing) {
         return;
     }
     let action = match kind {
@@ -95,7 +90,7 @@ fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Contro
         },
         Control::Hint => return,
         Control::Reload => {
-            if !active(client) || client.protocols.progress(client.id).is_some() {
+            if !client.in_protocol_zone() || client.protocols.progress(client.id).is_some() {
                 return;
             }
             let held = game.inventory.slot(game.selected);
@@ -112,28 +107,43 @@ fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Contro
     client.queue(Intent::ProtocolCore(action));
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct Dialogs<'w> {
+    chat: Option<Res<'w, messages_ui::ChatComposer>>,
+    editor: Res<'w, edit_ui::State>,
+    stats: Option<Res<'w, sc_ui_hud::vital_stats_ui::DialogState>>,
+    category: Option<Res<'w, sc_ui_hud::creative_ui::CategoryDialog>>,
+}
+
+impl Dialogs<'_> {
+    fn blocks(&self) -> bool {
+        self.chat.as_ref().is_some_and(|c| c.blocks())
+            || self.editor.blocks()
+            || self.stats.as_ref().is_some_and(|s| s.open())
+            || self.category.as_ref().is_some_and(|c| c.open)
+    }
+}
+
 fn keyboard(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     game: Res<Session>,
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
-    chat: Option<Res<messages_ui::ChatComposer>>,
-    editor: Res<edit_ui::State>,
+    dialogs: Dialogs,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    if !game.playing
-        || game.just_entered
+    if game.just_entered
         || !window.focused
         || game.map_open
         || !survival_hud::available(&game)
-        || chat.is_some_and(|c| c.blocks())
-        || editor.blocks()
+        || dialogs.blocks()
         || survival_hud::pointer_requested(&game, &keys)
     {
         return;
     }
-    controls.reload = active(&client) && keys.clear_just_pressed(KeyCode::KeyR);
-    if game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB) {
+    controls.reload = client.in_protocol_zone() && keys.clear_just_pressed(KeyCode::KeyR);
+    if game.playing && game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB)
+    {
         act(Control::Pack, &game, &mut client, &mut controls);
     }
 }
@@ -164,10 +174,9 @@ fn click(
     game: Res<Session>,
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
-    chat: Option<Res<messages_ui::ChatComposer>>,
-    editor: Res<edit_ui::State>,
+    dialogs: Dialogs,
 ) {
-    if chat.is_some_and(|c| c.blocks()) || editor.blocks() {
+    if dialogs.blocks() {
         return;
     }
     if let Ok(&kind) = buttons.get(event.entity) {
@@ -193,59 +202,49 @@ fn reload_icon(assets: &AssetServer) -> ImageNode {
     }
 }
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+fn setup(
+    event: On<Add<survival_hud::RightPanel>>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+) {
+    let reload = survival_hud::right_button(
+        &mut commands,
+        event.entity,
+        &assets,
+        survival_hud::ControlLabel::Fixed("protocol-reload", "protocol-touch"),
+        reload_icon(&assets),
+    )
+    .insert(Control::Reload)
+    .observe(click)
+    .id();
+    let caption = || (ui::label("", 13.), TextOutline::with_shadow());
     commands
         .spawn((
-            Control::Reload,
+            Control::Hint,
+            ChildOf(reload),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(30.),
+                right: px(68.),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_child(caption());
+    commands
+        .spawn((
+            Control::Pack,
+            ChildOf(event.entity),
             Button,
             Node {
-                border: UiRect::all(px(4.)),
-                border_radius: BorderRadius::left(px(24.)),
-                ..survival_hud::panel_node(true, 148.)
+                display: Display::None,
+                padding: UiRect::all(px(4.)),
+                ..default()
             },
-            BorderColor::all(Color::srgb_u8(120, 119, 106)),
-            BackgroundColor::default(),
-            ZIndex(30),
         ))
         .observe(click)
-        .with_child((
-            reload_icon(&assets),
-            Node {
-                width: percent(100.),
-                height: percent(100.),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .with_child(survival_hud::control_label(
-            survival_hud::ControlLabel::Fixed("protocol-reload", "protocol-touch"),
-            Justify::Right,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(12.),
-                right: Val::Px(68.),
-                width: Val::Px(160.),
-                ..default()
-            },
-        ));
-    for kind in [Control::Hint, Control::Pack] {
-        let mut entry = commands.spawn((
-            kind,
-            Node {
-                position_type: PositionType::Absolute,
-                display: Display::None,
-                padding: UiRect::all(Val::Px(4.)),
-                ..default()
-            },
-            ZIndex(30),
-        ));
-        if kind == Control::Pack {
-            entry.insert(Button).observe(click);
-        } else {
-            entry.insert(Pickable::IGNORE);
-        }
-        entry.with_child((ui::label("", 13.), TextOutline::with_shadow()));
-    }
+        .with_child(caption());
 }
 
 type Buttons<'w, 's> = Query<
@@ -255,8 +254,7 @@ type Buttons<'w, 's> = Query<
         &'static Control,
         &'static mut Node,
         &'static Children,
-        Option<&'static mut BackgroundColor>,
-        Has<bevy::ui::Pressed>,
+        Option<&'static mut survival_hud::PanelChecked>,
     ),
 >;
 #[allow(clippy::too_many_arguments)]
@@ -270,30 +268,24 @@ fn hud(
     time: Res<Time>,
     editor: Res<edit_ui::State>,
 ) {
-    let show = !editor.blocks() && game.playing && !game.map_open && survival_hud::available(&game);
+    let show = !editor.blocks() && !game.map_open && survival_hud::available(&game);
+    let pack = show && game.playing && game.rules.mode != Mode::Adventure;
     let near = nearest(&client);
-    let base = if game.rules.mode == Mode::Creative {
-        218.
-    } else {
-        148.
-    };
     let text = |k| locale.text(k);
     let loading = client.reload_progress(&game);
     let held = game.inventory.slot(game.selected);
-    let in_zone = show && active(&client);
+    let in_zone = show && client.in_protocol_zone();
     controls.hint = (controls.hint - time.delta_secs()).max(0.);
-    for (kind, mut node, children, background, pressed) in &mut buttons {
-        let (right, top, caption) = match kind {
+    for (kind, mut node, children, checked) in &mut buttons {
+        let caption = match kind {
             Control::Reload if in_zone => {
-                if let Some(mut background) = background {
-                    let color = if pressed || loading.is_some() {
-                        Color::srgba_u8(191, 191, 191, 216)
-                    } else {
-                        Color::srgba_u8(35, 35, 35, 198)
-                    };
-                    background.set_if_neq(BackgroundColor(color));
+                if let Some(mut checked) = checked {
+                    checked
+                        .reborrow()
+                        .map_unchanged(|c| &mut c.0)
+                        .set_if_neq(loading.is_some());
                 }
-                (0., base, String::new())
+                String::new()
             }
             Control::Hint
                 if in_zone
@@ -310,22 +302,13 @@ fn hud(
                     Instruction::LoadWad => "protocol-wad",
                     Instruction::LoadBullet => "protocol-bullet",
                 };
-                (68., base + 30., text(hint))
+                text(hint)
+            }
+            Control::Pack if pack && near.is_some_and(|c| c.owner == client.id) => {
+                format!("{} (B)", text("protocol-remove"))
             }
             Control::Pack
-                if show
-                    && game.rules.mode != Mode::Adventure
-                    && near.is_some_and(|c| c.owner == client.id) =>
-            {
-                (
-                    68.,
-                    base + if in_zone { 66. } else { 12. },
-                    format!("{} (B)", text("protocol-remove")),
-                )
-            }
-            Control::Pack
-                if show
-                    && game.rules.mode != Mode::Adventure
+                if pack
                     && weapon_editor::supported(held.value)
                     && !client
                         .protocols
@@ -333,11 +316,7 @@ fn hud(
                         .iter()
                         .any(|c| c.owner == client.id || c.owner == 0) =>
             {
-                (
-                    8.,
-                    base + if in_zone { 66. } else { 12. },
-                    format!("{} (B)", text("protocol-place")),
-                )
+                format!("{} (B)", text("protocol-place"))
             }
             _ => {
                 node.reborrow()
@@ -349,12 +328,6 @@ fn hud(
         node.reborrow()
             .map_unchanged(|n| &mut n.display)
             .set_if_neq(Display::Flex);
-        node.reborrow()
-            .map_unchanged(|n| &mut n.top)
-            .set_if_neq(Val::Px(top));
-        node.reborrow()
-            .map_unchanged(|n| &mut n.right)
-            .set_if_neq(Val::Px(right));
         if !caption.is_empty() {
             for &child in children {
                 if let Ok(mut label) = labels.get_mut(child) {
