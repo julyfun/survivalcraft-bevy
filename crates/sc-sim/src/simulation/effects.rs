@@ -325,6 +325,15 @@ pub(super) fn publish_clothing(
 }
 
 impl AuthorityWorld {
+    pub(crate) fn player_sound(&mut self, id: PlayerId, eye: Vec3, clip: &str) {
+        let clock = self.time().calendar.game_time;
+        let seed = self.seed();
+        let sound =
+            material_state(&mut self.world, seed).fixed(clip.into(), 1., 0., eye, 0., clock);
+        self.outbox_mut()
+            .push((id, ServerMessage::MaterialSound(sound)));
+    }
+
     pub fn outbox(&self) -> &Vec<(PlayerId, ServerMessage)> {
         &self.world.resource::<Outbox>().0
     }

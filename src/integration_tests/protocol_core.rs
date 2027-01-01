@@ -173,6 +173,12 @@ fn staged_load_and_cancellation() {
     core.step();
     assert_eq!(snapshot(&core, id).progress(id), None);
     assert_eq!(core.player(id).unwrap().view.inventory.count(205), 24);
+    let clicks = |core: &Core| {
+        core.simulation.outbox().iter().filter(|(player, msg)| {
+            *player == id && matches!(msg, ServerMessage::MaterialSound(s) if s.name == "Audio/HammerCock")
+        }).count()
+    };
+    assert_eq!(clicks(&core), 0);
     core.command(id, 4, 9, input(3)).unwrap();
     core.command(id, 5, 9, reload).unwrap();
     for _ in 0..20 {
@@ -182,6 +188,8 @@ fn staged_load_and_cancellation() {
     assert_eq!(bag.count(205), 23);
     assert_eq!(bag.count(109), 24);
     assert_eq!(instruction(bag.slot(3).value), Instruction::Ready);
+    core.step();
+    assert_eq!(clicks(&core), 1);
 }
 
 #[test]
@@ -222,9 +230,10 @@ fn local_and_network_clients_reload_independently() {
     let mut joined = [false; 2];
     let mut seen = [false; 2];
     let mut loaded = [false; 2];
+    let mut heard = [false; 2];
     let mut started = false;
     let deadline = Instant::now() + Duration::from_secs(12);
-    while loaded != [true, true] && Instant::now() < deadline {
+    while (loaded != [true, true] || heard != [true, true]) && Instant::now() < deadline {
         server.cycle();
         for (i, io) in peers.iter_mut().enumerate() {
             for message in io.receive().unwrap() {
@@ -241,6 +250,16 @@ fn local_and_network_clients_reload_independently() {
                     ServerMessage::Snapshot { protocols, .. } => {
                         assert_eq!(protocols.cabinets.len(), 1);
                         seen[i] |= protocols.loading.len() == 2;
+                    }
+                    ServerMessage::MaterialSound(sound)
+                        if matches!(
+                            sound.name.as_str(),
+                            "Audio/HammerCock" | "Audio/CrossbowDraw"
+                        ) =>
+                    {
+                        assert_eq!(sound.name, ["Audio/HammerCock", "Audio/CrossbowDraw"][i]);
+                        assert!(!heard[i]);
+                        heard[i] = true;
                     }
                     ServerMessage::PlayerInventory { inventory, .. } => {
                         let slot = inventory.slot(i);
@@ -281,4 +300,5 @@ fn local_and_network_clients_reload_independently() {
     assert_eq!(joined, [true, true]);
     assert_eq!(seen, [true, true]);
     assert_eq!(loaded, [true, true]);
+    assert_eq!(heard, [true, true]);
 }

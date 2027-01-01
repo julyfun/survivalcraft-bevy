@@ -263,12 +263,19 @@ impl Core {
             return false;
         };
         let entity = p.entity;
+        let eye = Vec3::from_array(p.view.position);
         if let Some(mut equipment) = self.simulation.world.get_mut::<Equipment>(entity) {
             let bag = &mut equipment.inventory;
             for i in load.sources {
                 bag.remove_slot(i, 1);
             }
             bag.slots[r.slot].value = load.loaded;
+            let clip = match r.weapon & 1023 {
+                212 => "Audio/HammerCock",
+                200 => "Audio/CrossbowDraw",
+                _ => "Audio/UI/ItemMoved",
+            };
+            self.simulation.player_sound(id, eye, clip);
         }
         false
     }
