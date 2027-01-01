@@ -1,15 +1,12 @@
 import * as T from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
-import { cabinets, core } from './cores.js'
+import { core } from './cores.js'
 import { display, stops, boundaryColors } from './world.js'
 import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
   tab: 0,
-  core: 0,
-  family: 0,
-  rear: false,
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
   mix: 3,
@@ -22,12 +19,10 @@ const state = {
   distance: 3.35,
   pattern: 1,
   night: false,
-  outdoor: false,
   paused: false,
   speed: 1,
 }
-const titles = cabinets.map((item) => item[1]),
-  patterns = ['扫描幕', '方格墙'],
+const patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
   moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['三发回转', '斜置双弹', '单发回转']
@@ -41,7 +36,7 @@ const motionNotes = [
   '武器向侧面倾转，尽量空出准星。短距离交火时更容易跟踪目标。',
   '弹药沿光环吸入，双手留在武器上。特效最强，也更容易遮住目标。',
 ]
-const abc = 'ABCDEF',
+const abc = 'ABC',
   choices = [0, 1, 2]
 const btn = (key, value, label, cls = '') =>
   `<button class="${state[key] === value ? 'on ' : ''}${cls}" data-key="${key}" data-value="${value}">${label}</button>`
@@ -62,29 +57,18 @@ const pairs = (arr) => arr.map((v, i) => abc[i] + '　' + v)
 function overview() {
   return (
     title(
-      '协议核心 · 显卡机柜与无线网卡',
-      '一格内放置，拖动旋转，滚轮缩放。',
-      seg('family', ['机架式 A–C', '工作站 D–F']) +
-        '<div class="choice">' +
-        btn('rear', !state.rear, state.rear ? '正面' : '背面接线') +
-        btn('outdoor', !state.outdoor, state.outdoor ? '返回展台' : '放入场景') +
-        '</div>',
+      '协议核心 · 20U 显卡机柜',
+      '1 × 1 × 1 格，拖动旋转，滚轮缩放。',
+      '<div class="choice">' + save('GLB', 0) + '</div>',
     ) +
-    grid((j) => {
-      const i = state.family * 3 + j
-      return (
-        frame('core', i, abc[i] + '　' + titles[i]) +
-        `<div class="line"><h3>${cabinets[i][2]}</h3>${save('GLB', i)}</div>` +
-        `<p>${cabinets[i][3]}</p>`
-      )
-    }) +
+    grid((i) => frame('core', i, ['玻璃前门', '背面散热网', '场景预览'][i])) +
     title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
     grid((i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>')
   )
 }
 const ledNames = ['白', '青', '红', '蓝', '黄', '绿', '橙', '品红']
 function lab(active, colors) {
-  const { core: c, icon: i, enabled } = state
+  const { icon: i, enabled } = state
   const chips = protocols(i)
     .map(({ id, name, path }) => {
       const led = state.colors[id]
@@ -112,7 +96,7 @@ function lab(active, colors) {
     '<button id="restore">恢复配色</button></div>' +
     frame(
       'scene',
-      c,
+      0,
       '',
       crosshair + (status ? `<div class="applied">${status}</div>` : '') + (enabled.has('reload') ? hud(i) : ''),
     ) +
@@ -123,7 +107,6 @@ function lab(active, colors) {
     '<div class="wide">' +
     `<label class="choice"><small>彩光不透明度</small><input id="opacity" type="range" value="${state.opacity}" min="0" max="100" step="5"><output class="time">${state.opacity}%</output></label>` +
     seg('viewpoint', ['地面', '顶角'], '机位') +
-    seg('core', pairs(titles), '核心') +
     seg('icon', pairs(labels), '图标') +
     '</div>'
   )
@@ -197,7 +180,7 @@ function status() {
 }
 function renderPage() {
   $('fail').textContent = ''
-  $('nav').innerHTML = ['方案对照', '边界漫游', '上膛动作', '图标与 HUD'].map((n, i) => btn('tab', i, n)).join('')
+  $('nav').innerHTML = ['机柜预览', '边界漫游', '上膛动作', '图标与 HUD'].map((n, i) => btn('tab', i, n)).join('')
   const active = protocols(state.icon).filter((p) => state.enabled.has(p.id))
   const colors = boundaryColors(active.map((p) => leds[state.colors[p.id]]))
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
@@ -320,10 +303,10 @@ function pause() {
   status()
 }
 async function download(k, i) {
-  const data = k === 'SVG' ? icons[i] : await new GLTFExporter().parseAsync(core(i), { binary: true })
+  const data = k === 'SVG' ? icons[i] : await new GLTFExporter().parseAsync(core(), { binary: true })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([data], { type: k === 'SVG' ? 'image/svg+xml' : 'model/gltf-binary' }))
-  a.download = (k === 'SVG' ? 'reload-' : 'core-') + abc[i] + '.' + k.toLowerCase()
+  a.download = k === 'SVG' ? 'reload-' + abc[i] + '.svg' : 'ProtocolCore.glb'
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }

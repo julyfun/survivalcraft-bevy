@@ -326,11 +326,10 @@ function screen(state, active, color) {
 }
 
 export function display(index, kind, state, active, color) {
-  const i = kind === 'core' ? index : state.core
   const hero = kind === 'core'
   const wall = hero || !active.length ? null : screen(state, active, color)
-  const { scene, cam, light } = stage(hero && state.outdoor ? 'outdoor' : kind, wall)
-  const root = core(i)
+  const { scene, cam, light } = stage(hero && index === 2 ? 'outdoor' : kind, wall)
+  const root = core()
   scene.add(root)
   const fans = root.getObjectsByProperty('name', 'Fan')
   const wide = kind === 'scene'
@@ -341,11 +340,11 @@ export function display(index, kind, state, active, color) {
     light(night)
     for (const fan of fans) fan.rotation.z = -t * 4
     if (hero) {
-      const pitch = 0.27 + view.tilt,
-        yaw = (state.rear ? (i < 3 ? 2.64 : -1.09) : i === 3 ? -0.48 : 0.49) - view.turn,
-        r = (state.outdoor ? 2.7 : i < 3 ? 2.04 : 1.54) * view.zoom * Math.max(1, 1.14 / cam.aspect)
-      cam.position.set(Math.sin(yaw) * Math.cos(pitch) * r, 0.4 + Math.sin(pitch) * r, Math.cos(yaw) * Math.cos(pitch) * r)
-      cam.lookAt(0, 0.4, 0)
+      const pitch = [0.25, 0.39, 0.2][index] + view.tilt,
+        yaw = [0.46, -2.6, -0.45][index] - view.turn,
+        r = [2.72, 2.92, 3.5][index] * view.zoom * Math.max(1, 1.14 / cam.aspect)
+      cam.position.set(Math.sin(yaw) * Math.cos(pitch) * r, 0.48 + Math.sin(pitch) * r, Math.cos(yaw) * Math.cos(pitch) * r)
+      cam.lookAt(0, 0.48, 0)
     } else {
       if (wall) {
         wall.palette.ledAlpha.value = state.opacity / 100
