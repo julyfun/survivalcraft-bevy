@@ -15,7 +15,6 @@ use sc_i18n::i18n::I18n;
 use sc_render::first_person;
 use sc_ui_hud::{edit_ui, messages_ui, player_input, survival_hud, ui};
 use sc_world::{
-    catalog::Catalog,
     protocol::Intent,
     protocol_core::{self, Action, Cabinet},
     weapon_editor::{self, Instruction},
@@ -55,7 +54,6 @@ pub fn client(app: &mut App) {
 
 #[derive(Resource, Default)]
 struct Controls {
-    preferred: Option<u32>,
     reload: bool,
     hint: f32,
 }
@@ -63,7 +61,7 @@ struct Controls {
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Control {
     Reload,
-    Ammo,
+    Hint,
     Pack,
 }
 
@@ -87,14 +85,6 @@ fn active(client: &Client) -> bool {
         .avatar
         .is_some_and(|p| client.protocols.cabinets.iter().any(|c| c.covers(p.eye)))
 }
-fn choices(game: &Session, controls: &Controls) -> (Vec<u32>, usize) {
-    let rounds = protocol_core::rounds(&game.inventory, game.inventory.slot(game.selected));
-    let index = rounds
-        .iter()
-        .position(|&r| Some(r) == controls.preferred)
-        .unwrap_or(0);
-    (rounds, index)
-}
 fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Controls) {
     if !game.playing || game.map_open || !survival_hud::available(game) {
         return;
@@ -104,23 +94,19 @@ fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Contro
             Some(c) if c.owner == client.id => Action::Remove(c.cell),
             _ => Action::Place,
         },
-        Control::Reload | Control::Ammo => {
+        Control::Hint => return,
+        Control::Reload => {
             if !active(client) || client.protocols.progress(client.id).is_some() {
                 return;
             }
-            let (rounds, index) = choices(game, controls);
-            let Some(&ammo) = rounds.get(index) else {
+            let held = game.inventory.slot(game.selected);
+            if protocol_core::plan(&game.inventory, held).is_err() {
                 controls.hint = 1.2;
-                return;
-            };
-            if kind == Control::Ammo {
-                controls.preferred = Some(rounds[(index + 1) % rounds.len()]);
                 return;
             }
             Action::Reload {
                 slot: game.selected as u8,
-                weapon: game.inventory.slot(game.selected).value,
-                ammo,
+                weapon: held.value,
             }
         }
     };
@@ -147,16 +133,10 @@ fn keyboard(
     {
         return;
     }
-    let in_zone = active(&client);
-    controls.reload = in_zone && keys.clear_just_pressed(KeyCode::KeyR);
-    let action = if game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB) {
-        Control::Pack
-    } else if in_zone && keys.clear_just_pressed(KeyCode::KeyX) {
-        Control::Ammo
-    } else {
-        return;
-    };
-    act(action, &game, &mut client, &mut controls);
+    controls.reload = active(&client) && keys.clear_just_pressed(KeyCode::KeyR);
+    if game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB) {
+        act(Control::Pack, &game, &mut client, &mut controls);
+    }
 }
 
 // Consume the key before mount, resolve the selected weapon after hotbar input.
@@ -221,21 +201,23 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 ..default()
             },
         ));
-    for kind in [Control::Ammo, Control::Pack] {
-        commands
-            .spawn((
-                kind,
-                Button,
-                Node {
-                    position_type: PositionType::Absolute,
-                    display: Display::None,
-                    padding: UiRect::all(Val::Px(4.)),
-                    ..default()
-                },
-                ZIndex(30),
-            ))
-            .observe(click)
-            .with_child((ui::label("", 13.), TextOutline::with_shadow()));
+    for kind in [Control::Hint, Control::Pack] {
+        let mut entry = commands.spawn((
+            kind,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                padding: UiRect::all(Val::Px(4.)),
+                ..default()
+            },
+            ZIndex(30),
+        ));
+        if kind == Control::Pack {
+            entry.insert(Button).observe(click);
+        } else {
+            entry.insert(Pickable::IGNORE);
+        }
+        entry.with_child((ui::label("", 13.), TextOutline::with_shadow()));
     }
 }
 
@@ -256,7 +238,6 @@ fn hud(
     client: Res<Client>,
     mut controls: ResMut<Controls>,
     locale: Res<I18n>,
-    catalog: Res<Catalog>,
     mut buttons: Buttons,
     mut labels: Query<&mut Text>,
     time: Res<Time>,
@@ -274,11 +255,6 @@ fn hud(
     let held = game.inventory.slot(game.selected);
     let in_zone = show && active(&client);
     controls.hint = (controls.hint - time.delta_secs()).max(0.);
-    let (rounds, index) = if in_zone && loading.is_none() {
-        choices(&game, &controls)
-    } else {
-        Default::default()
-    };
     for (kind, mut node, children, image, pressed) in &mut buttons {
         let (right, top, caption) = match kind {
             Control::Reload if in_zone => {
@@ -295,33 +271,24 @@ fn hud(
                 }
                 (0., base, String::new())
             }
-            Control::Ammo
-                if in_zone && controls.hint > 0. && rounds.is_empty() && loading.is_none() =>
+            Control::Hint
+                if in_zone
+                    && controls.hint > 0.
+                    && loading.is_none()
+                    && let Err(step) = protocol_core::plan(&game.inventory, held) =>
             {
-                let hint = if !weapon_editor::supported(held.value) {
-                    "protocol-weapon"
-                } else {
-                    match protocol_core::plan(&game.inventory, held, 0)
-                        .err()
-                        .unwrap_or(Instruction::Ready)
-                    {
-                        Instruction::Ready => "ui-weapon-ready",
-                        Instruction::LoadArrow => "ui-shot-load-arrow",
-                        Instruction::LoadBolt | Instruction::Pull => "ui-shot-load-bolt",
-                        Instruction::LoadPowder => "ui-shot-load-powder",
-                        Instruction::LoadWad => "protocol-wad",
-                        Instruction::LoadBullet => "protocol-bullet",
+                let hint = match step {
+                    Instruction::Ready if !weapon_editor::supported(held.value) => {
+                        "protocol-weapon"
                     }
+                    Instruction::Ready => "ui-weapon-ready",
+                    Instruction::LoadArrow => "ui-shot-load-arrow",
+                    Instruction::LoadBolt | Instruction::Pull => "ui-shot-load-bolt",
+                    Instruction::LoadPowder => "ui-shot-load-powder",
+                    Instruction::LoadWad => "protocol-wad",
+                    Instruction::LoadBullet => "protocol-bullet",
                 };
                 (68., base + 30., text(hint))
-            }
-            Control::Ammo if rounds.len() > 1 => {
-                let ammo = rounds[index];
-                (
-                    68.,
-                    base + 30.,
-                    format!("{} (X)", locale.item_name(ammo, catalog.name(ammo))),
-                )
             }
             Control::Pack
                 if show

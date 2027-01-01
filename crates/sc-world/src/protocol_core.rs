@@ -1,6 +1,6 @@
 //! Shared wire types and inventory rules for protocol cabinets.
 use crate::{
-    inventory::{Inventory, Slot},
+    inventory::{HOT_SLOTS, Inventory, Slot},
     item_processing::replacement,
     protocol::PlayerId,
     weapon_editor::{self, Instruction},
@@ -20,7 +20,7 @@ pub enum Action {
     Remove([i32; 3]),
     Enable([i32; 3], bool),
     Resize([i32; 3], u8, u8),
-    Reload { slot: u8, weapon: u32, ammo: u32 },
+    Reload { slot: u8, weapon: u32 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cabinet {
@@ -69,7 +69,7 @@ pub struct Load {
 }
 
 /// Simulate the same one-item operations as the manual editor without touching the bag.
-pub fn plan(inventory: &Inventory, mut weapon: Slot, ammo: u32) -> Result<Load, Instruction> {
+pub fn plan(inventory: &Inventory, mut weapon: Slot) -> Result<Load, Instruction> {
     use Instruction::*;
     let mut sources = Vec::new();
     let mut ticks = 0;
@@ -93,19 +93,15 @@ pub fn plan(inventory: &Inventory, mut weapon: Slot, ammo: u32) -> Result<Load, 
                 ticks += 18;
             }
             _ => {
-                let final_round = matches!(step, LoadBullet | LoadBolt | LoadArrow);
-                let (index, value) = inventory
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, s)| {
-                        if s.count == 0
-                            || (final_round && s.value != ammo)
-                            || !matches!(s.value & 1023, 109 | 205 | 214 | 192)
-                        {
+                let (index, value) = (0..usize::from(inventory.visible))
+                    .chain(HOT_SLOTS..inventory.slots.len())
+                    .find_map(|i| {
+                        let item = inventory.item(i)?;
+                        // The manual editor also accepts weapon attachments.
+                        if !matches!(item & 1023, 109 | 205 | 214 | 192) {
                             return None;
                         }
-                        replacement(weapon, s.value).map(|v| (i, v))
+                        replacement(weapon, item).map(|v| (i, v))
                     })
                     .ok_or(step)?;
                 weapon.value = value;
@@ -114,19 +110,4 @@ pub fn plan(inventory: &Inventory, mut weapon: Slot, ammo: u32) -> Result<Load, 
             }
         }
     }
-}
-
-/// Inventory order is the default. Stack duplicates do not create extra choices.
-pub fn rounds(bag: &Inventory, weapon: Slot) -> Vec<u32> {
-    let mut values = Vec::new();
-    for s in &bag.slots {
-        if s.count > 0
-            && matches!(s.value & 1023, 192 | 214)
-            && !values.contains(&s.value)
-            && plan(bag, weapon, s.value).is_ok()
-        {
-            values.push(s.value);
-        }
-    }
-    values
 }

@@ -91,7 +91,6 @@ fn shared_range_changes_cancel_loading_without_charging_materials() {
     let reload = Intent::ProtocolCore(Action::Reload {
         slot: 0,
         weapon: 212,
-        ammo: 214,
     });
     core.command(alice, 1, 0, input(0)).unwrap();
     core.command(alice, 2, 0, reload.clone()).unwrap();
@@ -117,6 +116,28 @@ fn shared_range_changes_cancel_loading_without_charging_materials() {
 }
 
 #[test]
+fn reload_uses_first_compatible_hotbar_then_backpack_stack() {
+    use sc_world::inventory::{HOT_SLOTS, Inventory};
+    let mut bag = Inventory::default();
+    let bullet = 214;
+    let alternate = 214 | (1 << 14);
+    assert!(bag.add_slot(0, 212 | (2 << 14), 1));
+    assert!(bag.add_slot(1, 192, 1));
+    assert!(bag.add_slot(2, alternate, 1));
+    assert!(bag.add_slot(3, bullet, 1));
+    assert!(bag.add_slot(HOT_SLOTS, bullet, 1));
+    assert!(bag.add_slot(HOT_SLOTS + 1, alternate, 1));
+    let source = |bag: &Inventory| protocol_core::plan(bag, bag.slot(0)).unwrap().sources;
+    assert_eq!(source(&bag), [2]);
+    bag.remove_slot(2, 1);
+    assert_eq!(source(&bag), [3]);
+    bag.visible = 3;
+    assert_eq!(source(&bag), [HOT_SLOTS]);
+    bag.remove_slot(HOT_SLOTS, 1);
+    assert_eq!(source(&bag), [HOT_SLOTS + 1]);
+}
+
+#[test]
 fn staged_load_and_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = world(dir.path());
@@ -124,28 +145,23 @@ fn staged_load_and_cancellation() {
     let (id, _) = core.join("Alice".into(), None).unwrap();
     let bag = core.player(id).unwrap().view.inventory;
     let partial = bag.slot(3);
-    let load = protocol_core::plan(bag, partial, 214).unwrap();
+    let load = protocol_core::plan(bag, partial).unwrap();
     assert_eq!(load.ticks, 20);
     assert_eq!(load.sources.len(), 2);
     let mut missing = bag.clone();
     let wad = missing.slots.iter().position(|s| s.value == 205).unwrap();
     missing.remove_slot(wad, 24);
     assert_eq!(
-        protocol_core::plan(&missing, partial, 214),
+        protocol_core::plan(&missing, partial),
         Err(Instruction::LoadWad)
     );
-    assert_eq!(
-        protocol_core::rounds(bag, bag.slot(1)),
-        [192 | (5 << 14), 192 | (6 << 14)]
-    );
-    assert_eq!(
-        protocol_core::rounds(bag, bag.slot(2)),
-        [192, 192 | (1 << 14)]
-    );
+    for (weapon, expected) in [(1, 192 | (5 << 14)), (2, 192)] {
+        let load = protocol_core::plan(bag, bag.slot(weapon)).unwrap();
+        assert_eq!(bag.item(load.sources[0]), Some(expected));
+    }
     let reload = Intent::ProtocolCore(Action::Reload {
         slot: 3,
         weapon: partial.value,
-        ammo: 214,
     });
     core.command(id, 1, 0, input(3)).unwrap();
     core.command(id, 2, 0, reload.clone()).unwrap();
@@ -231,6 +247,8 @@ fn local_and_network_clients_reload_independently() {
                         if instruction(slot.value) == Instruction::Ready && slot.count > 0 {
                             loaded[i] = true;
                             assert_eq!(inventory.count(109), if i == 0 { 23 } else { 24 });
+                            assert_eq!(inventory.count(214), if i == 0 { 23 } else { 24 });
+                            assert_eq!(inventory.count(214 | (1 << 14)), 24);
                             assert_eq!(
                                 inventory.count(192 | (5 << 14)),
                                 if i == 1 { 23 } else { 24 }
@@ -246,7 +264,6 @@ fn local_and_network_clients_reload_independently() {
                 let action = Action::Reload {
                     slot: i as u8,
                     weapon: [212, 200][i],
-                    ammo: [214, 192 | (5 << 14)][i],
                 };
                 for (sequence, intent) in [(1, input(i as u8)), (2, Intent::ProtocolCore(action))] {
                     io.send(&ClientMessage::Command {

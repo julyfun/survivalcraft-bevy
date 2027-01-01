@@ -32,7 +32,6 @@ impl State {
 pub(crate) struct Reload {
     slot: usize,
     weapon: u32,
-    ammo: u32,
     start: u64,
     duration: u64,
 }
@@ -188,7 +187,7 @@ impl Core {
                 }
                 self.simulation.request_save(true);
             }
-            Action::Reload { slot, weapon, ammo } => {
+            Action::Reload { slot, weapon } => {
                 if !self.protocols.cabinets.iter().any(|c| c.covers(eye))
                     || self.protocols.loading.contains_key(&id)
                     || p.input.selected != slot
@@ -201,14 +200,13 @@ impl Core {
                 if held.value != weapon {
                     return Err("Weapon changed".into());
                 }
-                let load = protocol_core::plan(p.view.inventory, held, ammo)
+                let load = protocol_core::plan(p.view.inventory, held)
                     .map_err(|_| "Missing ammunition")?;
                 self.protocols.loading.insert(
                     id,
                     Reload {
                         slot,
                         weapon,
-                        ammo,
                         start: self.tick(),
                         duration: load.ticks,
                     },
@@ -261,7 +259,7 @@ impl Core {
             return true;
         }
         // Nothing is reserved. Recheck every ingredient before committing the transaction.
-        let Ok(load) = protocol_core::plan(p.view.inventory, held, r.ammo) else {
+        let Ok(load) = protocol_core::plan(p.view.inventory, held) else {
             return false;
         };
         let entity = p.entity;
