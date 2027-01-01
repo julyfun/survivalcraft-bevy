@@ -29,13 +29,13 @@ fn fragment(input: VertexOutput) -> FragmentOutput {
     let fade = 1.0-smoothstep(10.,24.,range);
     let line = max(grid(uv,1.,0.008),grid(uv,0.5,0.0025)*0.45);
     let tile = fract((uv + vec2<f32>(0.,1.))/4.) - 0.5;
-    let icon_uv = tile*vec2<f32>(10.,-10.) + 0.5;
+    let icon_uv = tile*vec2<f32>(10.,-10.) + vec2<f32>(44.5,50.5)/96.;
     let icon = textureSample(glyph,glyph_sampler,icon_uv).a * near;
     let glow = exp(-dst*9.);
     let sharp = 1.-smoothstep(0.006,0.02+fwidth(dst),dst);
-    let color = mix(vec3<f32>(0.08,0.83,1.),vec3<f32>(1.),max(icon,0.48*sharp));
-    let alpha = 0.038 + fade*line*0.10 + near*0.018 + icon*0.46 + 0.20*glow + sharp*0.62;
+    let color = mix(vec3<f32>(0.05,0.50,0.68),vec3<f32>(0.65,0.85,0.92),max(icon,0.25*sharp));
+    let alpha = 0.014 + fade*line*0.055 + near*0.008 + icon*0.27 + 0.08*glow + sharp*0.32;
     var out: FragmentOutput;
-    out.color=vec4<f32>(color,min(0.96,alpha));
+    out.color=vec4<f32>(color,min(0.5,alpha));
     return out;
 }

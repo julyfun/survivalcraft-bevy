@@ -52,12 +52,6 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 
-fn select(event: On<Activate>, tabs: Query<&Tab>, mut panel: Single<&mut Panel>) {
-    if let Ok(tab) = tabs.get(event.entity) {
-        panel.0 = *tab;
-    }
-}
-
 fn cabinet(editor: &edit_ui::State, client: &Client) -> Option<Cabinet> {
     let cell = editor.external_block()?;
     let eye = client.avatar?.eye;
@@ -69,9 +63,27 @@ fn cabinet(editor: &edit_ui::State, client: &Client) -> Option<Cabinet> {
         .find(|c| c.cell == cell && c.accessible(client.id, eye))
 }
 
-fn enable(_: On<Activate>, editor: Res<edit_ui::State>, mut client: ResMut<Client>) {
-    if let Some(c) = cabinet(&editor, &client) {
+fn activate(
+    event: On<Activate>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    game: Res<Session>,
+    editor: Res<edit_ui::State>,
+    mut client: ResMut<Client>,
+    (tabs, mut panel): (Query<&Tab>, Single<&mut Panel>),
+) {
+    if let Ok(tab) = tabs.get(event.entity) {
+        if panel.0 == *tab {
+            return;
+        }
+        panel.0 = *tab;
+    } else if let Some(c) = cabinet(&editor, &client) {
         client.queue(Intent::ProtocolCore(Action::Enable(c.cell, !c.enabled)));
+    } else {
+        return;
+    }
+    if game.sound {
+        frontend::click(&mut commands, &assets);
     }
 }
 
@@ -121,7 +133,7 @@ fn build(commands: &mut Commands, assets: &AssetServer, c: Cabinet) {
                                 Button,
                                 frontend::button(120., 52., ButtonStyle::Neutral),
                             ))
-                            .observe(select)
+                            .observe(activate)
                             .with_child((frontend::button_text("", 21.), Localized(key)));
                         });
                 }
@@ -184,10 +196,10 @@ fn build(commands: &mut Commands, assets: &AssetServer, c: Cabinet) {
                     TextColor(frontend::DISABLED_TEXT),
                 ));
                 p.spawn((Page(Tab::Abilities), Button, rect(40., 122., 350., 64.)))
-                    .observe(enable)
+                    .observe(activate)
                     .with_children(|row| {
                         row.spawn((
-                            ImageNode::new(assets.load("protocol/reload.png")),
+                            reload_icon(assets),
                             rect(4., 10., 44., 44.),
                             Pickable::IGNORE,
                         ));

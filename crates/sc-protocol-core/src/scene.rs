@@ -117,7 +117,7 @@ fn sync(
                 MeshMaterial3d(mats.add(Boundary {
                     center: cabinet.center().extend(0.),
                     half: cabinet.half().extend(0.),
-                    glyph: assets.load("protocol/reload.png"),
+                    glyph: super::glyph(&assets),
                 })),
                 Transform::from_translation(cabinet.center() - cabinet.origin())
                     .with_scale(2. * cabinet.half()),

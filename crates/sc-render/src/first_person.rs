@@ -493,6 +493,35 @@ fn forearm(grip: Vec3, elbow: Vec3) -> Transform {
         .with_scale(Vec3::new(width, width, (arm.length() + RADIUS) / 27.559))
 }
 
+fn gun_carry(client: &Client, bob: Transform, dt: f32) -> Transform {
+    let run = client
+        .prediction
+        .walk_motion(dt)
+        .filter(|m| !m.flying && !m.ladder && client.riding.is_none())
+        .map_or(0., |m| {
+            sc_client::bridge::run_weight((m.velocity - m.standing_velocity).xz().length())
+        });
+    Transform::from_translation((bob.translation + Vec3::new(-0.14, -0.06, -0.09)) * run)
+        .with_rotation(Quat::IDENTITY.slerp(
+            bob.rotation * Quat::from_euler(EulerRot::YXZ, 0.63, -0.49, -0.12),
+            run,
+        ))
+}
+
+fn reload_motion(pose: &sc_client::bridge::ReloadPose) -> Transform {
+    Transform::from_xyz(
+        -0.28 * pose.turn,
+        0.09 * pose.turn - 0.046 * pose.press,
+        0.04 * pose.turn - 0.12 * pose.push,
+    )
+    .with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        1.12 * pose.turn,
+        -0.22 * pose.turn - 0.086 * pose.press,
+        -0.48 * pose.turn + 0.18 * pose.press,
+    ))
+}
+
 fn baked_held_transform(
     resting: Vec3,
     rest_deg: [f32; 3],
@@ -614,7 +643,7 @@ pub fn update(
     }).unwrap_or_default();
     let lag = aim_pose.look_lag(camera.rotation, show_model && !loading, dt);
     let bob = bobbing(player, &client);
-    if show_model && value.is_none() {
+    if show_model && (loading || value.is_none()) {
         *hand.1 = Visibility::Visible;
         let offset = bob.translation + Vec3::new(-0.1, 0.2, -0.05) * amount;
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_4 * amount);
@@ -679,6 +708,15 @@ pub fn update(
         let blend = (10. * dt).clamp(0., 1.);
         aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
+        let reload = client.reload_progress(&game).map(|t| sc_client::bridge::reload_pose(v, t));
+        let gun = v & 1023 == 212;
+        let bob = if let Some(pose) = &reload {
+            reload_motion(pose)
+        } else if gun && aim.is_none() {
+            gun_carry(&client, bob, dt)
+        } else {
+            bob
+        };
         let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_2 * amount);
         let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
         let local = if let Some(model) = baked.filter(|_| sc_world::slash::machete(v)) {
@@ -708,6 +746,14 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
+        if gun && let Some(pose) = reload {
+            // Follow the muzzle in the baked first-person mesh, including aim recovery.
+            let muzzle = local.transform_point(Vec3::new(0.6, -0.08, -1.));
+            let grip = muzzle + Vec3::new(-0.21, -0.19, 0.07) * (1. - pose.press);
+            let rest = Vec3::new(-0.51, -0.7, -0.34);
+            *hand.0 = lag * forearm(rest.lerp(grip, pose.turn), Vec3::new(-0.53, -0.67, -0.1));
+            *hand.1 = Visibility::Visible;
+        }
         *held.1 = lag * local;
     } else {
         *held.2 = Visibility::Hidden;

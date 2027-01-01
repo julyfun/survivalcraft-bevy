@@ -3,6 +3,7 @@ mod panel;
 mod scene;
 
 use bevy::{
+    image::{ImageLoaderSettings, ImageSampler},
     prelude::*,
     ui_widgets::{Activate, Button},
 };
@@ -12,7 +13,6 @@ use sc_client::{
     client::Client,
 };
 use sc_i18n::i18n::I18n;
-use sc_render::first_person;
 use sc_ui_hud::{edit_ui, messages_ui, player_input, survival_hud, ui};
 use sc_world::{
     protocol::Intent,
@@ -46,7 +46,6 @@ pub fn client(app: &mut App) {
                     .after(player_input::move_player)
                     .before(sc_client::client::send_input),
                 hud.after(dispatch),
-                animate.after(first_person::update),
             )
                 .run_if(world_active),
         );
@@ -176,27 +175,55 @@ fn click(
     }
 }
 
+fn glyph(assets: &AssetServer) -> Handle<Image> {
+    assets
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.sampler = ImageSampler::linear()
+        })
+        .load("protocol/reload.png")
+}
+
+fn reload_icon(assets: &AssetServer) -> ImageNode {
+    // Center the visible cartridge (x 20..69, y 20..81) inside the transparent padding.
+    ImageNode {
+        image: glyph(assets),
+        rect: Some(Rect::new(4.5, 10.5, 84.5, 90.5)),
+        ..default()
+    }
+}
+
 fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands
         .spawn((
             Control::Reload,
             Button,
-            survival_hud::panel_node(true, 148.),
-            ZIndex(30),
-            ImageNode {
-                image: assets.load("protocol/button.png"),
-                rect: Some(Rect::new(0., 0., 64., 64.)),
-                ..default()
+            Node {
+                border: UiRect::all(px(4.)),
+                border_radius: BorderRadius::left(px(24.)),
+                ..survival_hud::panel_node(true, 148.)
             },
+            BorderColor::all(Color::srgb_u8(120, 119, 106)),
+            BackgroundColor::default(),
+            ZIndex(30),
         ))
         .observe(click)
+        .with_child((
+            reload_icon(&assets),
+            Node {
+                width: percent(100.),
+                height: percent(100.),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
         .with_child(survival_hud::control_label(
             survival_hud::ControlLabel::Fixed("protocol-reload", "protocol-touch"),
             Justify::Right,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(16.),
-                right: Val::Px(72.),
+                top: Val::Px(12.),
+                right: Val::Px(68.),
                 width: Val::Px(160.),
                 ..default()
             },
@@ -228,7 +255,7 @@ type Buttons<'w, 's> = Query<
         &'static Control,
         &'static mut Node,
         &'static Children,
-        Option<&'static mut ImageNode>,
+        Option<&'static mut BackgroundColor>,
         Has<bevy::ui::Pressed>,
     ),
 >;
@@ -251,23 +278,20 @@ fn hud(
         148.
     };
     let text = |k| locale.text(k);
-    let loading = client.protocols.progress(client.id);
+    let loading = client.reload_progress(&game);
     let held = game.inventory.slot(game.selected);
     let in_zone = show && active(&client);
     controls.hint = (controls.hint - time.delta_secs()).max(0.);
-    for (kind, mut node, children, image, pressed) in &mut buttons {
+    for (kind, mut node, children, background, pressed) in &mut buttons {
         let (right, top, caption) = match kind {
             Control::Reload if in_zone => {
-                if let Some(mut image) = image {
-                    let x = if pressed || loading.is_some() {
-                        64.
+                if let Some(mut background) = background {
+                    let color = if pressed || loading.is_some() {
+                        Color::srgba_u8(191, 191, 191, 216)
                     } else {
-                        0.
+                        Color::srgba_u8(35, 35, 35, 198)
                     };
-                    image
-                        .reborrow()
-                        .map_unchanged(|im| &mut im.rect)
-                        .set_if_neq(Some(Rect::new(x, 0., x + 64., 64.)));
+                    background.set_if_neq(BackgroundColor(color));
                 }
                 (0., base, String::new())
             }
@@ -275,13 +299,11 @@ fn hud(
                 if in_zone
                     && controls.hint > 0.
                     && loading.is_none()
-                    && let Err(step) = protocol_core::plan(&game.inventory, held) =>
+                    && let Err(step) = protocol_core::plan(&game.inventory, held)
+                    && !(step == Instruction::Ready && weapon_editor::supported(held.value)) =>
             {
                 let hint = match step {
-                    Instruction::Ready if !weapon_editor::supported(held.value) => {
-                        "protocol-weapon"
-                    }
-                    Instruction::Ready => "ui-weapon-ready",
+                    Instruction::Ready => "protocol-weapon",
                     Instruction::LoadArrow => "ui-shot-load-arrow",
                     Instruction::LoadBolt | Instruction::Pull => "ui-shot-load-bolt",
                     Instruction::LoadPowder => "ui-shot-load-powder",
@@ -340,17 +362,5 @@ fn hud(
                 }
             }
         }
-    }
-}
-
-fn animate(client: Res<Client>, mut held: Query<&mut Transform, With<first_person::Held>>) {
-    let Some(t) = client.protocols.progress(client.id) else {
-        return;
-    };
-    let lift = (t * std::f32::consts::PI).sin();
-    for mut pose in &mut held {
-        pose.translation += Vec3::new(-0.18, 0.10, 0.08) * lift;
-        pose.rotate_z(0.65 * lift);
-        pose.rotate_x(-0.36 * lift);
     }
 }

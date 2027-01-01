@@ -185,7 +185,7 @@ export function motion(first, state, i) {
       phase = p * Math.PI * 2,
       wave = Math.sin(phase),
       rise = running ? -0.038 + 0.04 * Math.cos(2 * phase + 1.05) : 0,
-      a = running ? 1 : pulse(p, 0, 0.16, 0.83, 1),
+      a = running ? 1 : pulse(p, 0, 0.16, 0.87, 1),
       seg = Math.min(2, Math.floor(3 * p)),
       u = 3 * p - seg,
       hit = running ? 0 : gun ? pulse(u, 0.29, 0.57, 0.65, 0.9) : pulse(p, 0.38, 0.72, 0.76, 0.95),

@@ -7,6 +7,53 @@ use sc_i18n::i18n::I18n;
 pub const BODY_WIDTH: f32 = 160.;
 pub const BODY_HEIGHT: f32 = 4. * 72.;
 
+pub fn run_weight(speed: f32) -> f32 {
+    ((speed - 2.25) / 0.85).clamp(0., 1.)
+}
+
+/// Hold the weapon across the body, seat each remaining load, then push it forward.
+pub struct ReloadPose {
+    pub turn: f32,
+    pub press: f32,
+    pub push: f32,
+}
+
+pub fn reload_pose(weapon: u32, t: f32) -> ReloadPose {
+    use sc_world::weapon_editor::{Instruction, instruction};
+    let stages = match instruction(weapon) {
+        Instruction::LoadPowder => 3.,
+        Instruction::LoadWad => 2.,
+        _ => 1.,
+    };
+    let ease = |v: f32| {
+        let x = v.clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    // Complete the last press before rotating back to the sights.
+    let turn = ease(t / 0.16) * ease((1. - t) / 0.13);
+    let cycle = (t * stages).fract();
+    ReloadPose {
+        turn,
+        press: turn * ease((cycle - 0.29) / 0.28) * ease((0.9 - cycle) / 0.25),
+        push: ease((t - 0.76) / 0.14) * ease((1. - t) / 0.1),
+    }
+}
+
+#[test]
+fn musket_seats_only_the_remaining_loads() {
+    for (loaded, count) in [(0, 3), (1, 2), (2, 1)] {
+        let pose = |tick: i32| reload_pose(212 | (loaded << 14), tick as f32 / (10 * count) as f32);
+        for i in 0..count {
+            assert_eq!(pose(i * 10).press, 0.);
+            assert_eq!(pose(i * 10 + 6).press, 1.);
+        }
+        for tick in [0, 10 * count] {
+            let p = pose(tick);
+            assert_eq!([p.turn, p.press, p.push], [0.; 3]);
+        }
+    }
+}
+
 pub fn poke_amount(phase: f32) -> f32 {
     if phase > 0. && phase < 1. {
         (phase.sqrt() * std::f32::consts::PI).sin()

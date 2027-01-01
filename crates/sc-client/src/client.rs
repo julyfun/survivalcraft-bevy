@@ -2449,6 +2449,13 @@ impl Client {
         }
     }
 
+    pub fn reload_progress(&self, game: &Session) -> Option<f32> {
+        self.protocols.progress(self.id).filter(|_| {
+            usize::from(self.snapshot_selected) == game.selected
+                && game.held().is_some_and(sc_world::weapon_editor::supported)
+        })
+    }
+
     pub fn active_scope(&self, game: &Session) -> Option<sc_world::weapon_aim::ScopeView> {
         let scope = self.scope?;
         (self.connected
@@ -2566,9 +2573,15 @@ impl AvatarAngles {
         let crouch = target.ground_crouch();
         let fold = locomotion::crouch_weight(crouch);
         let swing = phase.sin() * stride;
+        let gun = target.held & 1023 == 212;
         let arm = |idle: f32, spread: f32, side: f32| {
+            let (pitch, spread) = if gun {
+                (0., 0.)
+            } else {
+                (idle + side * 0.65 * swing * travel.y, spread)
+            };
             Vec3::new(
-                (idle + side * 0.65 * swing * travel.y).lerp(62f32.to_radians() * (1. - weight), fold),
+                pitch.lerp(62f32.to_radians() * (1. - weight), fold),
                 0.,
                 side * spread.lerp(17f32.to_radians(), fold),
             )
@@ -2584,6 +2597,11 @@ impl AvatarAngles {
         hand2.x += raise
             + FRAC_PI_2 * crate::bridge::poke_amount(poke)
             + (aim + 0.7 * pitch).clamp(-1.4, 2.2);
+        if gun {
+            let run = crate::bridge::run_weight(5. * stride) * (1. - weight) * (1. - fold);
+            hand1 += Vec3::new(0.99, -0.43, 0.) * run;
+            hand2 += Vec3::new(0.54, 0.54, -0.14) * run;
+        }
         Self {
             head: Vec2::new(
                 (1. - fold) * range(-0.3, 0.3, 1.02 * t - 100.),
@@ -2810,11 +2828,17 @@ pub fn avatars(
         targets.insert(client.id, own);
     }
     for &(id, progress) in &client.protocols.loading {
-        if let Some(target) = targets.get_mut(&id) {
-            let lift = (progress * std::f32::consts::PI).sin();
-            target.aim_hand = lift;
-            target.hand_offset = [-0.14 * lift, 0.12 * lift, 0.];
-            target.hand_rotation = [-0.9 * lift, 0., 0.3 * lift];
+        if let Some(target) = targets.get_mut(&id)
+            && (id != client.id || local.is_some())
+        {
+            let pose = crate::bridge::reload_pose(target.held, progress);
+            target.aim_hand = 1.25 * pose.turn - 0.13 * pose.press;
+            target.hand_offset = [-0.14 * pose.turn, 0.08 * pose.turn, -0.12 * pose.push];
+            target.hand_rotation = [
+                -0.97 * pose.turn,
+                0.52 * pose.turn,
+                -0.43 * pose.turn + 0.16 * pose.press,
+            ];
         }
     }
     for target in targets.values_mut() {
@@ -2991,6 +3015,23 @@ fn armed_peer() -> RemotePlayerView {
         }),
         clothes_layers: Default::default(),
     }
+}
+
+#[test]
+fn slow_gun_carry_keeps_arms_still_and_legs_moving() {
+    let mut remote = armed_peer();
+    remote.held = 212;
+    remote.aim = None;
+    remote.poking = 0.;
+    let pose = |phase, stride| {
+        AvatarAngles::world(AvatarTarget::from(&remote), phase, phase, stride, 0., Vec2::Y)
+    };
+    let idle = pose(0., 0.);
+    let walk = pose(1.5, 0.4);
+    assert_ne!(idle.leg, walk.leg);
+    assert_eq!(idle.hand1, walk.hand1);
+    assert_eq!(idle.hand2, walk.hand2);
+    assert_ne!(idle.hand2, pose(1.5, 1.).hand2);
 }
 
 #[test]
