@@ -348,7 +348,7 @@ pub fn activate(
     mut client: ResMut<Client>,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
-    editor: Option<ResMut<crate::edit_ui::State>>,
+    mut editor: Option<ResMut<crate::edit_ui::State>>,
     stats: Option<Res<crate::vital_stats_ui::DialogState>>,
     category: Option<Res<crate::creative_ui::CategoryDialog>>,
     more: Option<ResMut<MoreMenu>>,
@@ -356,6 +356,13 @@ pub fn activate(
     let Ok(&panel) = buttons.get(event.entity) else {
         return;
     };
+    if panel == Panel::Back
+        && let Some(editor) = editor.as_deref_mut()
+        && editor.external_block().is_some()
+    {
+        editor.request();
+        return;
+    }
     if (!available(&game) && !matches!(panel, Panel::More))
         || (matches!(panel, Panel::More) && !crate::time_controls::more_visible(&game))
         || editor.as_deref().is_some_and(crate::edit_ui::State::blocks)

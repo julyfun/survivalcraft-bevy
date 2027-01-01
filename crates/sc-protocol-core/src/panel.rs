@@ -94,6 +94,7 @@ fn build(commands: &mut Commands, assets: &AssetServer, c: Cabinet) {
             WorldScoped,
             Panel(Tab::Abilities),
             ui::inventory_panel_root(),
+            Pickable::IGNORE,
             ZIndex(51),
             ui::panel_motion::Motion::opening(),
         ))
@@ -215,10 +216,7 @@ fn build(commands: &mut Commands, assets: &AssetServer, c: Cabinet) {
                             Pickable::IGNORE,
                         ));
                     });
-                p.spawn((Button, rect(551., 10., 42., 42.)))
-                    .observe(|_: On<Activate>, mut editor: ResMut<edit_ui::State>| editor.close())
-                    .with_child(ui::label("×", 30.));
-                p.spawn(rect(436., 12., 96., 38.)).with_child((
+                p.spawn(rect(436., 12., 144., 38.)).with_child((
                     Localized("protocol-fuel"),
                     ui::label("", 19.),
                     TextColor(frontend::DISABLED_TEXT),

@@ -64,7 +64,6 @@ struct Controls {
 enum Control {
     Reload,
     Ammo,
-    Configure,
     Pack,
 }
 
@@ -96,13 +95,7 @@ fn choices(game: &Session, controls: &Controls) -> (Vec<u32>, usize) {
         .unwrap_or(0);
     (rounds, index)
 }
-fn act(
-    kind: Control,
-    game: &Session,
-    client: &mut Client,
-    controls: &mut Controls,
-    editor: &mut edit_ui::State,
-) {
+fn act(kind: Control, game: &Session, client: &mut Client, controls: &mut Controls) {
     if !game.playing || game.map_open || !survival_hud::available(game) {
         return;
     }
@@ -111,11 +104,6 @@ fn act(
             Some(c) if c.owner == client.id => Action::Remove(c.cell),
             _ => Action::Place,
         },
-        Control::Configure => {
-            let Some(c) = nearest(client) else { return };
-            editor.edit_block(c.cell);
-            return;
-        }
         Control::Reload | Control::Ammo => {
             if !active(client) || client.protocols.progress(client.id).is_some() {
                 return;
@@ -145,14 +133,9 @@ fn keyboard(
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
     chat: Option<Res<messages_ui::ChatComposer>>,
-    mut editor: ResMut<edit_ui::State>,
+    editor: Res<edit_ui::State>,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    if editor.external_block().is_some() && window.focused && keys.clear_just_pressed(KeyCode::KeyP)
-    {
-        editor.close();
-        return;
-    }
     if !game.playing
         || game.just_entered
         || !window.focused
@@ -166,16 +149,14 @@ fn keyboard(
     }
     let in_zone = active(&client);
     controls.reload = in_zone && keys.clear_just_pressed(KeyCode::KeyR);
-    let action = if nearest(&client).is_some() && keys.clear_just_pressed(KeyCode::KeyP) {
-        Control::Configure
-    } else if game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB) {
+    let action = if game.rules.mode != Mode::Adventure && keys.clear_just_pressed(KeyCode::KeyB) {
         Control::Pack
     } else if in_zone && keys.clear_just_pressed(KeyCode::KeyX) {
         Control::Ammo
     } else {
         return;
     };
-    act(action, &game, &mut client, &mut controls, &mut editor);
+    act(action, &game, &mut client, &mut controls);
 }
 
 // Consume the key before mount, resolve the selected weapon after hotbar input.
@@ -183,16 +164,10 @@ fn dispatch(
     game: Res<Session>,
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
-    mut editor: ResMut<edit_ui::State>,
+    editor: Res<edit_ui::State>,
 ) {
     if std::mem::take(&mut controls.reload) && !editor.blocks() {
-        act(
-            Control::Reload,
-            &game,
-            &mut client,
-            &mut controls,
-            &mut editor,
-        );
+        act(Control::Reload, &game, &mut client, &mut controls);
     }
 }
 
@@ -211,13 +186,13 @@ fn click(
     mut client: ResMut<Client>,
     mut controls: ResMut<Controls>,
     chat: Option<Res<messages_ui::ChatComposer>>,
-    mut editor: ResMut<edit_ui::State>,
+    editor: Res<edit_ui::State>,
 ) {
     if chat.is_some_and(|c| c.blocks()) || editor.blocks() {
         return;
     }
     if let Ok(&kind) = buttons.get(event.entity) {
-        act(kind, &game, &mut client, &mut controls, &mut editor)
+        act(kind, &game, &mut client, &mut controls)
     }
 }
 
@@ -246,7 +221,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 ..default()
             },
         ));
-    for kind in [Control::Ammo, Control::Configure, Control::Pack] {
+    for kind in [Control::Ammo, Control::Pack] {
         commands
             .spawn((
                 kind,
@@ -348,11 +323,6 @@ fn hud(
                     format!("{} (X)", locale.item_name(ammo, catalog.name(ammo))),
                 )
             }
-            Control::Configure if show && near.is_some() => (
-                68.,
-                base + if in_zone { 66. } else { 12. },
-                format!("{} (P)", text("protocol-configure")),
-            ),
             Control::Pack
                 if show
                     && game.rules.mode != Mode::Adventure
@@ -360,7 +330,7 @@ fn hud(
             {
                 (
                     68.,
-                    base + if in_zone { 92. } else { 38. },
+                    base + if in_zone { 66. } else { 12. },
                     format!("{} (B)", text("protocol-remove")),
                 )
             }

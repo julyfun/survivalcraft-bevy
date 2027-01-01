@@ -74,12 +74,6 @@ impl State {
     pub fn open(&self) -> bool {
         self.draft.is_some() || self.external.is_some()
     }
-    /// Reuse cursor capture, input blocking and dismissal for a downstream block editor.
-    pub fn edit_block(&mut self, cell: [i32; 3]) {
-        if !self.blocks() {
-            self.external = Some(cell);
-        }
-    }
     pub fn external_block(&self) -> Option<[i32; 3]> {
         self.external
     }
@@ -296,6 +290,7 @@ pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
 }
 enum Editor {
     Parameter(Draft),
+    External([i32; 3]),
     Weapon,
 }
 
@@ -339,12 +334,30 @@ fn resolve(
         return fallback();
     };
     let value = world.value(hit.cell);
-    let parameter = if sc_world::electric_parameter::sign(value) {
-        Parameter::Sign
-    } else if let Some(parameter) = Parameter::read(value) {
-        parameter
+    let cell = hit.cell.to_array();
+    let editor = if sc_world::protocol_core::is_cabinet(value) {
+        if game.map_open || !client.protocols.cabinets.iter().any(|c| {
+            c.cell == cell && c.accessible(client.id, camera.translation)
+        }) {
+            return fallback();
+        }
+        Editor::External(cell)
     } else {
-        return fallback();
+        let parameter = if sc_world::electric_parameter::sign(value) {
+            Parameter::Sign
+        } else if let Some(parameter) = Parameter::read(value) {
+            parameter
+        } else {
+            return fallback();
+        };
+        Editor::Parameter(Draft {
+            parameter,
+            target: EditTarget::Block(sc_world::protocol::Target {
+                cell,
+                value,
+                revision: client.revision(sc_world::terrain::key(hit.cell)),
+            }),
+        })
     };
     let nearest = crate::player_input::bodies(client, catalog)
         .filter_map(|b| {
@@ -355,14 +368,7 @@ fn resolve(
     if sc_world::raycast::select(Some(hit), nearest).0.is_none() {
         return fallback();
     }
-    Some(Editor::Parameter(Draft {
-        parameter,
-        target: EditTarget::Block(sc_world::protocol::Target {
-            cell: hit.cell.to_array(),
-            value,
-            revision: client.revision(sc_world::terrain::key(hit.cell)),
-        }),
-    }))
+    Some(editor)
 }
 #[expect(
     clippy::too_many_arguments,
@@ -441,26 +447,31 @@ pub fn navigation(
         return;
     }
     client.input.toggle_crouch = false;
-    let Editor::Parameter(draft) = target else {
-        crate::weapon_ui::open(&mut game, &mut client);
-        return;
-    };
-    if draft.parameter == Parameter::Sign && let EditTarget::Block(t) = &draft.target {
-        state.sign = sign::DraftText::new(&client, t.cell);
-    }
-    if matches!(draft.parameter, Parameter::Program(_)) {
-        let Some(seq) = client.queue_tracked(Intent::ReadProgram {
-            target: draft.target.clone(),
-        }) else {
+    match target {
+        Editor::Weapon => {
+            crate::weapon_ui::open(&mut game, &mut client);
             return;
-        };
-        state.program = default();
-        state.pending = Some(seq);
+        }
+        Editor::External(cell) => state.external = Some(cell),
+        Editor::Parameter(draft) => {
+            if draft.parameter == Parameter::Sign && let EditTarget::Block(t) = &draft.target {
+                state.sign = sign::DraftText::new(&client, t.cell);
+            }
+            if matches!(draft.parameter, Parameter::Program(_)) {
+                let Some(seq) = client.queue_tracked(Intent::ReadProgram {
+                    target: draft.target.clone(),
+                }) else {
+                    return;
+                };
+                state.program = default();
+                state.pending = Some(seq);
+            }
+            state.draft = Some(draft);
+        }
     }
     if game.page.inventory_open() {
         game.close_crafting(&mut client);
     }
-    state.draft = Some(draft);
     client.input.axes = [0.; 3];
     client.input.dig = false;
     client.input.use_item = false;

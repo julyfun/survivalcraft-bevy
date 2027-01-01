@@ -106,6 +106,48 @@ fn frontend_escape_closes_equipment_before_pausing() {
     assert!(!game.clothing_open && game.playing);
 }
 #[test]
+fn protocol_core_uses_edit_and_hud_back_before_pausing() {
+    use bevy::ecs::system::RunSystemOnce;
+    use sc_ui_hud::{edit_ui, survival_hud::{Panel, activate}};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = app(directory.path());
+    let world = app.world_mut();
+    let mut game = world.resource_mut::<Session>();
+    game.started = true;
+    game.health = 1.;
+    game.resume();
+    assert!(game.inventory.add_slot(0, 212, 1));
+    let cell = IVec3::new(2, 65, 0);
+    let mut client = world.resource_mut::<sc_client::client::Client>();
+    client.connected = true;
+    client.protocols.cabinets.push(sc_world::protocol_core::Cabinet {
+        cell: cell.to_array(),
+        owner: 0,
+        enabled: true,
+        size: [16, 8, 16],
+    });
+    world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
+    let mut terrain = sc_world::terrain::Terrain::new(42, true);
+    terrain.ensure(IVec2::ZERO);
+    terrain.edit(cell, sc_world::protocol_core::CABINET);
+    world.insert_resource(terrain);
+    world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
+    let camera = Transform::from_xyz(2.5, 66.6, 3.5)
+        .looking_at(cell.as_vec3() + Vec3::splat(0.5), Vec3::Y);
+    world.spawn((sc_client::Player::default(), camera));
+    world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyG);
+    world.run_system_once(edit_ui::navigation).unwrap();
+    assert_eq!(world.resource::<edit_ui::State>().external_block(), Some(cell.to_array()));
+    let entity = world.spawn(Panel::Back).observe(activate).id();
+    world.trigger(Activate { entity });
+    world.run_system_once(edit_ui::navigation).unwrap();
+    let editor = world.resource::<edit_ui::State>();
+    assert!(!editor.open() && editor.blocks());
+    assert!(world.resource::<Session>().playing);
+}
+
+#[test]
 fn inventory_keyboard_and_hud_share_toggling_and_click_sound() {
     use sc_ui_hud::survival_hud::{Panel, activate};
 

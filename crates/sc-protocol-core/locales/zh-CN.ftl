@@ -1,6 +1,5 @@
 protocol-reload = 上膛 (R)
 protocol-touch = 上膛
-protocol-configure = 协议核心
 protocol-params = 参数
 protocol-abilities = 能力类
 protocol-limits = 限制类

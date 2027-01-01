@@ -1,6 +1,5 @@
 protocol-reload = Reload (R)
 protocol-touch = Reload
-protocol-configure = Core
 protocol-params = Settings
 protocol-abilities = Abilities
 protocol-limits = Limits
