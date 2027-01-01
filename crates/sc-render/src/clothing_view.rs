@@ -183,6 +183,11 @@ pub fn model_mesh(m: &Model) -> Mesh {
 
 const KNEE: f32 = 0.36;
 const LEG_X: f32 = 0.09;
+const ELBOW: Vec3 = Vec3::new(0.237, 0.966, -0.003);
+
+fn mirrored(point: Vec3, side: f32) -> Vec3 {
+    point.with_x(point.x * side)
+}
 use sc_world::slash::{PELVIS, SHOULDER, WRIST, arm_scale};
 
 impl Model {
@@ -200,22 +205,21 @@ impl Model {
         }
     }
 
-    // Close each cut on its own UV chart. The bevels overlap as the knee folds.
-    fn cap(&mut self, a: Vertex, b: Vertex, depth: f32) {
-        let x = LEG_X * a[0].signum();
+    // Close each cut on its own UV chart. The bevels overlap as the joint folds.
+    fn cap(&mut self, a: Vertex, b: Vertex, center: Vec3, depth: f32) {
         let y = depth.signum();
         let bevel = |mut v: Vertex| {
-            v[0] = x.lerp(v[0], 0.8);
+            v[0] = center.x.lerp(v[0], 0.8);
             v[1] += depth * 0.68;
-            v[2] = PELVIS.z.lerp(v[2], 0.8);
+            v[2] = center.z.lerp(v[2], 0.8);
             let n = (Vec3::new(v[3], v[4], v[5]) + y * Vec3::Y).normalize_or_zero();
             v[3..6].copy_from_slice(&n.to_array());
             v
         };
         let tip = [
-            x,
-            KNEE + depth,
-            PELVIS.z,
+            center.x,
+            center.y + depth,
+            center.z,
             0.,
             y,
             0.,
@@ -228,10 +232,10 @@ impl Model {
         self.triangle([p, tip, q]);
     }
 
-    fn split_leg(faces: impl Iterator<Item = [Vertex; 3]>, depth: f32) -> [Self; 2] {
+    fn split_limb(faces: impl Iterator<Item = [Vertex; 3]>, center: Vec3, depth: f32) -> [Self; 2] {
         let mut halves = [Self::default(), Self::default()];
         for mut v in faces {
-            let below = |i: usize| v[i][1] < KNEE;
+            let below = |i: usize| v[i][1] < center.y;
             // Rotate the lone vertex to the front without changing winding.
             let Some(i) =
                 (0..3).find(|&i| below(i) != below((i + 1) % 3) && below(i) != below((i + 2) % 3))
@@ -242,24 +246,24 @@ impl Model {
             v.rotate_left(i);
             let [a, b, c] = v;
             let cut = |p: Vertex| {
-                let (lo, hi) = if a[1] < KNEE { (a, p) } else { (p, a) };
-                let t = (KNEE - lo[1]) / (hi[1] - lo[1]);
+                let (lo, hi) = if a[1] < center.y { (a, p) } else { (p, a) };
+                let t = (center.y - lo[1]) / (hi[1] - lo[1]);
                 let mut hit = std::array::from_fn(|j| lo[j].lerp(hi[j], t));
-                hit[1] = KNEE;
+                hit[1] = center.y;
                 hit
             };
             let (p, q) = (cut(b), cut(c));
             let [top, bottom] = &mut halves;
-            let (single, pair, extension) = if a[1] < KNEE {
+            let (single, pair, extension) = if a[1] < center.y {
                 (bottom, top, depth)
             } else {
                 (top, bottom, -depth)
             };
             single.triangle([a, p, q]);
-            single.cap(p, q, extension);
+            single.cap(p, q, center, extension);
             pair.triangle([p, b, c]);
             pair.triangle([p, c, q]);
-            pair.cap(q, p, -extension);
+            pair.cap(q, p, center, -extension);
         }
         halves
     }
@@ -270,6 +274,7 @@ pub enum Bone {
     Body,
     Head,
     Arm(usize),
+    Forearm(usize),
     Thigh(usize),
     Shin(usize),
     Grip,
@@ -338,17 +343,30 @@ fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
                 .0
                 .iter()
                 .map(|tri| tri.map(|i| model.vertices[i as usize]));
-            if let Bone::Thigh(side) = bone {
-                let [thigh, shin] = Model::split_leg(faces, [0.072, 0.092][layer]);
-                add(bone, &thigh);
-                add(Bone::Shin(side), &shin);
-            } else {
-                let mut piece = Model::default();
-                for face in faces {
-                    piece.triangle(face);
+            let (lower, pivot, depth) = match bone {
+                Bone::Thigh(i) => (
+                    Bone::Shin(i),
+                    Vec3::new(LEG_X, KNEE, PELVIS.z),
+                    [0.072, 0.092][layer],
+                ),
+                Bone::Arm(i) => (Bone::Forearm(i), ELBOW, 0.055),
+                _ => {
+                    let mut piece = Model::default();
+                    for face in faces {
+                        piece.triangle(face);
+                    }
+                    add(bone, &piece);
+                    continue;
                 }
-                add(bone, &piece);
-            }
+            };
+            let side = if matches!(bone, Bone::Thigh(0) | Bone::Arm(0)) {
+                -1.
+            } else {
+                1.
+            };
+            let [upper, end] = Model::split_limb(faces, mirrored(pivot, side), depth);
+            add(bone, &upper);
+            add(lower, &end);
         }
     }
     parts
@@ -1050,7 +1068,8 @@ fn leg_pose(
         * Quat::from_rotation_z(side * ((a.leg * a.travel.x).max(0.) * 0.56 + 0.5 * a.seated));
     let knee = origin.with_y(KNEE);
     let recovery = (side * (a.phase + 0.4).cos()).max(0.);
-    let flex = (0.18 + 0.49 * a.stride) * recovery * a.stride;
+    let support = (-side * a.phase.cos()).max(0.);
+    let flex = (0.18 + 0.49 * a.stride) * recovery * a.stride + 0.36 * support * a.stride.powi(2);
     let flex = flex.lerp(0.35, air) * (1. - a.seated) * (1. - fold);
     let swing = standing.slerp(Quat::IDENTITY, fold);
     let upper_swing = swing * Quat::from_rotation_x(flex);
@@ -1091,18 +1110,50 @@ fn leg_pose(
     [top, bottom]
 }
 
-fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
+// Bend toward the outside of the torso, keeping the hand on its stock anchor.
+fn stock_arm(body: Transform, side: f32, palm: Vec3) -> [Transform; 2] {
+    let elbow = mirrored(ELBOW, side);
+    let shoulder = elbow.with_y(SHOULDER.y);
+    let start = body.transform_point(shoulder);
+    let reach = palm - start;
+    let direction = reach.normalize_or_zero();
+    let pole = body.rotation * Vec3::new(0.55 * side, -1., 0.35);
+    let bend = (pole - direction * pole.dot(direction)).normalize_or_zero();
+    let height = (WRIST * WRIST - reach.length_squared()).max(0.).sqrt() * 0.5;
+    let mid = start + reach * 0.5 + bend * height;
+    let segment = |pivot, origin, delta: Vec3, length| {
+        let rotation = Quat::from_rotation_arc(Vec3::NEG_Y, delta.normalize());
+        joint(
+            pivot,
+            origin,
+            rotation,
+            Vec3::new(1., delta.length() / length, 1.),
+        )
+    };
+    let upper = SHOULDER.y - ELBOW.y;
+    [
+        segment(shoulder, start, mid - start, upper),
+        segment(elbow, mid, palm - mid, WRIST - upper),
+    ]
+}
+
+fn rig_pose(a: &AvatarAngles, stock: Option<Transform>) -> impl Fn(Bone) -> Transform {
     use std::f32::consts::{PI, TAU};
     let fold = sc_world::locomotion::crouch_weight(a.crouch);
     let motion = a.stride * fold;
     let shift = a.phase.cos() * a.stride;
     let bounce = shift * shift;
-    let lift = 0.045 * (a.phase.sin() * a.stride).powi(2) * (1. - fold);
-    let hip = sc_world::slash::hip(fold) + Vec3::new(0.028 * shift, lift, 0.);
+    let run = a.stride.powi(2) * (1. - fold);
+    let lift = (0.04 * a.phase.sin().powi(2) - 0.022) * run;
+    let hip =
+        sc_world::slash::hip(fold) + Vec3::new((-0.018f32).lerp(0.028, fold) * shift, lift, 0.);
     let slash = a.slash;
     let work = a.dig * (1. - slash.weight);
-    let lean = (1. - fold) * (0.22 * a.stride.powi(2) * a.travel.y - 0.18 * work);
-    let twist = Quat::from_rotation_y(0.11 * shift + 0.24 * work)
+    let lean = 0.14 * run * a.travel.y - 0.18 * work * (1. - fold);
+    // Drive shoulders and arms from the same instantaneous stride as the legs.
+    let cycle = a.leg * a.travel.y * (1. - a.vertical.abs());
+    let aim = if stock.is_some() { a.aim_weight } else { 0. };
+    let twist = Quat::from_rotation_y((0.17 * cycle + 0.24 * work).lerp(-0.82, aim))
         .slerp(Quat::from_rotation_y(slash.turn), slash.weight);
     let body = joint(
         PELVIS,
@@ -1119,50 +1170,92 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
             * Quat::from_rotation_x(a.head.y + nod * bounce),
         Vec3::ONE,
     );
-    let limbs = [(-1., a.hand1, 0.25), (1., a.hand2, 0.75)].map(|(side, hand, offset)| {
-        let step = 2. * (a.phase / TAU + offset).fract() - 1.;
-        let lift = (PI * step.max(0.)).sin().powi(2) * motion;
-        let reach = if step < 0. {
-            -1. - 2. * step
-        } else {
-            2. * step * step * (3. - 2. * step) - 1.
-        } * a.stride;
-        let shoulder = SHOULDER.with_x(side * SHOULDER.x);
-        let target = body.transform_point(shoulder) + Vec3::X * (side * fold * 0.024);
-        let target = if side > 0. && slash.weight > 0. {
-            target.lerp(sc_world::slash::shoulder(slash.turn, fold), slash.weight)
-        } else {
-            target
-        };
-        let pitch = hand.x - 13f32.to_radians() * reach * fold;
-        let rotation = twist * Quat::from_euler(EulerRot::YXZ, hand.y, pitch, hand.z);
-        let strike = if side > 0. {
-            Quat::from_rotation_y(slash.yaw) * Quat::from_rotation_x(PI * 0.5 + slash.pitch)
-        } else {
-            twist * Quat::from_euler(EulerRot::YXZ, -0.32, 0.83, -0.44)
-        };
-        let rotation = rotation.slerp(strike, slash.weight);
-        let arm = joint(
-            shoulder,
-            target,
-            rotation,
-            Vec3::new(1., arm_scale(fold), 1.),
-        );
-        (arm, leg_pose(a, hip, side, fold, reach, lift))
-    });
-    // The grip follows the shortened arm without scaling its contents.
-    let arm = limbs[1].0;
     let wrist = Vec3::NEG_Y * WRIST;
-    let grip = joint(
-        wrist,
-        arm.transform_point(SHOULDER + wrist),
-        arm.rotation * Quat::from_rotation_x(-PI * 0.5 * slash.weight),
-        Vec3::ONE,
-    );
+    let gun = stock.map(|local| {
+        let low = body.transform_point(SHOULDER.with_x(0.)) + twist * Vec3::new(0.08, -0.25, -0.20);
+        let carry = twist * Quat::from_euler(EulerRot::YXZ, 0.98, 0.25, 0.);
+        // Seat the butt against the shoulder as the barrel rises. Slide the support hand back.
+        let butt = local.transform_point(Vec3::new(0., -0.15, 1.325));
+        let raised = body.transform_point(SHOULDER) - twist * Vec3::Z * 0.10;
+        let grip = joint(
+            wrist.lerp(butt, aim),
+            low.lerp(raised, aim),
+            carry.slerp(Quat::from_rotation_x(a.hand2.x), aim),
+            Vec3::ONE,
+        );
+        (grip, grip * local)
+    });
+    let limbs =
+        [(-1., a.hand1, a.arm_swing.x), (1., a.hand2, a.arm_swing.y)].map(|(side, hand, free)| {
+            let offset = if side < 0. { 0.25 } else { 0.75 };
+            let step = 2. * (a.phase / TAU + offset).fract() - 1.;
+            let lift = (PI * step.max(0.)).sin().powi(2) * motion;
+            let reach = if step < 0. {
+                -1. - 2. * step
+            } else {
+                2. * step * step * (3. - 2. * step) - 1.
+            } * a.stride;
+            let legs = leg_pose(a, hip, side, fold, reach, lift);
+            if let Some((_, weapon)) = gun {
+                let anchor = if side < 0. {
+                    Vec3::new(0., -0.09, (-0.44f32).lerp(-0.15, aim))
+                } else {
+                    Vec3::new(0., -0.11, 0.22)
+                };
+                return (stock_arm(body, side, weapon.transform_point(anchor)), legs);
+            }
+            let shoulder = mirrored(SHOULDER, side);
+            let target = body.transform_point(shoulder) + Vec3::X * (side * fold * 0.024);
+            let target = if side > 0. && slash.weight > 0. {
+                target.lerp(sc_world::slash::shoulder(slash.turn, fold), slash.weight)
+            } else {
+                target
+            };
+            let swing = free * (1. - fold) * (1. - work);
+            let pump = side * cycle;
+            let bend = swing * run * (1. - a.vertical.abs());
+            let pitch =
+                hand.x - 13f32.to_radians() * reach * fold + 0.75 * swing * pump - 0.38 * bend;
+            let yaw = hand.y + side * 0.16 * bend;
+            let rotation = twist * Quat::from_euler(EulerRot::YXZ, yaw, pitch, hand.z);
+            let strike = if side > 0. {
+                Quat::from_rotation_y(slash.yaw) * Quat::from_rotation_x(PI * 0.5 + slash.pitch)
+            } else {
+                twist * Quat::from_euler(EulerRot::YXZ, -0.32, 0.83, -0.44)
+            };
+            let rotation = rotation.slerp(strike, slash.weight);
+            let arm = joint(
+                shoulder,
+                target,
+                rotation,
+                Vec3::new(1., arm_scale(fold), 1.),
+            );
+            let elbow = mirrored(ELBOW, side);
+            let flex = bend * (1.15 + 0.35 * pump) * (1. - slash.weight);
+            let forearm = joint(
+                elbow,
+                arm.transform_point(elbow),
+                rotation * Quat::from_rotation_x(flex),
+                arm.scale,
+            );
+            ([arm, forearm], legs)
+        });
+    let grip = if let Some((grip, _)) = gun {
+        grip
+    } else {
+        let arm = limbs[1].0[1];
+        joint(
+            wrist,
+            arm.transform_point(SHOULDER + wrist),
+            arm.rotation * Quat::from_rotation_x(-PI * 0.5 * slash.weight),
+            Vec3::ONE,
+        )
+    };
     move |bone| match bone {
         Bone::Body => body,
         Bone::Head => head,
-        Bone::Arm(i) => limbs[i].0,
+        Bone::Arm(i) => limbs[i].0[0],
+        Bone::Forearm(i) => limbs[i].0[1],
         Bone::Thigh(i) => limbs[i].1[0],
         Bone::Shin(i) => limbs[i].1[1],
         Bone::Grip => grip,
@@ -1172,13 +1265,14 @@ fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
 pub fn animate(
     time: Res<Time<Real>>,
     display: Res<Presentation>,
+    catalog: Res<sc_world::catalog::Catalog>,
     poses: Query<(&Children, &AvatarPose)>,
     children: Query<&Children>,
     cameras: Query<&Camera>,
     mut bones: Query<(&Bone, &mut Transform)>,
 ) {
-    let mut apply = |parts: &Children, angles: &AvatarAngles| {
-        let pose = rig_pose(angles);
+    let mut apply = |parts: &Children, angles: &AvatarAngles, stock| {
+        let pose = rig_pose(angles, stock);
         for child in parts.iter() {
             if let Ok((bone, mut transform)) = bones.get_mut(child) {
                 *transform = pose(*bone);
@@ -1186,11 +1280,22 @@ pub fn animate(
         }
     };
     for (parts, pose) in &poses {
-        apply(parts, &pose.angles);
+        let stock = (pose.held() & 1023 == 212 && pose.angles.seated < 0.5).then(|| {
+            third_person_held_transform(
+                catalog.blocks[&212].in_hand,
+                pose.hand_offset(),
+                pose.hand_rotation(),
+            )
+        });
+        apply(parts, &pose.angles, stock);
     }
     let mut preview = |root, seed| {
         if let Ok(parts) = children.get(root) {
-            apply(parts, &AvatarAngles::preview(time.elapsed_secs_f64(), seed));
+            apply(
+                parts,
+                &AvatarAngles::preview(time.elapsed_secs_f64(), seed),
+                None,
+            );
         }
     };
     if display.was_open
@@ -1250,6 +1355,71 @@ fn capture(
 mod tests {
     use super::*;
     use sc_world::catalog::InHand;
+
+    #[test]
+    fn running_keeps_elbows_connected_and_swings_opposite_the_legs() {
+        for side in [-1., 1.] {
+            let angles = AvatarAngles {
+                phase: side * std::f32::consts::FRAC_PI_2,
+                leg: side * 0.62,
+                stride: 1.,
+                arm_swing: Vec2::ONE,
+                travel: Vec2::NEG_Y,
+                ..default()
+            };
+            let pose = rig_pose(&angles, None);
+            let arm = pose(Bone::Arm(1));
+            let forearm = pose(Bone::Forearm(1));
+            let elbow = arm.transform_point(ELBOW);
+            assert!(elbow.abs_diff_eq(forearm.transform_point(ELBOW), 1e-5));
+            assert!(arm.rotation.angle_between(forearm.rotation) > 0.8);
+            let wrist = Vec3::NEG_Y * WRIST;
+            let hand = forearm.transform_point(SHOULDER + wrist);
+            assert!(hand.abs_diff_eq(pose(Bone::Grip).transform_point(wrist), 1e-5));
+            let foot = |i| pose(Bone::Shin(i)).transform_point(Vec3::ZERO).z;
+            let palm = |i, x| {
+                pose(Bone::Forearm(i))
+                    .transform_point(mirrored(SHOULDER, x) + wrist)
+                    .z
+            };
+            assert!((palm(1, 1.) - palm(0, -1.)) * (foot(1) - foot(0)) < 0.);
+        }
+    }
+
+    #[test]
+    fn musket_carry_places_support_hand_along_barrel() {
+        for crouch in [0., 1.] {
+            for aim in [0., 1.] {
+                let local = third_person_held_transform(
+                    InHand {
+                        scale: 0.4,
+                        offset: [0., 0.05, 0.],
+                        rotation: [90., 0., 0.],
+                    },
+                    Vec3::new(-0.08, -0.08, 0.07) * aim,
+                    Vec3::new(-1.7, 0., 0.) * aim,
+                );
+                let angles = AvatarAngles {
+                    aim_weight: aim,
+                    hand2: Vec3::X * (0.3 + 1.4 * aim),
+                    crouch,
+                    ..default()
+                };
+                let pose = rig_pose(&angles, Some(local));
+                let gun = pose(Bone::Grip) * local;
+                let palm = pose(Bone::Forearm(0))
+                    .transform_point(mirrored(ELBOW, -1.).with_y(SHOULDER.y - WRIST));
+                let offset = gun.compute_affine().inverse().transform_point3(palm);
+                assert!(offset.z < -0.1 && offset.xy().length() < 0.12, "{offset:?}");
+                assert!(pose(Bone::Forearm(0)).scale.y < 1.08);
+                if aim == 1. {
+                    let butt = gun.transform_point(Vec3::new(0., -0.15, 1.325));
+                    let shoulder = pose(Bone::Body).transform_point(SHOULDER);
+                    assert!(butt.z < shoulder.z && butt.distance(shoulder) < 0.12);
+                }
+            }
+        }
+    }
 
     #[test]
     fn third_person_held_transform_matches_block_spear_and_three_axis_order() {

@@ -2531,6 +2531,8 @@ pub struct AvatarAngles {
     pub head: Vec2,
     pub hand1: Vec3,
     pub hand2: Vec3,
+    pub arm_swing: Vec2,
+    pub aim_weight: f32,
     pub leg: f32,
     pub travel: Vec2,
     pub slash: sc_world::slash::Pose,
@@ -2583,7 +2585,7 @@ impl AvatarAngles {
             let (pitch, spread) = if gun {
                 (0., 0.)
             } else {
-                (idle + side * 0.65 * swing * travel.y, spread)
+                (idle * (1. - stride), spread.lerp(0.08, stride))
             };
             Vec3::new(
                 pitch.lerp(62f32.to_radians() * (1. - weight), fold),
@@ -2602,11 +2604,12 @@ impl AvatarAngles {
         hand2.x += raise
             + FRAC_PI_2 * crate::bridge::poke_amount(poke)
             + (aim + 0.7 * pitch).clamp(-1.4, 2.2);
-        if gun {
-            let run = crate::bridge::run_weight(5. * stride) * (1. - weight) * (1. - fold);
-            hand1 += Vec3::new(0.99, -0.43, 0.) * run;
-            hand2 += Vec3::new(0.54, 0.54, -0.14) * run;
-        }
+        let free = (1. - weight) * f32::from(target.on_foot());
+        let arm_swing = if gun {
+            Vec2::ZERO
+        } else {
+            free * Vec2::new(1., if target.held == 0 { 1. } else { 0.35 })
+        };
         Self {
             head: Vec2::new(
                 (1. - fold) * range(-0.3, 0.3, 1.02 * t - 100.),
@@ -2615,7 +2618,9 @@ impl AvatarAngles {
             ),
             hand1,
             hand2,
-            leg: (0.57 + 0.25 * stride) * swing,
+            arm_swing,
+            aim_weight: weight,
+            leg: (0.5 + 0.12 * stride) * swing,
             vertical: 0.,
             dig: crate::bridge::poke_amount(poke),
             travel,
@@ -2650,6 +2655,8 @@ impl AvatarAngles {
             head: self.head.lerp(target.head, blend),
             hand1: self.hand1.lerp(target.hand1, blend),
             hand2: self.hand2.lerp(target.hand2, blend),
+            arm_swing: self.arm_swing.lerp(target.arm_swing, blend),
+            aim_weight: self.aim_weight.lerp(target.aim_weight, blend),
             vertical: self.vertical.lerp(target.vertical, blend),
             dig: self.dig.lerp(target.dig, blend),
             seated: self.seated.lerp(target.seated, blend),
@@ -3032,7 +3039,8 @@ fn slow_gun_carry_keeps_arms_still_and_legs_moving() {
     assert_ne!(idle.leg, walk.leg);
     assert_eq!(idle.hand1, walk.hand1);
     assert_eq!(idle.hand2, walk.hand2);
-    assert_ne!(idle.hand2, pose(1.5, 1.).hand2);
+    assert_eq!(walk.arm_swing, Vec2::ZERO);
+    assert_eq!(pose(1.5, 1.).arm_swing, Vec2::ZERO);
 }
 
 #[test]
