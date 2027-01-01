@@ -6,7 +6,7 @@ import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
 import { motion, duration, steps } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
-  tab: 0,
+  tab: location.hash === '#motion' ? 2 : 0,
   enabled: new Set(['noDig', 'reload']),
   colors: { ...defaultLeds },
   mix: 3,
@@ -14,7 +14,7 @@ const state = {
   opacity: 60,
   viewpoint: 0,
   icon: 0,
-  move: 0,
+  running: 0,
   weapon: 0,
   distance: 3.35,
   pattern: 1,
@@ -24,17 +24,21 @@ const state = {
 }
 const patterns = ['扫描幕', '方格墙'],
   views = ['远景', '接近', '近景', '区内'],
-  moves = ['抬手装填', '横置装填', '牵引装填'],
   labels = ['三发回转', '斜置双弹', '单发回转']
 const hints = [
   '彩色边棱勾勒体积，远处仍有一层薄薄的透光面。',
   '接触线沿台阶和梁柱转折，门洞保持畅通。',
   '靠近的部分浮现协议纹样，远侧墙面保持通透。',
 ]
-const motionNotes = [
-  '手跟随装填点，动作幅度大，能看清材料依次入位。',
-  '武器向侧面倾转，尽量空出准星。短距离交火时更容易跟踪目标。',
-  '弹药沿光环吸入，双手留在武器上。特效最强，也更容易遮住目标。',
+const carries = [
+  ['低位横持', '枪口朝左下，视野开阔，回正行程较长。'],
+  ['高位收枪', '枪托贴身，转向紧凑，枪管会经过视野上方。'],
+  ['贴肩前指', '枪口起伏小，便于跟踪，步伐的力度感较弱。'],
+]
+const loads = [
+  ['侧翻压入', '横置后分段压入，左侧占用较多。'],
+  ['立起回落', '枪口抬高，装填点清楚，容易遮挡准星。'],
+  ['近身短推', '向内收枪再送回，动作紧凑，手部细节较密。'],
 ]
 const abc = 'ABC',
   choices = [0, 1, 2]
@@ -63,7 +67,9 @@ function overview() {
     ) +
     grid((i) => frame('core', i, ['玻璃前门', '背面散热网', '场景预览'][i])) +
     title('边界效果', '同一空间，三个观察距离。', seg('pattern', patterns)) +
-    grid((i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>')
+    grid(
+      (i) => frame('field', i, views[i] + '　' + stops[i] + ' m') + '<div class="line"><p>' + hints[i] + '</p></div>',
+    )
   )
 }
 const ledNames = ['白', '青', '红', '蓝', '黄', '绿', '橙', '品红']
@@ -116,32 +122,42 @@ function walk(d) {
   $('walk').value = -d
   $('gap').textContent = (d < 0 ? '区内 ' : '区外 ') + Math.abs(d).toFixed(2) + ' m'
   document.querySelector('.scene').classList.toggle('inside', d < 0)
-  document.querySelectorAll('[data-key=distance]').forEach((b) => b.classList.toggle('on', Number(b.dataset.value) === d))
+  document
+    .querySelectorAll('[data-key=distance]')
+    .forEach((b) => b.classList.toggle('on', Number(b.dataset.value) === d))
 }
 function movement() {
+  const variants = state.running ? carries : loads
+  const other = ['正向装填', '横置装填', '小幅倾斜']
   return (
-    title('上膛动作', '', seg('weapon', ['火枪', '弩', '弓']) + seg('move', pairs(moves))) +
-    '<div class="grid split">' +
-    frame('motion', 0, '第一视角', crosshair + hud(state.icon)) +
-    frame('motion', 1, '第三视角') +
-    '</div>' +
+    title(
+      '持枪动作',
+      '三组同步播放，拖动视角，滚轮缩放。',
+      seg('running', ['快速上膛', '持枪跑步']) + (state.running ? '' : seg('weapon', ['火枪', '弩', '弓'])),
+    ) +
+    grid(
+      (i) =>
+        '<div class="line"><h3><b style="color:var(--tone)">' +
+        abc[i] +
+        '　</b>' +
+        (state.running || !state.weapon ? variants[i][0] : other[i]) +
+        '</h3></div>' +
+        frame('motion', i, '第一人称', crosshair) +
+        frame('motion', i + 3, '第三人称') +
+        '<p>' +
+        (state.running || !state.weapon ? variants[i][1] : '') +
+        '</p>',
+    ) +
     '<div class="row"><button id="restart">重播</button><input id="seek" aria-label="动作时间" type="range" min="0" max="1000"><div class="time" id="clock"></div>' +
     '<div class="segments">' +
     [0.25, 0.5, 1].map((v) => btn('speed', v, v + ' ×')).join('') +
     '</div>' +
     '</div>' +
     '<div class="score">' +
-    steps[state.weapon]
+    steps(state)
       .map(([n, d]) => `<div class="step" style="flex:${100 * d}">${n}<span>${d.toFixed(2)} s</span></div>`)
       .join('') +
-    '</div>' +
-    '<p class="note"><b>' +
-    abc[state.move] +
-    '　' +
-    moves[state.move] +
-    '</b>' +
-    motionNotes[state.move] +
-    '</p>'
+    '</div>'
   )
 }
 function symbols() {
@@ -180,7 +196,7 @@ function status() {
 }
 function renderPage() {
   $('fail').textContent = ''
-  $('nav').innerHTML = ['机柜预览', '边界漫游', '上膛动作', '图标与 HUD'].map((n, i) => btn('tab', i, n)).join('')
+  $('nav').innerHTML = ['机柜预览', '边界漫游', '持枪动作', '图标与 HUD'].map((n, i) => btn('tab', i, n)).join('')
   const active = protocols(state.icon).filter((p) => state.enabled.has(p.id))
   const colors = boundaryColors(active.map((p) => leds[state.colors[p.id]]))
   $('app').innerHTML = [overview, lab, movement, symbols][state.tab](active, colors)
@@ -236,7 +252,8 @@ function renderPage() {
   const prior = panels[0]
   panels = Array.from(document.querySelectorAll('canvas'), (canvas) => {
     const { type, i } = canvas.dataset
-    const panel = type === 'motion' ? motion(i === '0', state) : display(+i, type, state, active, colors[state.mix])
+    const panel =
+      type === 'motion' ? motion(+i < 3, state, +i % 3) : display(+i, type, state, active, colors[state.mix])
     const view = panel.view
     if (type === 'scene' && prior?.canvas.dataset.type === 'scene') Object.assign(view, prior.view)
     canvas.onpointerdown = (e) => canvas.setPointerCapture(e.pointerId)
@@ -260,19 +277,17 @@ function draw() {
   let t = time
   if (state.tab === 2) {
     const dur = duration(state)
-    t = Math.min(time % (dur + 0.55), dur)
+    t = state.paused && time === dur ? dur : Math.min(time % (dur + (state.running ? 0 : 0.45)), dur)
     $('seek').value = (t * 1000) / dur
     $('clock').textContent = t.toFixed(2) + ' / ' + dur.toFixed(2) + ' s'
+    const stages = steps(state)
     let start = 0
     document.querySelectorAll('.step').forEach((el, k) => {
-      const [name, len] = steps[state.weapon][k]
+      const [, len] = stages[k]
       const active = t >= start && t < start + len && t < dur
       el.classList.toggle('active', active)
-      if (active) document.querySelector('.hud>div').innerHTML = name + '<br><em>上膛 [R]</em>'
       start += len
     })
-    if (t >= dur) document.querySelector('.hud>div').textContent = '就绪'
-    document.querySelector('.btn i').style.width = (100 * t) / dur + '%'
   }
   for (const { canvas, ctx, run, scene, cam } of panels) {
     const ratio = Math.min(1.65, window.devicePixelRatio),
@@ -334,8 +349,9 @@ document.onclick = (e) => {
   }
   if (key) {
     state[key] = JSON.parse(value)
-    if (key === 'tab') time = 0
-    else if (key === 'weapon' || key === 'move') time = state.paused ? duration(state) * 0.47 : 0
+    if (key === 'tab') {
+      time = 0
+    } else if (key === 'weapon' || key === 'running') time = state.paused ? duration(state) * 0.47 : 0
     renderPage()
   }
 }
