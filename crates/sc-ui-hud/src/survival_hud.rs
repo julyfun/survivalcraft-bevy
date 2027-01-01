@@ -107,7 +107,7 @@ pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
             && (keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)))
 }
 
-pub(crate) fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl Bundle {
+pub fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl Bundle {
     (
         Text::default(),
         sc_i18n::i18n::Localized(label.key(false, Action::Crouch)),
@@ -128,6 +128,19 @@ pub(crate) fn control_label(label: ControlLabel, justify: Justify, node: Node) -
     )
 }
 
+pub fn panel_node(right: bool, top: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: if right { Val::Auto } else { Val::Px(0.) },
+        right: if right { Val::Px(0.) } else { Val::Auto },
+        top: Val::Px(top),
+        width: Val::Px(64.),
+        height: Val::Px(64.),
+        display: Display::None,
+        ..default()
+    }
+}
+
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let atlas = assets.load("imported/Atlases/AtlasTexture.png");
     for panel in [
@@ -143,20 +156,11 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             sc_client::bridge::WorldScoped,
             panel,
             Button,
-            Node {
-                position_type: PositionType::Absolute,
-                left: if right { Val::Auto } else { Val::Px(0.) },
-                right: if right { Val::Px(0.) } else { Val::Auto },
-                top: Val::Px(match panel {
-                    Panel::Back | Panel::More => 8.,
-                    Panel::SelfView | Panel::Flight => 78.,
-                    _ => 148.,
-                }),
-                width: Val::Px(64.),
-                height: Val::Px(64.),
-                display: Display::None,
-                ..default()
-            },
+            panel_node(right, match panel {
+                Panel::Back | Panel::More => 8.,
+                Panel::SelfView | Panel::Flight => 78.,
+                _ => 148.,
+            }),
             ZIndex(30),
         ));
         match panel {

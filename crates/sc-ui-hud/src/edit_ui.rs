@@ -55,6 +55,7 @@ struct Draft {
 #[derive(Resource, Default)]
 pub struct State {
     draft: Option<Draft>,
+    external: Option<[i32; 3]>,
     program: device::Program,
     sign: sign::DraftText,
     pending: Option<u64>,
@@ -71,7 +72,16 @@ impl State {
     }
 
     pub fn open(&self) -> bool {
-        self.draft.is_some()
+        self.draft.is_some() || self.external.is_some()
+    }
+    /// Reuse cursor capture, input blocking and dismissal for a downstream block editor.
+    pub fn edit_block(&mut self, cell: [i32; 3]) {
+        if !self.blocks() {
+            self.external = Some(cell);
+        }
+    }
+    pub fn external_block(&self) -> Option<[i32; 3]> {
+        self.external
     }
     pub fn blocks(&self) -> bool {
         self.open() || self.closed
@@ -88,7 +98,8 @@ impl State {
             _ => None,
         }
     }
-    fn close(&mut self) {
+    pub fn close(&mut self) {
+        self.external = None;
         self.draft = None;
         self.dragging = None;
         self.pressed = None;
@@ -488,7 +499,7 @@ pub fn controls(
         if let WindowEvent::CursorMoved(e) = e {
             state.cursor = e.position;
         }
-        if !state.open() {
+        if state.draft.is_none() {
             continue;
         }
         let cursor = state.cursor;
@@ -635,7 +646,7 @@ fn update(
     mut labels: Query<(&Field, &mut Node), Without<Part>>,
     mut skin: Single<&mut crate::inventory_skin::SkinSize, With<DialogSkin>>,
 ) {
-    panel.open = state.open();
+    panel.open = state.draft.is_some();
     let Some(draft) = &state.draft else { return };
     let mode = match draft.parameter {
         Parameter::Piston(_) => piston::mode(draft.target.value()),

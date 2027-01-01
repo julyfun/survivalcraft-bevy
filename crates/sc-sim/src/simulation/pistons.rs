@@ -24,7 +24,8 @@ fn mobility(value: u32, y: i32, face: u8) -> Mobility {
         227 => Movable,
         BLOCK_ID if piston::is_extended(value) => Immovable,
         1 if y <= 1 => Immovable,
-        id if sc_world::block_updates::door(id as u16)
+        id if sc_world::protocol_core::is_cabinet(value)
+            || sc_world::block_updates::door(id as u16)
             || sc_electric::trapdoor::is_trapdoor(id as u16)
             || sc_world::creative::non_duplicable(value) =>
         {

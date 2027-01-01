@@ -20,6 +20,7 @@ pub(super) fn register() {
 
 #[cfg(feature = "client")]
 pub(super) fn install_client(_app: &mut bevy::app::App) {
+    _app.add_plugins(sc_protocol_core::client);
     _app.world_mut()
         .resource_mut::<sc_client::options::Options>()
         .graphics
@@ -58,6 +59,7 @@ pub(super) fn locale(
         requested,
         preference,
         &[
+            sc_protocol_core::LOCALES,
             #[cfg(feature = "dawnlight")]
             sc_dawnlight::LOCALES,
             #[cfg(feature = "complex")]
@@ -77,6 +79,7 @@ fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::
     use std::process::Command;
 
     const PLUGINS: &[&str] = &[
+        "sc-protocol-core",
         "sc-complex",
         "sc-village",
         "sc-dawnlight",

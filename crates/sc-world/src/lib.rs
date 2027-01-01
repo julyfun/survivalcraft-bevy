@@ -78,6 +78,7 @@ pub mod plugin_items;
 pub mod player_statistics;
 pub mod projectiles;
 pub mod protocol;
+pub mod protocol_core;
 pub mod quadruped;
 pub mod random_feed;
 pub mod raycast;

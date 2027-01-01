@@ -21,6 +21,7 @@ pub mod meters_server;
 pub mod on_fire_server;
 pub mod physiology_server;
 pub mod player_spawn;
+mod protocol_core;
 pub mod roaming_server;
 pub mod sickness_server;
 pub mod simulation;

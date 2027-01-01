@@ -67,8 +67,6 @@ mod acceptance;
 mod integration_tests;
 #[cfg(all(feature = "client", feature = "validation"))]
 mod validation_runner;
-#[cfg(all(feature = "client", feature = "validation"))]
-use validation_runner::run_game;
 #[cfg(all(target_os = "android", feature = "android-profile"))]
 mod android_profile;
 #[cfg(feature = "client")]
@@ -145,21 +143,27 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     plugins::register();
     sc_world::validate_authority()?;
     validate_presentation()?;
+    #[cfg(feature = "validation")]
+    if !std::env::args().any(|arg| arg == "--protocol") {
+        return validation_runner::run_game();
+    }
     run_game()
 }
 
-#[cfg(all(feature = "client", not(feature = "validation")))]
+#[cfg(feature = "client")]
 fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut cli = client_args::ClientArgs::new();
+    let mut protocol_demo = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if cli.consume(&arg, &mut args)? {
             continue;
         }
         match arg.as_str() {
+            "--protocol" => protocol_demo = true,
             "--help" | "-h" => {
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--mode MODE] [--world DIRECTORY] [--load-save FILE] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE] [--ui-scale SCALE] [--present-mode {PRESENT_MODE_VALUES}]\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME] [--server-ticks N]\n  --no-natural-spawns  --precache-item-icons"
+                    "survivalcraft-bevy [--play] [--protocol] [--creative] [--flat] [--seed UINT] [--mode MODE] [--world DIRECTORY] [--load-save FILE] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE] [--ui-scale SCALE] [--present-mode {PRESENT_MODE_VALUES}]\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME] [--server-ticks N]\n  --no-natural-spawns  --precache-item-icons"
                 );
                 return Ok(());
             }
@@ -173,6 +177,22 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         cli.play = true;
         profile
     };
+    let range_dir = if protocol_demo {
+        if cli.source.is_some()
+            || cli.load_save.is_some()
+            || cli.connect_address.is_some()
+            || cli.creative
+            || cli.rules.mode.is_some()
+        {
+            return Err("--protocol requires a fresh survival world".into());
+        }
+        cli.flat = true;
+        cli.play = true;
+        cli.disable_natural_spawning = true;
+        Some(tempfile::tempdir()?)
+    } else {
+        None
+    };
     cli.validate()?;
     #[cfg(not(target_arch = "wasm32"))]
     let server_address = std::mem::take(&mut cli.admin).for_server(cli.server_address)?;
@@ -181,7 +201,14 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut catalog = catalog::Catalog::load(&assets)?;
     let client_options = cli.options(&config_root)?;
     let ui_scale = cli.ui_scale.unwrap_or_else(|| client_options.ui_scale());
-    let make_core = || cli.open_world(&assets, &save_root, None);
+    let make_core = || -> Result<_, String> {
+        let root = range_dir.as_ref().map_or(save_root.as_path(), |dir| dir.path());
+        let (mut core, lease) = cli.open_world(&assets, root, None)?;
+        if protocol_demo {
+            core.start_protocol_range()?;
+        }
+        Ok((core, lease))
+    };
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((address, admin)) = server_address {
         if cli.lobby() {
@@ -227,7 +254,10 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     let mut game = Session::from_welcome(&welcome);
-    game.allow_intro = connection.connected && cli.connect_address.is_none() && cli.source.is_none();
+    game.allow_intro = !protocol_demo
+        && connection.connected
+        && cli.connect_address.is_none()
+        && cli.source.is_none();
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     {
         game.sound = false;

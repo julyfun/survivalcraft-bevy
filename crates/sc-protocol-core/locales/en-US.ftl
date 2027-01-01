@@ -1,0 +1,17 @@
+protocol-reload = Reload (R)
+protocol-touch = Reload
+protocol-configure = Core
+protocol-params = Settings
+protocol-abilities = Abilities
+protocol-limits = Limits
+protocol-quick = Quick reload
+protocol-length = Length
+protocol-width = Width
+protocol-height = Height
+protocol-fuel = Fuel
+protocol-empty = Empty
+protocol-remove = Pack up
+protocol-weapon = Hold a weapon
+protocol-place = Place core
+protocol-wad = Missing wad
+protocol-bullet = Missing bullet

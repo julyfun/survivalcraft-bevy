@@ -159,6 +159,9 @@ impl Drops {
             .or_insert_with(|| Random::new(self.seed ^ u32::from(index)))
     }
     fn evaluate(&mut self, value: u32, next: u32, tool: u32, params: Parameters) -> Outcome {
+        if crate::protocol_core::is_cabinet(value) {
+            return Outcome { drops: Vec::new(), debris: true };
+        }
         let p = properties(value);
         let data = value >> 14;
         let rng = self.random(p.index);

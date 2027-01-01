@@ -22,6 +22,7 @@ members = [
     "crates/sc-wind",
     "crates/sc-sniper-scope",
     "crates/sc-worldmap",
+    "crates/sc-protocol-core",
 ]
 resolver = "3"
 
@@ -117,6 +118,7 @@ modhost = ["dep:sc-modhost"]
 wind = ["dep:sc-wind"]
 sniper-scope = ["dep:sc-sniper-scope"]
 client = [
+    "dep:sc-protocol-core",
     "sc-wind?/client",
     "sc-sniper-scope?/client",
     "dep:sc-audio",
@@ -196,6 +198,7 @@ sc-dawnlight = { path = "crates/sc-dawnlight", optional = true }
 sc-complex = { path = "crates/sc-complex", optional = true }
 sc-village = { path = "crates/sc-village", optional = true }
 sc-worldmap = { path = "crates/sc-worldmap", optional = true }
+sc-protocol-core = { path = "crates/sc-protocol-core", optional = true }
 sc-modhost = { path = "crates/sc-modhost", optional = true }
 sc-wind = { path = "crates/sc-wind", optional = true }
 sc-sniper-scope = { path = "crates/sc-sniper-scope", optional = true }

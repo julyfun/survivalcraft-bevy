@@ -251,6 +251,8 @@ struct Stored {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     magnets: BTreeSet<[i32; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cabinets: Vec<sc_world::protocol_core::Cabinet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     signs: Vec<([i32; 3], sc_world::sign::SignData)>,
     players: BTreeMap<PlayerId, Actor>,
     #[serde(default)]
@@ -290,6 +292,7 @@ struct Stored {
     lightning: sc_world::lightning::State,
 }
 pub struct Core {
+    pub(crate) protocols: crate::protocol_core::State,
     pub simulation: crate::simulation::AuthorityWorld,
     pub simulation_error: Option<String>,
     pub storage: WorldStorage,
@@ -614,6 +617,7 @@ impl Core {
                 source: config.source,
             },
             local_owner: None,
+            protocols: Default::default(),
             world_id: match saved.as_ref() {
                 Some(s) => s.online.as_ref().map_or(s.world_id, |o| o.id),
                 None => sc_world::server_management::random()?,
@@ -686,6 +690,7 @@ impl Core {
             *core.simulation.combat_state_mut() = saved.combat;
             core.simulation.set_spawn_point(saved.spawn);
             core.simulation.terrain_mut().magnets = saved.magnets;
+            core.protocols.cabinets = saved.cabinets;
             for (cell, text) in saved.signs {
                 if !text.valid() {
                     return Err("Invalid saved sign".into());
@@ -1156,6 +1161,9 @@ impl Core {
             spawn.position = self.simulation.free_spawn()?;
             self.simulation
                 .spawn_new_player(spawn, self.simulation.seed())?;
+            if self.protocols.range {
+                self.equip_range_player(id)?;
+            }
             if let Some(online) = &mut self.online {
                 online.next_player = id + 1;
             }
@@ -1480,8 +1488,15 @@ impl Core {
         let actor = self.player(id).ok_or("Unknown player")?.saved();
         let owner = self.local_owner;
         self.local_owner = owner.filter(|&owner| owner != id);
+        let cabinet = self.protocols.cabinets.iter().position(|c| c.owner == id);
+        if let Some(i) = cabinet {
+            self.protocols.cabinets[i].owner = 0;
+        }
         self.simulation.remove_player(id);
         if let Err(error) = self.save() {
+            if let Some(i) = cabinet {
+                self.protocols.cabinets[i].owner = id;
+            }
             self.local_owner = owner;
             self.simulation.restore_removed_player(actor)?;
             return Err(error);
@@ -1490,6 +1505,7 @@ impl Core {
         Ok(())
     }
     pub fn disconnect(&mut self, id: PlayerId) {
+        self.protocols.loading.remove(&id);
         self.cancel_weapon(id);
         self.remove_creature_attacker(BodyId::Player(id));
         if let Err(error) = self.simulation.set_player_connected(id, false) {
@@ -1561,6 +1577,7 @@ impl Core {
         }
         match intent {
             Intent::Input(_) => unreachable!("input is applied by ECS admission"),
+            Intent::ProtocolCore(action) => return self.protocol_action(id, action),
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::EditSign { target, expected, text } => {
                 if !sc_world::electric_parameter::sign(target.value) || !text.valid() {
@@ -1785,6 +1802,7 @@ impl Core {
         let tick = self.tick();
         let you = PlayerMotion::from(&owner.network_view(tick, false));
         ServerMessage::Snapshot {
+            protocols: self.protocol_view(center),
             movement: owner
                 .body
                 .as_ref()
@@ -2019,6 +2037,7 @@ impl Core {
             revision: self.revision(),
             spawn: self.simulation.spawn_point(),
             magnets: self.simulation.terrain().magnets.clone(),
+            cabinets: self.protocols.cabinets.clone(),
             signs: self.simulation.terrain().signs.iter()
                 .map(|(&cell, text)| (cell, text.clone())).collect(),
             regions,

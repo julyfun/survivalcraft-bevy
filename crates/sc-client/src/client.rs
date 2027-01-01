@@ -100,6 +100,7 @@ pub struct Client {
     horizon: remote::Remote,
     pub dig_pressed: bool,
     pub can_mount: bool,
+    pub protocols: sc_world::protocol_core::View,
     pub riding: Option<sc_world::riding::RidingView>,
     pub compass_target: [f32; 2],
     pub aim: Option<sc_world::weapon_aim::View>,
@@ -287,6 +288,7 @@ impl Client {
             horizon: Default::default(),
             dig_pressed: false,
             can_mount: false,
+            protocols: Default::default(),
             riding: None,
             compass_target: [0.; 2],
             aim: None,
@@ -1849,6 +1851,7 @@ pub fn receive(
                 client.projectiles = projectiles;
             }
             ServerMessage::Snapshot {
+                protocols,
                 movement,
                 game_time,
                 tick,
@@ -1895,6 +1898,7 @@ pub fn receive(
                 game.elapsed = elapsed;
                 game.game_time = game_time;
                 client.snapshot_selected = you.selected;
+                client.protocols = protocols;
                 client.avatar = Some(AvatarTarget::from(&you));
                 if game.intro.is_some() {
                     client.sync_avatar_look(&camera.1);
@@ -2804,6 +2808,14 @@ pub fn avatars(
             }
         }
         targets.insert(client.id, own);
+    }
+    for &(id, progress) in &client.protocols.loading {
+        if let Some(target) = targets.get_mut(&id) {
+            let lift = (progress * std::f32::consts::PI).sin();
+            target.aim_hand = lift;
+            target.hand_offset = [-0.14 * lift, 0.12 * lift, 0.];
+            target.hand_rotation = [-0.9 * lift, 0., 0.3 * lift];
+        }
     }
     for target in targets.values_mut() {
         if let Some((eye, _)) = target.seated_eye(&seats) {

@@ -131,15 +131,18 @@ for (const [x, y] of [
   ctx.fill()
 }
 function grille(g, x, y, z, w, h) {
-  const key = 'mesh' + w + '/' + h
+  const key = 'mesh'
   if (!materials.has(key)) {
     const map = new T.CanvasTexture(perforations)
     map.wrapS = map.wrapT = T.RepeatWrapping
-    map.repeat.set(w / 6, h / 10.5)
     // Keep the fans visible when the perforations shrink below a pixel.
     materials.set(key, new T.MeshStandardMaterial({ map, color: '#3d4346', transparent: true, depthWrite: false }))
   }
-  const cover = part(g, new T.PlaneGeometry(w, h), materials.get(key), x, y, z)
+  // The game samples model UVs directly, without a glTF texture transform.
+  const plane = new T.PlaneGeometry(w, h)
+  const uv = plane.attributes.uv
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / 6), uv.getY(i) * (h / 10.5))
+  const cover = part(g, plane, materials.get(key), x, y, z)
   cover.castShadow = false
   return cover
 }

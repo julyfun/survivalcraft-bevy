@@ -71,6 +71,11 @@ pub struct SurfaceLayers {
 }
 
 impl SurfaceLayers {
+    /// Reserve an exact contents/data pair for a separate world model before meshing.
+    pub fn register_scene_value(&mut self, value: u32) {
+        Arc::make_mut(&mut self.routes).scene_values.push(value);
+    }
+
     pub fn register_natural_tint(&mut self, option: &'static str, enabled_value: &'static str) {
         self.natural_tint_rules.push((option, enabled_value));
     }
@@ -127,6 +132,7 @@ impl SurfaceLayers {
             return None;
         }
         let mut routes = SurfaceRoutes {
+            scene_values: self.routes.scene_values.clone(),
             lush_foliage,
             leaf_sprigs,
             natural_tint,
@@ -183,7 +189,9 @@ impl SurfaceLayers {
 }
 
 // Zero keeps the original material. Plugin IDs follow registration order starting at one.
+#[derive(Clone)]
 pub(crate) struct SurfaceRoutes {
+    pub(super) scene_values: Vec<u32>,
     pub(super) cube: [u8; 1024],
     pub(super) fluid: [u8; 1024],
     pub(crate) lush_foliage: bool,
@@ -194,6 +202,7 @@ pub(crate) struct SurfaceRoutes {
 impl Default for SurfaceRoutes {
     fn default() -> Self {
         Self {
+            scene_values: Vec::new(),
             cube: [0; 1024],
             fluid: [0; 1024],
             lush_foliage: false,

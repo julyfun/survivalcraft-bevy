@@ -14,6 +14,9 @@ impl Core {
         if let Some(error) = &self.simulation.terrain().storage_error {
             self.simulation_error.get_or_insert_with(|| error.clone());
         }
+        if self.simulation_error.is_none() && !self.protocols.idle() {
+            self.tick_protocols();
+        }
     }
 
     pub fn tick_rules(&self) -> Rules {

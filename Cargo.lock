@@ -5383,6 +5383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-protocol-core"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "sc-client",
+ "sc-i18n",
+ "sc-render",
+ "sc-ui-hud",
+ "sc-world",
+]
+
+[[package]]
 name = "sc-render"
 version = "0.1.0"
 dependencies = [
@@ -5861,6 +5873,7 @@ dependencies = [
  "sc-i18n",
  "sc-mod-api",
  "sc-modhost",
+ "sc-protocol-core",
  "sc-render",
  "sc-server",
  "sc-sim",

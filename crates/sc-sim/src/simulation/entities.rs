@@ -285,7 +285,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub(super) fn active(&self, tick: u64) -> bool {
+    pub(crate) fn active(&self, tick: u64) -> bool {
         self.input.active && tick.saturating_sub(self.last_input) <= INPUT_HOLD_TICKS
     }
 }

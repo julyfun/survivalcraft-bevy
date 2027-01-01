@@ -1072,6 +1072,11 @@ impl<'a> BlockMesher<'a> {
     ) {
         let world = self.world;
         let compact = self.opaque.compact;
+        if let MeshLayout::Terrain(routes) = self.layout
+            && routes.scene_values.contains(&value)
+        {
+            return;
+        }
 
         let id = (value & 1023) as u16;
         let data = value >> 14;

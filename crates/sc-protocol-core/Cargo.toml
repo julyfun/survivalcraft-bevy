@@ -1,0 +1,22 @@
+[package]
+name = "sc-protocol-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_world_serialization", "bevy_ui_widgets"] }
+sc-client = { path = "../sc-client" }
+sc-i18n = { path = "../sc-i18n" }
+sc-render = { path = "../sc-render" }
+sc-ui-hud = { path = "../sc-ui-hud" }
+sc-world = { path = "../sc-world" }
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+protocol-reload = 上膛 (R)
+protocol-touch = 上膛
+protocol-configure = 协议核心
+protocol-params = 参数
+protocol-abilities = 能力类
+protocol-limits = 限制类
+protocol-quick = 快速上膛
+protocol-length = 长
+protocol-width = 宽
+protocol-height = 高
+protocol-fuel = 燃料
+protocol-empty = 暂无
+protocol-remove = 收回
+protocol-weapon = 手持武器
+protocol-place = 放置核心
+protocol-wad = 缺少棉塞
+protocol-bullet = 缺少弹丸

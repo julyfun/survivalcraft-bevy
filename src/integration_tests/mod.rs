@@ -29,6 +29,7 @@ mod inventory_panel_parity;
 mod meters_parity;
 mod modes_parity;
 mod presentation_tests;
+mod protocol_core;
 mod sickness_parity;
 mod sleep_authority_tests;
 mod sleep_font_parity;

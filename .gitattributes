@@ -40,3 +40,4 @@ assets/baked/*.png filter=lfs diff=lfs merge=lfs -text
 assets/packs/**/*.png filter=lfs diff=lfs merge=lfs -text
 examples/**/*.glb filter=lfs diff=lfs merge=lfs -text
 examples/fox_mod/package/server.wasm filter=lfs diff=lfs merge=lfs -text
+assets/protocol/*.glb filter=lfs diff=lfs merge=lfs -text
