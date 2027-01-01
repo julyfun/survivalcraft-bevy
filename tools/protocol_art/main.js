@@ -3,7 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { core } from './cores.js'
 import { display, stops, boundaryColors } from './world.js'
 import { icons, protocols, svg, leds, defaultLeds } from './icons.js'
-import { motion, duration, steps } from './motion.js'
+import { motion, duration } from './motion.js'
 const $ = (id) => document.getElementById(id)
 const state = {
   tab: location.hash === '#motion' ? 2 : 0,
@@ -131,7 +131,7 @@ function movement() {
   return (
     title(
       '持枪动作',
-      '三组同步播放，拖动视角，滚轮缩放。',
+      state.running ? '三组同步跑步，拖动视角，滚轮缩放。' : '三种方案同步上膛一次，按 R 重播。',
       seg('running', ['快速上膛', '持枪跑步']) + (state.running ? '' : seg('weapon', ['火枪', '弩', '弓'])),
     ) +
     grid(
@@ -152,11 +152,7 @@ function movement() {
     [0.25, 0.5, 1].map((v) => btn('speed', v, v + ' ×')).join('') +
     '</div>' +
     '</div>' +
-    '<div class="score">' +
-    steps(state)
-      .map(([n, d]) => `<div class="step" style="flex:${100 * d}">${n}<span>${d.toFixed(2)} s</span></div>`)
-      .join('') +
-    '</div>'
+    (state.running ? '<div class="score"><div class="step">左脚支撑</div><div class="step">右脚支撑</div></div>' : '')
   )
 }
 function symbols() {
@@ -189,8 +185,11 @@ renderer.shadowMap.type = T.PCFSoftShadowMap
 let panels = [],
   time = 0,
   last = 0
+function finished() {
+  return state.tab === 2 && !state.running && time >= duration(state)
+}
 function status() {
-  $('pause').textContent = state.paused ? '继续播放' : '暂停动画'
+  $('pause').textContent = finished() ? '再上膛一次' : state.paused ? '继续播放' : '暂停动画'
   $('light').textContent = state.night ? '切到日景' : '切到夜景'
 }
 function renderPage() {
@@ -271,22 +270,18 @@ function renderPage() {
     return { ...panel, canvas, ctx: canvas.getContext('2d') }
   })
   draw()
+  last = performance.now()
 }
 function draw() {
   let t = time
   if (state.tab === 2) {
     const dur = duration(state)
-    t = state.paused && time === dur ? dur : Math.min(time % (dur + (state.running ? 0 : 0.45)), dur)
+    t = Math.min(time, dur)
     $('seek').value = (t * 1000) / dur
     $('clock').textContent = t.toFixed(2) + ' / ' + dur.toFixed(2) + ' s'
-    const stages = steps(state)
-    let start = 0
-    document.querySelectorAll('.step').forEach((el, k) => {
-      const [, len] = stages[k]
-      const active = t >= start && t < start + len && t < dur
-      el.classList.toggle('active', active)
-      start += len
-    })
+    document
+      .querySelectorAll('.step')
+      .forEach((el, k) => el.classList.toggle('active', k === Math.floor((2 * t) / dur)))
   }
   for (const { canvas, ctx, run, scene, cam } of panels) {
     const ratio = Math.min(1.65, window.devicePixelRatio),
@@ -308,11 +303,12 @@ function draw() {
 function restart() {
   state.paused = false
   time = 0
-  last = performance.now()
   status()
   draw()
+  last = performance.now()
 }
 function pause() {
+  if (finished()) return restart()
   state.paused = !state.paused
   status()
 }
@@ -348,9 +344,10 @@ document.onclick = (e) => {
   }
   if (key) {
     state[key] = JSON.parse(value)
-    if (key === 'tab') {
+    if (key === 'tab' || state.tab === 2) {
       time = 0
-    } else if (key === 'weapon' || key === 'running') time = state.paused ? duration(state) * 0.47 : 0
+      state.paused = false
+    }
     renderPage()
   }
 }
@@ -373,7 +370,12 @@ window.addEventListener('load', draw)
 
 function loop(now) {
   if (!state.paused) {
-    time += Math.min(0.25, (now - last) / 1000) * (state.tab === 2 ? state.speed : 1)
+    time += T.MathUtils.clamp((now - last) / 1000, 0, 0.25) * (state.tab === 2 ? state.speed : 1)
+    if (state.tab === 2 && state.running) time %= duration(state)
+    if (finished()) {
+      state.paused = true
+      status()
+    }
     draw()
   }
   last = now

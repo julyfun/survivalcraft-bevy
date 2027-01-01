@@ -64,14 +64,6 @@ function arm(m, side, to, shoulder) {
   pos.needsUpdate = true
   m.geometry.computeVertexNormals()
 }
-export function steps(state) {
-  return state.running
-    ? [
-        ['左脚支撑', 1 / 3],
-        ['右脚支撑', 1 / 3],
-      ]
-    : [['快速上膛', 1 / 3]]
-}
 export function duration(state) {
   return state.running ? 2 / 3 : 1 / 3
 }
