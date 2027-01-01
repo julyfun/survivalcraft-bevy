@@ -58,7 +58,7 @@ impl Population {
 
 fn outfit(seed: u32, rng: &mut Random) -> sc_world::clothing::State {
     let mut clothing = sc_world::clothing::State::new(seed);
-    let armor: &[u32] = if rng.unit() < 0.25 {
+    let armor: &[u32] = if rng.unit() < 0.60 {
         &[10, 3, 4, 9]
     } else {
         &[23, 28]
@@ -70,7 +70,7 @@ fn outfit(seed: u32, rng: &mut Random) -> sc_world::clothing::State {
 }
 
 fn loadout(rng: &mut Random, catalog: &Catalog) -> Result<Inventory, String> {
-    let gun = rng.unit() < 0.35;
+    let gun = rng.unit() < 0.40;
     let (mut weapon, ammo, loads): (u32, u32, &[u32]) = if gun {
         (212, 214, &[109, 205, 214])
     } else {
