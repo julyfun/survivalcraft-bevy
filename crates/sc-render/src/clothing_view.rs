@@ -1106,7 +1106,7 @@ fn leg_pose(
     let thigh = spread * (knee - origin);
     let toe = spread.inverse() * Vec3::new(side * 0.09247, -KNEE - 0.00042, -0.08983);
     let drop = hip.y - 0.053 * lift;
-    let forward = fold * (0.18 + 0.135 * reach);
+    let forward = fold * (0.18 + Gait::CROUCH_LENGTH * 0.25 * reach);
     let d = drop.hypot(forward);
     let pitch = forward.atan2(drop);
     let angle = |x: f32, y: f32| {

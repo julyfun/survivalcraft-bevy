@@ -507,14 +507,7 @@ fn stock_arms(model: &crate::draw_models::Model, held: Transform) -> (Transform,
     )
 }
 
-fn gun_carry(client: &Client, bob: Transform, dt: f32) -> Transform {
-    let run = client
-        .prediction
-        .walk_motion(dt)
-        .filter(|m| !m.flying && !m.ladder && client.riding.is_none())
-        .map_or(0., |m| {
-            sc_client::bridge::run_weight((m.velocity - m.standing_velocity).xz().length())
-        });
+fn gun_carry(bob: Transform, run: f32) -> Transform {
     Transform::from_translation((bob.translation + Vec3::new(-0.14, -0.06, -0.09)) * run)
         .with_rotation(Quat::IDENTITY.slerp(
             bob.rotation * Quat::from_euler(EulerRot::YXZ, 0.63, -0.49, -0.12),
@@ -717,7 +710,12 @@ pub fn update(
         aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
         let bob = if v & 1023 == 212 && aim.is_none() {
-            gun_carry(&client, bob, dt)
+            let run = if client.riding.is_none() {
+                player.bob.running()
+            } else {
+                0.
+            };
+            gun_carry(bob, run)
         } else {
             bob
         };
@@ -957,8 +955,7 @@ mod overlay_camera_tests {
 
     #[test]
     fn reload_starts_and_ends_in_the_current_carry_pose() {
-        let carry = Transform::from_xyz(-0.14, -0.06, -0.09)
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, 0.63, -0.49, -0.12));
+        let carry = gun_carry(Transform::IDENTITY, 1.);
         for t in [0., 1.] {
             let pose = reload_motion(carry, t);
             assert!(pose.translation.abs_diff_eq(carry.translation, 1e-6));

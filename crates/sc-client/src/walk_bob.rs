@@ -12,17 +12,30 @@ pub struct State {
     pub phase: Phase,
     pub height: f32,
     pub offset: f32,
+    run: f32,
     sleep_progress: f32,
     eye: Option<Transform>,
     retraction: f32,
 }
 impl State {
+    pub fn running(&self) -> f32 {
+        self.run * self.run * (3. - 2. * self.run)
+    }
+
     pub fn external_eye(&self) -> Option<Transform> {
         self.eye.filter(|_| self.sleep_progress == 0.)
     }
 
     pub fn advance(&mut self, input: Motion) {
         let dt = input.dt;
+        // Prediction may cross the entire carry transition in one simulation tick.
+        let target = if input.ladder || input.flying {
+            0.
+        } else {
+            crate::bridge::run_weight((input.velocity - input.standing_velocity).xz().length())
+        };
+        let step = dt / 0.18;
+        self.run += (target - self.run).clamp(-step, step);
         self.phase.advance(input);
         let sine = (std::f32::consts::TAU * self.phase.movement).sin();
         let target = 0.05 * (sine * sine);
@@ -109,6 +122,7 @@ pub fn apply(
     if bob.sleep_progress > 0. || sleep.is_some_and(sc_world::sleep::View::blocked) {
         bob.phase = Phase::default();
         bob.height = 0.;
+        bob.run = 0.;
         if bob.sleep_progress > 0. {
             bob.lie_down(
                 transform,
@@ -118,15 +132,15 @@ pub fn apply(
         return;
     }
     if let Some(motion) = client.prediction.walk_motion(dt) {
-        let run =
-            crate::bridge::run_weight((motion.velocity - motion.standing_velocity).xz().length());
         if animate {
             bob.advance(motion);
         }
         if !external && !scoped {
-            bob.offset = 2f32.lerp(0.8, run) * bob.height;
+            bob.offset = 2f32.lerp(0.8, bob.running()) * bob.height;
             transform.translation.y += bob.offset;
         }
+    } else {
+        bob.run = 0.;
     }
     if external && let Some((_, mut visibility)) = own {
         bob.follow(transform, &world, dt);
@@ -135,6 +149,33 @@ pub fn apply(
         }
     } else {
         bob.retraction = 0.;
+    }
+}
+
+#[test]
+fn run_transition_advances_between_velocity_updates() {
+    for fps in [30, 60, 120] {
+        let mut bob = State::default();
+        for speed in [4., 0.] {
+            for frame in 1..=fps / 5 {
+                let before = bob.running();
+                bob.advance(Motion {
+                    velocity: Vec3::NEG_Z * speed,
+                    standing_velocity: Vec3::ZERO,
+                    ladder: false,
+                    flying: false,
+                    slip: None,
+                    speed: 0.48,
+                    dt: 1. / fps as f32,
+                });
+                let change = bob.running() - before;
+                assert!(change.abs() <= 1.5 / (fps as f32 * 0.18));
+                if frame <= fps / 6 {
+                    assert!(if speed > 0. { change > 0. } else { change < 0. });
+                }
+            }
+            assert_eq!(bob.running(), f32::from(speed > 0.));
+        }
     }
 }
 

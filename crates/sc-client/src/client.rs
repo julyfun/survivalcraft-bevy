@@ -2555,6 +2555,8 @@ pub struct PlayerAvatar(pub PlayerId);
 pub struct Gait(Vec4);
 
 impl Gait {
+    pub const CROUCH_LENGTH: f32 = 0.54;
+
     pub fn at(speed: f32) -> Self {
         let blend = |lo: f32, hi: f32| ((speed - lo) / (hi - lo)).clamp(0., 1.);
         let long = blend(1.05, 1.65);
@@ -2837,8 +2839,9 @@ impl AvatarPose {
             self.pending_step = 0.;
             0.46 * dt
         } else {
-            let length = Gait::at(pose_speed).length().lerp(0.42, fold) * scale;
-            let limit = 20. * dt / (Gait::at(20.).length() * scale);
+            let length = Gait::at(pose_speed).length().lerp(Gait::CROUCH_LENGTH, fold) * scale;
+            let standing_limit = 20. / (Gait::at(20.).length() * scale);
+            let limit = standing_limit.lerp(1.2, fold) * dt;
             let steps = distance / length + if distance > 0. { self.pending_step } else { 0. };
             // Interpolated network positions alternate short and long frames. Carry at
             // most one frame of excess so a steady sprint does not lose ground.
@@ -3205,6 +3208,20 @@ fn avatar_cadence_tracks_distance_in_each_gait_and_caps_at_twenty() {
     }
     assert_eq!(rate(20., 1.), rate(25., 1.));
     assert!((rate(3.1, 0.92) * 0.92 - rate(3.1, 1.)).abs() < 1e-5);
+}
+
+#[test]
+fn crouch_cadence_caps_independently_of_stature() {
+    use std::f32::consts::TAU;
+    let mut target = AvatarTarget::from(&armed_peer());
+    target.crouch = 1.;
+    for (speed, scale, expected) in [(0.27, 1., 0.5), (2., 1., 1.2), (20., 0.92, 1.2)] {
+        let mut pose = AvatarPose::new(target, 0.);
+        let dt = 1. / 60.;
+        pose.advance(target, dt, 0., Some(Vec3::NEG_Z * speed), scale);
+        let rate = pose.angles.phase / (TAU * dt);
+        assert!((rate - expected).abs() < 1e-5);
+    }
 }
 
 #[test]
