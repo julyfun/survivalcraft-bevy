@@ -614,6 +614,37 @@ fn villager_musket_waits_for_hammer_or_scope_settle() {
 }
 
 #[test]
+fn creative_villager_armor_wears_like_survival_across_hit_paths() {
+    let mut sim = active_fixture();
+    sim.set_survival(false);
+    let eye = Vec3::from_array(sim.player(1).unwrap().view.position);
+    let bot = sim.spawn_villager(eye + Vec3::X * 3.).unwrap();
+    let mut armor = sc_world::clothing::State::new(42);
+    for piece in [10, 3, 4, 9] {
+        armor.process_clothing(203 | (piece << 14), 1);
+    }
+    sim.configure_player(bot, |actor| actor.clothing = Some(armor.clone())).unwrap();
+    sim.run_authority_tick().unwrap();
+
+    for melee in [true, false] {
+        let mut hit = strike(1, bot, 12.);
+        hit.melee = melee;
+        let report = strikes::apply(&mut sim.world, hit).unwrap().unwrap();
+        assert!(!report.blocked);
+        assert_eq!(report.health, 1.);
+        armor.armor(12., false);
+        assert_eq!(sim.player(bot).unwrap().view.clothes.layers, armor.layers);
+    }
+    let gear = physiology::Pass::Gear(physiology::Request {
+        player: bot,
+        operation: physiology::Operation::Armor(100.),
+    });
+    let result = sim.update_player_physiology(sim.active_rules(), gear).unwrap();
+    assert_eq!(result, [Ok(armor.armor(100., false).0)]);
+    assert_eq!(sim.player(bot).unwrap().view.clothes.layers, armor.layers);
+}
+
+#[test]
 fn creative_protection_only_applies_to_human_players() {
     let mut sim = active_fixture();
     sim.set_survival(false);
