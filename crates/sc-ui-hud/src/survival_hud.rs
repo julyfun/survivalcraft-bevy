@@ -68,11 +68,123 @@ pub struct PanelChecked(pub bool);
 
 #[derive(Component)]
 pub struct InventoryIcon(pub Panel);
+
+#[derive(Clone, Copy)]
+enum Meter {
+    Health,
+    Food,
+    Clothing(usize),
+}
+
 #[derive(Component)]
 pub struct VitalHalf {
-    food: bool,
+    meter: Meter,
     index: u8,
 }
+
+const HEART_PITCH: f32 = 14.;
+const GEAR_CELLS: u8 = 3;
+
+impl Meter {
+    fn offset(self, index: u8) -> Vec2 {
+        let i = f32::from(index);
+        match self {
+            Self::Food => Vec2::new(13.5 * i - 0.75, 0.),
+            Self::Health => Vec2::new(HEART_PITCH * i - 0.5, 0.),
+            Self::Clothing(slot) => {
+                // Reserve all four groups. The second helmet is over the first heart.
+                let column = slot as f32 * f32::from(GEAR_CELLS) + i - 1.;
+                Vec2::new(HEART_PITCH * column - 0.5, -17.)
+            }
+        }
+    }
+
+    fn spawn(self, parent: &mut ChildSpawnerCommands, atlas: &Handle<Image>) {
+        let (count, x, y, tint) = match self {
+            Self::Health => (10, 567., 201., Color::srgb_u8(224, 24, 0)),
+            Self::Food => (10, 567., 183., Color::srgb_u8(150, 170, 190)),
+            Self::Clothing(slot) => (GEAR_CELLS, slot as f32 * 15., 0., Color::NONE),
+        };
+        let sprite = |color| ImageNode {
+            image: atlas.clone(),
+            rect: Some(Rect::new(x, y, x + 15., y + 16.)),
+            color,
+            ..default()
+        };
+        for index in 0..count {
+            let pos = self.offset(index);
+            let bounds = Node {
+                position_type: PositionType::Absolute,
+                width: px(15.),
+                height: px(16.),
+                ..default()
+            };
+            // Keep the background whole under a clipped fill to avoid seams at fractional DPI.
+            parent
+                .spawn((
+                    sprite(Color::srgb_u8(64, 64, 64)),
+                    Node {
+                        left: px(pos.x),
+                        top: px(pos.y),
+                        ..bounds.clone()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|icon| {
+                    icon.spawn((
+                        VitalHalf { meter: self, index },
+                        Node {
+                            overflow: Overflow::clip(),
+                            ..bounds.clone()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_child((sprite(tint), bounds, Pickable::IGNORE));
+                });
+        }
+    }
+}
+
+fn clothing_meter(value: u32) -> Option<(f32, Color)> {
+    let garment = sc_world::clothing::garment(value)?;
+    let base: [u8; 3] = match garment.index {
+        0 | 1 | 37 => [214, 203, 185],                    // worn cloth
+        2 => [163, 185, 208],                             // mail
+        3 | 4 | 9 | 10 => [223, 236, 249],                // iron
+        5 | 8 | 11 | 12 | 29 | 31 | 32 => [213, 138, 77], // leather
+        6 | 7 | 18 => [192, 157, 122],                    // fur
+        13..=17 | 24..=26 | 30 => [255, 248, 226],        // cotton
+        19..=22 => [99, 205, 255],                        // diamond
+        23 | 28 => [232, 185, 93],                        // wood
+        27 => [136, 144, 159],                            // cavalry boots
+        33..=36 => [249, 117, 75],                        // copper
+        _ => return None,
+    };
+    let dye = sc_render::clothing_view::geometry()
+        .ok()?
+        .fabric_tint(value);
+    // Lift dark dyes above the empty grey cells while preserving their hue.
+    let [r, g, b] = std::array::from_fn(|i| {
+        72_f32
+            .lerp(f32::from(base[i]), f32::from(dye[i]) / 255.)
+            .round() as u8
+    });
+    Some((
+        crate::inventory_ui::durability(value)?,
+        Color::srgb_u8(r, g, b),
+    ))
+}
+
+fn fill_width(remaining: f32) -> Val {
+    px(if remaining > 0.5 {
+        15.
+    } else if remaining > 0. {
+        7.5
+    } else {
+        0.
+    })
+}
+
 #[derive(Component)]
 pub struct VitalRoot;
 #[derive(Component)]
@@ -338,6 +450,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             Pickable::IGNORE,
         ))
         .id();
+    let gear = assets.load("ui/armor_vitals.png");
     for food in [false, true] {
         let root = commands
             .spawn((
@@ -351,64 +464,13 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 Pickable::IGNORE,
             ))
             .with_children(|p| {
-                for index in 0..10 {
-                    let x = index as f32 * if food { 13.5 } else { 14. }
-                        + if food { -0.75 } else { -0.5 };
-                    let tx = 567.;
-                    let ty = if food { 183. } else { 201. };
-                    p.spawn((
-                        ImageNode {
-                            image: atlas.clone(),
-                            rect: Some(Rect::new(tx, ty, tx + 15., ty + 16.)),
-                            color: Color::srgb_u8(64, 64, 64),
-                            ..default()
-                        },
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(x),
-                            width: Val::Px(15.),
-                            height: Val::Px(16.),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    ))
-                    .with_children(|icon| {
-                        // A complete background covers the center even when the
-                        // half-filled overlay is clipped at a fractional DPI pixel.
-                        // Two separately rounded 7.5px image nodes leave a seam.
-                        icon.spawn((
-                            VitalHalf { food, index },
-                            Node {
-                                position_type: PositionType::Absolute,
-                                width: Val::Px(15.),
-                                height: Val::Px(16.),
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
-                        .with_children(|fill| {
-                            fill.spawn((
-                                ImageNode {
-                                    image: atlas.clone(),
-                                    rect: Some(Rect::new(tx, ty, tx + 15., ty + 16.)),
-                                    color: if food {
-                                        Color::srgb_u8(150, 170, 190)
-                                    } else {
-                                        Color::srgb_u8(224, 24, 0)
-                                    },
-                                    ..default()
-                                },
-                                Node {
-                                    min_width: Val::Px(15.),
-                                    width: Val::Px(15.),
-                                    height: Val::Px(16.),
-                                    ..default()
-                                },
-                                Pickable::IGNORE,
-                            ));
-                        });
-                    });
+                if food {
+                    Meter::Food.spawn(p, &atlas);
+                } else {
+                    Meter::Health.spawn(p, &atlas);
+                    for slot in 0..4 {
+                        Meter::Clothing(slot).spawn(p, &gear);
+                    }
                 }
             })
             .id();
@@ -517,7 +579,8 @@ pub fn update(
     mut images: Query<(&ChildOf, &InventoryIcon, &mut ImageNode)>,
     mut textures: ResMut<Assets<Image>>,
     mut frames: Local<Option<Handle<Image>>>,
-    mut bars: Query<(&VitalHalf, &mut Node), Without<Panel>>,
+    mut bars: Query<(&VitalHalf, &mut Node, &ChildOf, &Children), Without<Panel>>,
+    mut sprites: Query<(&mut Visibility, &mut ImageNode), Without<InventoryIcon>>,
     mut labels: Query<(&ControlLabel, &mut sc_i18n::i18n::Localized)>,
     mut row: VitalRows,
     mut level: Query<&mut Text, With<LevelLabel>>,
@@ -611,18 +674,32 @@ pub fn update(
             .map_unchanged(|image| &mut image.rect)
             .set_if_neq(Some(rect));
     }
-    for (half, mut node) in &mut bars {
-        let value = if half.food { game.food } else { game.health };
-        let remaining = value.clamp(0., 1.) * 10. - half.index as f32;
+    let clothing: [_; 4] = std::array::from_fn(|i| clothing_meter(game.clothes.slot(i).value));
+    for (half, mut node, background, fill) in &mut bars {
+        let cells = match half.meter {
+            Meter::Health => game.health.clamp(0., 1.) * 10.,
+            Meter::Food => game.food.clamp(0., 1.) * 10.,
+            Meter::Clothing(slot) => {
+                let Ok([(mut visibility, _), (_, mut sprite)]) =
+                    sprites.get_many_mut([background.parent(), fill[0]])
+                else {
+                    continue;
+                };
+                let Some((remaining, color)) = clothing[slot] else {
+                    visibility.set_if_neq(Visibility::Hidden);
+                    continue;
+                };
+                visibility.set_if_neq(Visibility::Inherited);
+                sprite
+                    .reborrow()
+                    .map_unchanged(|s| &mut s.color)
+                    .set_if_neq(color);
+                remaining * f32::from(GEAR_CELLS)
+            }
+        };
         node.reborrow()
             .map_unchanged(|node| &mut node.width)
-            .set_if_neq(Val::Px(if remaining > 0.5 {
-                15.
-            } else if remaining > 0. {
-                7.5
-            } else {
-                0.
-            }));
+            .set_if_neq(fill_width(cells - f32::from(half.index)));
     }
 }
 fn icon_rect(panel: Panel, pressed: bool, mode: Action) -> Rect {
@@ -648,4 +725,63 @@ fn icon_rect(panel: Panel, pressed: bool, mode: Action) -> Rect {
         (Panel::Action, false) => Rect::new(273., 425., 337., 489.),
         (Panel::Action, true) => Rect::new(529., 529., 593., 593.),
     }
+}
+
+#[test]
+fn clothing_palette_covers_the_catalog_and_respects_dye() {
+    for garment in sc_world::clothing::garments() {
+        let value = 203 | (garment.index << 14);
+        assert!(clothing_meter(value).is_some(), "{}", garment.name);
+    }
+    let shirt = 203 | (13 << 14);
+    assert_ne!(clothing_meter(shirt), clothing_meter(shirt | (9 << 26)));
+    assert_eq!(Meter::Clothing(0).offset(1).x, Meter::Health.offset(0).x);
+    assert_eq!(Meter::Clothing(3).offset(1).x, Meter::Health.offset(9).x);
+}
+
+#[test]
+fn clothing_cells_follow_the_outer_layer_and_empty_from_the_right() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    let shirt = 203 | (13 << 14) | (9 << 26);
+    let iron = 203 | (3 << 14);
+    game.clothes.layers[1] = vec![shirt, iron];
+    world.insert_resource(game);
+    world.init_resource::<Assets<Image>>();
+    world.insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap());
+    world
+        .run_system_once(|mut commands: Commands| {
+            commands.spawn(Node::default()).with_children(|p| {
+                Meter::Clothing(1).spawn(p, &Handle::default());
+            });
+        })
+        .unwrap();
+    let check = |world: &mut World, expected: Option<Color>, halves: u32| {
+        world.run_system_once(update).unwrap();
+        let mut cells = world.query::<(&VitalHalf, &Node, &ChildOf, &Children)>();
+        assert_eq!(cells.iter(world).count(), 3);
+        for (half, clip, parent, fill) in cells.iter(world) {
+            let visibility = world.get::<Visibility>(parent.parent()).unwrap();
+            assert_eq!(*visibility == Visibility::Hidden, expected.is_none());
+            if let Some(color) = expected {
+                let visible = halves.saturating_sub(2 * u32::from(half.index)).min(2);
+                assert_eq!(world.get::<ImageNode>(fill[0]).unwrap().color, color);
+                assert_eq!(clip.width, px(visible as f32 * 7.5));
+            }
+        }
+    };
+    for damage in 0..=15 {
+        world.resource_mut::<Session>().clothes.layers[1][1] =
+            sc_world::item_damage::set(iron, damage);
+        check(
+            &mut world,
+            Some(clothing_meter(iron).unwrap().1),
+            ((15 - damage) * 6).div_ceil(15),
+        );
+    }
+    world.resource_mut::<Session>().clothes.layers[1].pop();
+    check(&mut world, Some(clothing_meter(shirt).unwrap().1), 6);
+    world.resource_mut::<Session>().clothes.layers[1].pop();
+    check(&mut world, None, 0);
 }

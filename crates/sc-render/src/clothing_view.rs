@@ -123,6 +123,11 @@ pub struct Geometry {
     pub camera_target: [f32; 3],
     pub camera_fov: f32,
 }
+impl Geometry {
+    pub fn fabric_tint(&self, value: u32) -> [u8; 4] {
+        self.fabric[((value >> 26) & 15) as usize]
+    }
+}
 pub fn geometry() -> Result<&'static Geometry, String> {
     static DATA: OnceLock<Result<Geometry, String>> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -463,7 +468,7 @@ fn compose(
             if texture.width() != width || texture.height() != height || raw.len() != data.len() {
                 return None;
             }
-            let tint = geometry.fabric[((value >> 26) & 15) as usize];
+            let tint = geometry.fabric_tint(value);
             for (target, source) in data.chunks_exact_mut(4).zip(raw.chunks_exact(4)) {
                 blend(target, source, tint);
             }

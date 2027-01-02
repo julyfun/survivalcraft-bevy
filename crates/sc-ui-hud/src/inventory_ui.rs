@@ -31,6 +31,15 @@ pub struct SlotOverlay(usize);
 pub struct CellText(pub usize);
 #[derive(Component)]
 pub struct HealthBar(pub usize);
+
+pub(crate) fn durability(value: u32) -> Option<f32> {
+    let limit = sc_world::item_damage::properties(value).durability;
+    (limit > 0).then(|| {
+        let remaining = limit - sc_world::item_damage::get(value) as i32;
+        (remaining as f32 / limit as f32).clamp(0., 1.)
+    })
+}
+
 #[derive(Component)]
 pub struct Info;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1115,20 +1124,15 @@ pub fn display(
     }
     for (_, cell, mut node, mut bar) in bars.iter_mut().filter(|row| panels.contains(row.0)) {
         let s = slot(cell.0);
-        let p = sc_world::item_damage::properties(s.value);
+        let remaining = durability(s.value);
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
-            .set_if_neq(if game.survival && s.count > 0 && p.durability > 0 {
+            .set_if_neq(if game.survival && s.count > 0 && remaining.is_some() {
                 Display::Flex
             } else {
                 Display::None
             });
-        bar.value = if p.durability > 0 {
-            ((p.durability - sc_world::item_damage::get(s.value) as i32) as f32 / p.durability as f32)
-                .clamp(0., 1.)
-        } else {
-            0.
-        };
+        bar.value = remaining.unwrap_or(0.);
     }
 }
 

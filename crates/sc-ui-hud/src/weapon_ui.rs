@@ -407,9 +407,7 @@ pub fn update(
             locale.text(instruction_key(sc_world::weapon_editor::instruction(value)));
         sc_i18n::native_fonts::set_text(&mut instruction, &next_instruction);
         crate::inventory_ui::set_icon(preview.into_inner(), icons.editor_image(value), Color::WHITE);
-        let durability = sc_world::item_damage::properties(value).durability;
-        let weapon_ratio = (game.survival && durability > 0)
-            .then(|| 1. - sc_world::item_damage::get(value) as f32 / durability as f32);
+        let weapon_ratio = crate::inventory_ui::durability(value).filter(|_| game.survival);
         let attachment_ratio =
             sc_world::plugin_items::attachment_wear(value).map(|(rem, max)| rem as f32 / max as f32);
         // Snap dimensions once so independently rounded edges cannot lose a pixel.
