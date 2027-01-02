@@ -147,32 +147,13 @@ impl Meter {
 
 fn clothing_meter(value: u32) -> Option<(f32, Color)> {
     let garment = sc_world::clothing::garment(value)?;
-    let base: [u8; 3] = match garment.index {
-        0 | 1 | 37 => [214, 203, 185],                    // worn cloth
-        2 => [163, 185, 208],                             // mail
-        3 | 4 | 9 | 10 => [223, 236, 249],                // iron
-        5 | 8 | 11 | 12 | 29 | 31 | 32 => [213, 138, 77], // leather
-        6 | 7 | 18 => [192, 157, 122],                    // fur
-        13..=17 | 24..=26 | 30 => [255, 248, 226],        // cotton
-        19..=22 => [99, 205, 255],                        // diamond
-        23 | 28 => [232, 185, 93],                        // wood
-        27 => [136, 144, 159],                            // cavalry boots
-        33..=36 => [249, 117, 75],                        // copper
-        _ => return None,
+    // Only dedicated armor has full absorption, including wood and chain mail.
+    let color = if garment.armor >= 1. {
+        Color::srgb_u8(223, 236, 249)
+    } else {
+        Color::srgb_u8(213, 138, 77)
     };
-    let dye = sc_render::clothing_view::geometry()
-        .ok()?
-        .fabric_tint(value);
-    // Lift dark dyes above the empty grey cells while preserving their hue.
-    let [r, g, b] = std::array::from_fn(|i| {
-        72_f32
-            .lerp(f32::from(base[i]), f32::from(dye[i]) / 255.)
-            .round() as u8
-    });
-    Some((
-        crate::inventory_ui::durability(value)?,
-        Color::srgb_u8(r, g, b),
-    ))
+    Some((crate::inventory_ui::durability(value)?, color))
 }
 
 fn fill_width(remaining: f32) -> Val {
@@ -728,13 +709,23 @@ fn icon_rect(panel: Panel, pressed: bool, mode: Action) -> Rect {
 }
 
 #[test]
-fn clothing_palette_covers_the_catalog_and_respects_dye() {
+fn clothing_palette_distinguishes_armor_from_utility_and_ignores_dye() {
+    let iron = clothing_meter(203 | (3 << 14)).unwrap().1;
+    let leather = clothing_meter(203 | (8 << 14)).unwrap().1;
+    assert_ne!(iron, leather);
     for garment in sc_world::clothing::garments() {
         let value = 203 | (garment.index << 14);
-        assert!(clothing_meter(value).is_some(), "{}", garment.name);
+        let armor = matches!(garment.index, 2..=4 | 9 | 10 | 19..=23 | 28 | 33..=36);
+        let color = if armor { iron } else { leather };
+        for dye in 0..16_u32 {
+            assert_eq!(
+                clothing_meter(value | (dye << 26)),
+                Some((1., color)),
+                "{}",
+                garment.name
+            );
+        }
     }
-    let shirt = 203 | (13 << 14);
-    assert_ne!(clothing_meter(shirt), clothing_meter(shirt | (9 << 26)));
     assert_eq!(Meter::Clothing(0).offset(1).x, Meter::Health.offset(0).x);
     assert_eq!(Meter::Clothing(3).offset(1).x, Meter::Health.offset(9).x);
 }
