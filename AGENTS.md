@@ -4,6 +4,8 @@
 - avoid unnecessary default values and optional type, keep boundaries clean
 - all performance optimizations must show measurable gains on real devices, or be reverted
 - do git commits
+- we're now in the early dev, no need to consider compatibility with any previous version; outdated test cases can be revised
+- audiovisual UI experiences do not require unit tests
 - do not edit README, just point out outdated content
 - In /docs or /skills, avoid hardcoding content that is prone to becoming outdated, e.g. specific project parameters, short-term requirements and results
 - for binary files larger than 10 KiB, use git lfs if they are expected to be modified with updates or SC upstream
@@ -11,4 +13,3 @@
 - aggressively fix issues, while keeping in mind the potential for README.md's future content
 - use cargo dev and test-dev to speed up testing, also applies to packages
 - commits (including comments) must ensure zero-leak confidentiality regarding internal testing, documentation, information, and raw artifacts
-- we're in the early dev, for simplicity there is no need to overly consider compatibility with legacy game save or existing code
